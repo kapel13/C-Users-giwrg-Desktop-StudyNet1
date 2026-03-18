@@ -65,7 +65,15 @@ ex_simple_velocity = ExerciseCase(
     givens={"v0": 0.0, "a": 2.0, "t": 10.0},
     goal="v",
     expected_value=20.0,
-    expected_path_signatures=["kin_vel_solve_v"],
+    expected_path_signatures=[
+        "kin_vel_solve_v",
+        "kin_disp_solve_s -> kin_avg_solve_v",
+        "kin_disp_solve_s -> kin_vel_solve_v",
+        "kin_disp_solve_s -> kin_vsq_solve_v",
+        "kin_disp_solve_s -> energy_kp_solve_g -> kin_avg_solve_v",
+        "kin_disp_solve_s -> energy_kp_solve_g -> kin_vel_solve_v",
+        "kin_disp_solve_s -> energy_kp_solve_g -> kin_vsq_solve_v",
+    ],
     notes="Single-step optimal. Multi-step paths also valid via displacement.",
 )
 
@@ -85,7 +93,13 @@ ex_stopping_time = ExerciseCase(
     givens={"v0": 10.0, "a": -2.0, "v": 0.0},
     goal="t",
     expected_value=5.0,
-    expected_path_signatures=["kin_vel_solve_t"],
+    expected_path_signatures=[
+        "kin_vel_solve_t",
+        "kin_vsq_solve_s -> kin_avg_solve_t",
+        "kin_vsq_solve_s -> kin_vel_solve_t",
+        "kin_vsq_solve_s -> energy_kp_solve_g -> kin_avg_solve_t",
+        "kin_vsq_solve_s -> energy_kp_solve_g -> kin_vel_solve_t",
+    ],
     notes="Multiple paths expected — e.g. via v_squared→s then avg_velocity→t.",
 )
 
@@ -107,7 +121,15 @@ ex_find_acceleration = ExerciseCase(
     givens={"v0": 10.0, "v": 30.0, "t": 5.0},
     goal="a",
     expected_value=4.0,
-    expected_path_signatures=["kin_vel_solve_a"],
+    expected_path_signatures=[
+        "kin_vel_solve_a",
+        "kin_avg_solve_s -> kin_disp_solve_a",
+        "kin_avg_solve_s -> kin_vel_solve_a",
+        "kin_avg_solve_s -> kin_vsq_solve_a",
+        "kin_avg_solve_s -> energy_kp_solve_g -> kin_disp_solve_a",
+        "kin_avg_solve_s -> energy_kp_solve_g -> kin_vel_solve_a",
+        "kin_avg_solve_s -> energy_kp_solve_g -> kin_vsq_solve_a",
+    ],
     notes="Some rules (avg_vel→s, etc.) fire but don't lead directly to a. "
           "Engine should still find the 1-step path.",
 )
@@ -130,7 +152,13 @@ ex_multi_goal_t = ExerciseCase(
     givens={"v0": 30.0, "a": -10.0, "v": 0.0},
     goal="t",
     expected_value=3.0,
-    expected_path_signatures=["kin_vel_solve_t"],
+    expected_path_signatures=[
+        "kin_vel_solve_t",
+        "kin_vsq_solve_s -> kin_avg_solve_t",
+        "kin_vsq_solve_s -> kin_vel_solve_t",
+        "kin_vsq_solve_s -> energy_kp_solve_g -> kin_avg_solve_t",
+        "kin_vsq_solve_s -> energy_kp_solve_g -> kin_vel_solve_t",
+    ],
     notes="Part (α) of two-part problem.",
 )
 
@@ -148,6 +176,7 @@ ex_multi_goal_s = ExerciseCase(
         "kin_vsq_solve_s",
         "kin_vel_solve_t -> kin_disp_solve_s",
         "kin_vel_solve_t -> kin_avg_solve_s",
+        "kin_vel_solve_t -> kin_vsq_solve_s",
     ],
     notes="Part (β) of two-part problem. Same givens, different goal.",
 )
@@ -170,6 +199,10 @@ ex_vertical_throw_with_g = ExerciseCase(
     expected_path_signatures=[
         "kin_vsq_solve_s",
         "energy_kp_solve_s",
+        "kin_vel_solve_t -> kin_disp_solve_s",
+        "kin_vel_solve_t -> kin_avg_solve_s",
+        "kin_vel_solve_t -> kin_vsq_solve_s",
+        "kin_vel_solve_t -> energy_kp_solve_s",
     ],
     notes="Energy path appears because g is explicitly provided.",
 )

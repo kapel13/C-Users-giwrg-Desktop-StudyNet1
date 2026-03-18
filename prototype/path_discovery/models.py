@@ -155,6 +155,11 @@ class Path:
         return [s.variant_id for s in self.steps]
 
     @property
+    def signature(self) -> str:
+        """Compact string signature: variant ids joined by ' -> '."""
+        return " -> ".join(self.variant_chain)
+
+    @property
     def method_chain(self) -> str:
         """Human-readable method: skill families joined by ' → '.
 
@@ -204,6 +209,22 @@ class ExerciseCase:
 
 
 # ---------------------------------------------------------------------------
+# DiscoveryStats
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DiscoveryStats:
+    """Counters collected during BFS discovery for observability."""
+
+    compute_exceptions: int = 0
+    non_finite_results: int = 0
+    depth_pruned: int = 0
+    paths_limit_hit: bool = False
+    variants_applied: int = 0
+    nodes_expanded: int = 0
+
+
+# ---------------------------------------------------------------------------
 # PathTree
 # ---------------------------------------------------------------------------
 
@@ -214,6 +235,14 @@ class PathTree:
     goal: str
     givens: dict[str, float]
     paths: list[Path] = field(default_factory=list)
+    truncated_by_depth: bool = False
+    truncated_by_paths: bool = False
+    stats: DiscoveryStats = field(default_factory=DiscoveryStats)
+
+    @property
+    def is_complete(self) -> bool:
+        """True if the search explored the full space without hitting limits."""
+        return not (self.truncated_by_depth or self.truncated_by_paths)
 
     @property
     def path_count(self) -> int:

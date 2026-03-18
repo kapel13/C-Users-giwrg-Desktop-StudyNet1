@@ -355,3 +355,124 @@ def test_find_acceleration_has_direct_path():
     tree = run_exercise(ex_find_acceleration)
     direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_a"]]
     assert len(direct) == 1
+
+
+# ---------------------------------------------------------------------------
+# Test: truncation flags (Change 1)
+# ---------------------------------------------------------------------------
+
+def test_truncated_by_paths_flag():
+    """max_paths=1 triggers truncated_by_paths flag."""
+    tree = discover_paths(
+        ex_vertical_throw_with_g.givens,
+        ex_vertical_throw_with_g.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_paths=1),
+    )
+    assert tree.truncated_by_paths is True
+    assert tree.is_complete is False
+
+
+def test_truncated_by_depth_flag():
+    """max_depth=1 triggers truncated_by_depth flag (deeper branches pruned)."""
+    tree = discover_paths(
+        ex_vertical_throw_s.givens,
+        ex_vertical_throw_s.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_depth=1),
+    )
+    assert tree.truncated_by_depth is True
+    assert tree.is_complete is False
+
+
+def test_complete_flag_when_no_truncation():
+    """Default limits should yield a complete search for simple exercises."""
+    tree = run_exercise(ex_simple_velocity)
+    assert tree.is_complete is True
+
+
+def test_goal_in_givens_is_complete():
+    """Goal already in givens: search is trivially complete."""
+    tree = discover_paths({"v0": 20.0, "v": 10.0}, "v", VARIANTS)
+    assert tree.is_complete is True
+
+
+# ---------------------------------------------------------------------------
+# Test: DiscoveryStats counters (Change 3)
+# ---------------------------------------------------------------------------
+
+def test_stats_populated():
+    """Basic counters should be > 0 for a normal run."""
+    tree = run_exercise(ex_vertical_throw_s)
+    assert tree.stats.nodes_expanded > 0
+    assert tree.stats.variants_applied > 0
+
+
+def test_stats_depth_pruned():
+    """max_depth=1 should cause depth_pruned > 0."""
+    tree = discover_paths(
+        ex_vertical_throw_s.givens,
+        ex_vertical_throw_s.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_depth=1),
+    )
+    assert tree.stats.depth_pruned > 0
+
+
+def test_stats_paths_limit_hit():
+    """max_paths=1 should set paths_limit_hit."""
+    tree = discover_paths(
+        ex_vertical_throw_with_g.givens,
+        ex_vertical_throw_with_g.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_paths=1),
+    )
+    assert tree.stats.paths_limit_hit is True
+
+
+def test_stats_non_finite_counted():
+    """Non-finite counter should be >= 0 (sanity — no crash)."""
+    tree = run_exercise(ex_vertical_throw_s)
+    assert tree.stats.non_finite_results >= 0
+    assert tree.stats.compute_exceptions >= 0
+
+
+def test_stats_impossible_goal():
+    """Stats should be populated even when no paths are found."""
+    tree = discover_paths({"v0": 10.0}, "impossible_qty", VARIANTS)
+    assert tree.path_count == 0
+    assert tree.stats.nodes_expanded >= 0
+
+
+# ---------------------------------------------------------------------------
+# Test: exhaustive signature matching (Change 2)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
+def test_expected_path_signatures_found(ex):
+    """Every expected path signature must appear in the discovered paths."""
+    tree = run_exercise(ex)
+    found_sigs = {p.signature for p in tree.paths}
+    for expected_sig in ex.expected_path_signatures:
+        assert expected_sig in found_sigs, (
+            f"[{ex.id}] Expected path signature missing: '{expected_sig}'\n"
+            f"  Found: {sorted(found_sigs)}"
+        )
+
+
+@pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
+def test_no_unexpected_path_signatures(ex):
+    """Warn (not fail) if engine discovers paths outside the expected list."""
+    if not ex.expected_path_signatures:
+        return  # no expected list to compare against
+    tree = run_exercise(ex)
+    expected_set = set(ex.expected_path_signatures)
+    found_sigs = {p.signature for p in tree.paths}
+    unexpected = found_sigs - expected_set
+    if unexpected:
+        import warnings
+        warnings.warn(
+            f"[{ex.id}] Unexpected path signatures found: {sorted(unexpected)}. "
+            f"Consider adding them to expected_path_signatures.",
+            stacklevel=1,
+        )

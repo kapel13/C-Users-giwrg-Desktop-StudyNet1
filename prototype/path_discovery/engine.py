@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from prototype.path_discovery.models import (
+    DiscoveryStats,
     Path,
     PathStep,
     PathTree,
@@ -65,6 +66,7 @@ def applicable_variants(
 def apply_variant(
     state: State,
     variant: SkillVariant,
+    stats: Optional[DiscoveryStats] = None,
 ) -> Optional[tuple[State, PathStep]]:
     """Apply a variant to a state. Returns (new_state, step) or None on failure.
 
@@ -77,10 +79,14 @@ def apply_variant(
     try:
         value = variant.compute_fn(**kwargs)
     except Exception:
+        if stats is not None:
+            stats.compute_exceptions += 1
         return None
 
     # Numeric safety: reject NaN, inf, non-finite
     if not math.isfinite(value):
+        if stats is not None:
+            stats.non_finite_results += 1
         return None
 
     # Build new state and step
@@ -128,18 +134,24 @@ def discover_paths(
     queue: deque[_QueueItem] = deque()
     queue.append((initial_state, []))
 
+    stats = tree.stats
+
     while queue and len(tree.paths) < cfg.max_paths:
         state, steps = queue.popleft()
+        stats.nodes_expanded += 1
 
         # Depth guard
         if len(steps) >= cfg.max_depth:
+            tree.truncated_by_depth = True
+            stats.depth_pruned += 1
             continue
 
         for variant in applicable_variants(state, variants):
-            result = apply_variant(state, variant)
+            result = apply_variant(state, variant, stats=stats)
             if result is None:
                 continue
 
+            stats.variants_applied += 1
             new_state, step = result
             new_steps = steps + [step]
 
@@ -151,6 +163,11 @@ def discover_paths(
             else:
                 # Continue expanding this branch
                 queue.append((new_state, new_steps))
+
+    # Check if paths limit was hit
+    if len(tree.paths) >= cfg.max_paths:
+        tree.truncated_by_paths = True
+        stats.paths_limit_hit = True
 
     # Classify paths
     classify_paths(tree)
