@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\\\Users\\\\giwrg\\\\Desktop\\\\fix_claude.ps1\")",
+      "Bash(python3:*)",
+      "Bash(pip install:*)",
+      "Bash(PYTHONIOENCODING=utf-8 python:*)",
+      "Bash(docker:*)",
+      "Bash(cd:*)",
+      "Bash(python:*)",
+      "Bash(which python:*)",
+      "Bash(py:*)",
+      "Bash(chcp 65001:*)",
+      "Bash(tail:*)",
+      "Bash(python --version 2>&1 && where python 2>&1)"
+    ]
+  }
+}
