@@ -1,0 +1,10 @@
+# StudyNet1 prototype dependencies
+#
+# Runtime:
+# - openai: real LLM-backed statement extraction in prototype/llm_context
+#
+# Development / tests:
+# - pytest: prototype test suites
+
+openai>=2,<3
+pytest>=9,<10
