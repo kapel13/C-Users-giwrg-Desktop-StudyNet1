@@ -1,16 +1,21 @@
-"""Tests for the LLM context extraction stub.
+"""Tests for the LLM context extraction layer.
 
 Covers:
 - StatementContext schema creation with optional future-facing fields
-- Scenario detection for the three known scenario types
-- Givens extraction from explicit numeric patterns
-- Goal extraction from explicit phrases
-- Low-confidence fallback for unsupported statements
-- ValueError for empty input
-- Emitted scenario_ids are valid catalog entries
+- Stub extractor: scenario detection, givens, goal, fallback, errors
+- OpenAI extractor: mocked API response parsing, validation, fallback
+- Prompt template wiring
+- Canonical fallback shape
+- Missing API key fail-fast
+
+All OpenAI tests use mocked responses — no live API calls.
 """
 
 from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -19,8 +24,41 @@ from prototype.llm_context.models import (
     ScenarioState,
     StatementContext,
 )
-from prototype.llm_context.extractor import StatementContextExtractor
+from prototype.llm_context.extractor import (
+    VALID_QUANTITY_KEYS,
+    VALID_SKILL_CODES,
+    OpenAIStatementContextExtractor,
+    StatementContextExtractor,
+    StubStatementContextExtractor,
+    _make_fallback,
+)
 from prototype.path_discovery.scenarios import SCENARIO_CATALOG
+
+
+# ---------------------------------------------------------------------------
+# Helpers for mocking OpenAI responses
+# ---------------------------------------------------------------------------
+
+def _mock_openai_response(data: dict) -> SimpleNamespace:
+    """Build a fake OpenAI ChatCompletion response from a dict."""
+    content = json.dumps(data)
+    message = SimpleNamespace(content=content)
+    choice = SimpleNamespace(message=message)
+    return SimpleNamespace(choices=[choice])
+
+
+def _mock_openai_response_raw(content: str) -> SimpleNamespace:
+    """Build a fake OpenAI ChatCompletion response from raw string content."""
+    message = SimpleNamespace(content=content)
+    choice = SimpleNamespace(message=message)
+    return SimpleNamespace(choices=[choice])
+
+
+def _make_mock_client(response: SimpleNamespace) -> MagicMock:
+    """Create a mock OpenAI client that returns the given response."""
+    client = MagicMock()
+    client.chat.completions.create.return_value = response
+    return client
 
 
 # ---------------------------------------------------------------------------
@@ -28,12 +66,25 @@ from prototype.path_discovery.scenarios import SCENARIO_CATALOG
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def extractor() -> StatementContextExtractor:
-    return StatementContextExtractor()
+def stub_extractor() -> StubStatementContextExtractor:
+    return StubStatementContextExtractor()
+
+
+@pytest.fixture
+def extractor() -> StubStatementContextExtractor:
+    """Backward-compatible fixture name for stub extractor tests."""
+    return StubStatementContextExtractor()
+
+
+def _openai_extractor_with_response(data: dict) -> OpenAIStatementContextExtractor:
+    """Create an OpenAI extractor with a mock client returning the given data."""
+    response = _mock_openai_response(data)
+    client = _make_mock_client(response)
+    return OpenAIStatementContextExtractor(client=client)
 
 
 # ---------------------------------------------------------------------------
-# Schema tests
+# Schema tests (unchanged)
 # ---------------------------------------------------------------------------
 
 class TestStatementContextSchema:
@@ -79,7 +130,6 @@ class TestStatementContextSchema:
         assert ctx.checkpoint_hints[0].state_id == "launch"
 
     def test_future_facing_fields_default_empty(self):
-        """States and checkpoint_hints exist but default to empty tuples."""
         ctx = StatementContext(
             scenario_id="kinematics_1d_const_accel",
             givens={"v0": 0.0, "a": 2.0, "t": 10.0},
@@ -100,13 +150,13 @@ class TestStatementContextSchema:
 
 
 # ---------------------------------------------------------------------------
-# Scenario detection tests
+# Stub: scenario detection tests (preserved)
 # ---------------------------------------------------------------------------
 
 class TestScenarioDetection:
-    """Test that the extractor maps keywords to the correct scenario ids."""
+    """Test that the stub extractor maps keywords to the correct scenario ids."""
 
-    def test_horizontal_friction_english(self, extractor: StatementContextExtractor):
+    def test_horizontal_friction_english(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A 10 kg block on a rough horizontal surface with coefficient "
             "of friction μ=0.3 is pushed with Fapp=50 N. Find a."
@@ -114,7 +164,7 @@ class TestScenarioDetection:
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id == "horizontal_rough_surface"
 
-    def test_horizontal_friction_greek(self, extractor: StatementContextExtractor):
+    def test_horizontal_friction_greek(self, extractor: StubStatementContextExtractor):
         stmt = (
             "Σώμα m=10 kg σε τραχεία οριζόντια επιφάνεια (μ=0.3, g=10 m/s²). "
             "Ασκείται Fapp=50 N. Βρες την επιτάχυνση a."
@@ -122,7 +172,7 @@ class TestScenarioDetection:
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id == "horizontal_rough_surface"
 
-    def test_vertical_throw_english(self, extractor: StatementContextExtractor):
+    def test_vertical_throw_english(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A ball is thrown vertically upward with v₀=20 m/s. "
             "Find the maximum height."
@@ -130,7 +180,7 @@ class TestScenarioDetection:
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id == "vertical_throw_to_top"
 
-    def test_vertical_throw_greek(self, extractor: StatementContextExtractor):
+    def test_vertical_throw_greek(self, extractor: StubStatementContextExtractor):
         stmt = (
             "Κατακόρυφη βολή με v₀=20 m/s, a=-10 m/s², v=0. "
             "Βρες μέγιστο ύψος."
@@ -138,7 +188,7 @@ class TestScenarioDetection:
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id == "vertical_throw_to_top"
 
-    def test_constant_accel_motion(self, extractor: StatementContextExtractor):
+    def test_constant_accel_motion(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A car starts from rest (v0=0) with acceleration a=2 m/s². "
             "After t=10 s, find the velocity v."
@@ -147,9 +197,8 @@ class TestScenarioDetection:
         assert ctx.scenario_id == "kinematics_1d_const_accel"
 
     def test_all_emitted_ids_are_in_catalog(
-        self, extractor: StatementContextExtractor
+        self, extractor: StubStatementContextExtractor
     ):
-        """Every scenario_id the extractor emits must exist in the catalog."""
         statements = [
             "A block on a rough surface with friction μ=0.3, m=5 kg. Find a.",
             "Thrown vertically upward with v₀=15 m/s. Find maximum height.",
@@ -164,46 +213,44 @@ class TestScenarioDetection:
 
 
 # ---------------------------------------------------------------------------
-# Givens extraction tests
+# Stub: givens extraction tests (preserved)
 # ---------------------------------------------------------------------------
 
 class TestGivensExtraction:
-    """Test that explicit numeric patterns are parsed correctly."""
-
-    def test_basic_givens(self, extractor: StatementContextExtractor):
+    def test_basic_givens(self, extractor: StubStatementContextExtractor):
         stmt = "v0=10, a=2, t=5. Find v."
         ctx = extractor.extract(stmt)
         assert ctx.givens["v0"] == 10.0
         assert ctx.givens["a"] == 2.0
         assert ctx.givens["t"] == 5.0
 
-    def test_negative_values(self, extractor: StatementContextExtractor):
+    def test_negative_values(self, extractor: StubStatementContextExtractor):
         stmt = "v₀=20 m/s, a=-10 m/s², v=0. Find s."
         ctx = extractor.extract(stmt)
         assert ctx.givens["v0"] == 20.0
         assert ctx.givens["a"] == -10.0
         assert ctx.givens["v"] == 0.0
 
-    def test_decimal_values(self, extractor: StatementContextExtractor):
+    def test_decimal_values(self, extractor: StubStatementContextExtractor):
         stmt = "On a rough surface, μ=0.3, m=10.5 kg, g=9.8 m/s². Find a."
         ctx = extractor.extract(stmt)
         assert ctx.givens["mu"] == 0.3
         assert ctx.givens["m"] == 10.5
         assert ctx.givens["g"] == 9.8
 
-    def test_fapp_extraction(self, extractor: StatementContextExtractor):
+    def test_fapp_extraction(self, extractor: StubStatementContextExtractor):
         stmt = "Fapp=50 N on a rough surface. Find a."
         ctx = extractor.extract(stmt)
         assert ctx.givens["Fapp"] == 50.0
 
     def test_no_givens_returns_empty_dict(
-        self, extractor: StatementContextExtractor
+        self, extractor: StubStatementContextExtractor
     ):
         stmt = "A ball is thrown vertically upward. Find the maximum height."
         ctx = extractor.extract(stmt)
         assert ctx.givens == {}
 
-    def test_spaces_around_equals(self, extractor: StatementContextExtractor):
+    def test_spaces_around_equals(self, extractor: StubStatementContextExtractor):
         stmt = "v0 = 15, a = -10. Find the displacement s."
         ctx = extractor.extract(stmt)
         assert ctx.givens["v0"] == 15.0
@@ -211,43 +258,41 @@ class TestGivensExtraction:
 
 
 # ---------------------------------------------------------------------------
-# Goal extraction tests
+# Stub: goal extraction tests (preserved)
 # ---------------------------------------------------------------------------
 
 class TestGoalExtraction:
-    """Test that the goal quantity is correctly identified."""
-
-    def test_find_v(self, extractor: StatementContextExtractor):
+    def test_find_v(self, extractor: StubStatementContextExtractor):
         stmt = "v0=0, a=2, t=10. Find v."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "v"
 
-    def test_find_a(self, extractor: StatementContextExtractor):
+    def test_find_a(self, extractor: StubStatementContextExtractor):
         stmt = "v0=10, v=30, t=5. Find a."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "a"
 
-    def test_find_s(self, extractor: StatementContextExtractor):
+    def test_find_s(self, extractor: StubStatementContextExtractor):
         stmt = "v₀=20, a=-10, v=0. Find s."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "s"
 
-    def test_find_t_greek(self, extractor: StatementContextExtractor):
+    def test_find_t_greek(self, extractor: StubStatementContextExtractor):
         stmt = "v₀=10, a=-2, v=0. Βρες t."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "t"
 
-    def test_find_acceleration_word(self, extractor: StatementContextExtractor):
+    def test_find_acceleration_word(self, extractor: StubStatementContextExtractor):
         stmt = "v0=10, v=30, t=5. Find the acceleration."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "a"
 
-    def test_find_displacement_word(self, extractor: StatementContextExtractor):
+    def test_find_displacement_word(self, extractor: StubStatementContextExtractor):
         stmt = "v0=0, a=3, t=4. Calculate the displacement."
         ctx = extractor.extract(stmt)
         assert ctx.goal == "s"
 
-    def test_find_fapp_greek(self, extractor: StatementContextExtractor):
+    def test_find_fapp_greek(self, extractor: StubStatementContextExtractor):
         stmt = (
             "Σώμα m=5 kg, a=4 m/s², g=10 m/s², μ=0.2 σε τραχεία επιφάνεια. "
             "Βρες τη δύναμη."
@@ -255,21 +300,18 @@ class TestGoalExtraction:
         ctx = extractor.extract(stmt)
         assert ctx.goal == "Fapp"
 
-    def test_no_goal_returns_empty(self, extractor: StatementContextExtractor):
+    def test_no_goal_returns_empty(self, extractor: StubStatementContextExtractor):
         stmt = "Some random text with v0=5, a=3."
         ctx = extractor.extract(stmt)
-        # No "find" or "βρες" phrase, so goal is empty
         assert ctx.goal == ""
 
 
 # ---------------------------------------------------------------------------
-# Combined scenario + givens + goal tests
+# Stub: combined extraction tests (preserved)
 # ---------------------------------------------------------------------------
 
 class TestCombinedExtraction:
-    """End-to-end extraction tests matching exercise-like statements."""
-
-    def test_dynamics_exercise_full(self, extractor: StatementContextExtractor):
+    def test_dynamics_exercise_full(self, extractor: StubStatementContextExtractor):
         stmt = (
             "Σώμα m=10 kg σε τραχεία οριζόντια επιφάνεια (μ=0.3, g=10 m/s²). "
             "Ασκείται Fapp=50 N. Βρες την επιτάχυνση a."
@@ -281,7 +323,7 @@ class TestCombinedExtraction:
         assert ctx.confidence is not None
         assert ctx.confidence >= 0.5
 
-    def test_vertical_throw_full(self, extractor: StatementContextExtractor):
+    def test_vertical_throw_full(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A ball is thrown vertically upward with v₀=20 m/s, a=-10 m/s², "
             "v=0. Find the maximum height s."
@@ -293,7 +335,7 @@ class TestCombinedExtraction:
         assert ctx.givens["v"] == 0.0
         assert ctx.goal == "s"
 
-    def test_kinematics_full(self, extractor: StatementContextExtractor):
+    def test_kinematics_full(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A car starts from rest (v0=0) with acceleration a=2 m/s². "
             "After t=10 s, find v."
@@ -305,14 +347,12 @@ class TestCombinedExtraction:
 
 
 # ---------------------------------------------------------------------------
-# Fallback / error handling tests
+# Stub: fallback and error tests (preserved)
 # ---------------------------------------------------------------------------
 
 class TestFallbackAndErrors:
-    """Test unsupported statements and invalid input."""
-
     def test_unsupported_statement_returns_low_confidence(
-        self, extractor: StatementContextExtractor
+        self, extractor: StubStatementContextExtractor
     ):
         stmt = "Explain the photoelectric effect and Planck's constant."
         ctx = extractor.extract(stmt)
@@ -322,37 +362,33 @@ class TestFallbackAndErrors:
         assert any("fallback" in n or "no scenario" in n for n in ctx.notes)
 
     def test_unsupported_does_not_raise(
-        self, extractor: StatementContextExtractor
+        self, extractor: StubStatementContextExtractor
     ):
-        """Non-empty unsupported statements must NOT raise."""
         stmt = "Quantum entanglement between two particles."
         ctx = extractor.extract(stmt)
         assert isinstance(ctx, StatementContext)
 
-    def test_empty_string_raises(self, extractor: StatementContextExtractor):
+    def test_empty_string_raises(self, extractor: StubStatementContextExtractor):
         with pytest.raises(ValueError, match="non-empty"):
             extractor.extract("")
 
-    def test_whitespace_only_raises(self, extractor: StatementContextExtractor):
+    def test_whitespace_only_raises(self, extractor: StubStatementContextExtractor):
         with pytest.raises(ValueError, match="non-empty"):
             extractor.extract("   \n\t  ")
 
     def test_fallback_scenario_id_is_valid(
-        self, extractor: StatementContextExtractor
+        self, extractor: StubStatementContextExtractor
     ):
-        """Even the fallback scenario_id must exist in the catalog."""
         stmt = "An unrelated biology question about photosynthesis."
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id in SCENARIO_CATALOG
 
 
 # ---------------------------------------------------------------------------
-# Prompt template tests
+# Prompt template tests (preserved + extended)
 # ---------------------------------------------------------------------------
 
 class TestPromptTemplates:
-    """Test that prompt-building helpers produce valid strings."""
-
     def test_system_prompt_contains_scenario_ids(self):
         from prototype.llm_context.prompt_templates import build_system_prompt
         prompt = build_system_prompt()
@@ -365,6 +401,7 @@ class TestPromptTemplates:
         prompt = build_system_prompt()
         assert "NOT solve" in prompt or "must NOT" in prompt.lower()
         assert "Do NOT invent" in prompt
+        assert "closest scenario" not in prompt
 
     def test_output_schema_describes_json(self):
         from prototype.llm_context.prompt_templates import describe_output_schema
@@ -383,3 +420,530 @@ class TestPromptTemplates:
         from prototype.llm_context.prompt_templates import describe_output_schema
         assert isinstance(describe_output_schema(), str)
         assert len(describe_output_schema()) > 50
+
+    def test_system_prompt_lists_valid_goal_symbols(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "v0" in prompt
+        assert "Fapp" in prompt
+        assert "Fnet" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Canonical fallback shape tests
+# ---------------------------------------------------------------------------
+
+class TestCanonicalFallback:
+    """Test the canonical fallback result shape."""
+
+    def test_fallback_shape(self):
+        fb = _make_fallback("test reason")
+        assert fb.scenario_id == ""
+        assert fb.givens == {}
+        assert fb.goal == ""
+        assert fb.allowed_skill_codes == ()
+        assert fb.confidence == 0.0
+        assert "test reason" in fb.notes
+
+    def test_fallback_notes_contain_reason(self):
+        fb = _make_fallback("something went wrong")
+        assert len(fb.notes) == 1
+        assert fb.notes[0] == "something went wrong"
+
+
+# ---------------------------------------------------------------------------
+# Backward compatibility: StatementContextExtractor alias
+# ---------------------------------------------------------------------------
+
+class TestBackwardCompatibility:
+    """The old class name still works as an alias for the stub."""
+
+    def test_alias_is_stub(self):
+        assert StatementContextExtractor is StubStatementContextExtractor
+
+    def test_alias_works(self):
+        ext = StatementContextExtractor()
+        ctx = ext.extract("v0=0, a=2, t=10. Find v.")
+        assert ctx.goal == "v"
+
+
+# ===================================================================
+# OpenAI extractor tests (all mocked — no live API calls)
+# ===================================================================
+
+class TestOpenAIExtractorConstruction:
+    """Test construction and fail-fast behavior."""
+
+    def test_missing_api_key_raises_at_construction(self):
+        """Missing OPENAI_API_KEY should fail at construction, not at request."""
+        with patch.dict("os.environ", {}, clear=True):
+            # Ensure no key in env and no key passed
+            with pytest.raises(ValueError, match="API key"):
+                OpenAIStatementContextExtractor()
+
+    def test_missing_api_key_with_empty_string(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}, clear=True):
+            with pytest.raises(ValueError, match="API key"):
+                OpenAIStatementContextExtractor()
+
+    def test_injected_client_bypasses_key_check(self):
+        """If a client is injected, no API key is needed."""
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+        assert ext._client is mock_client
+
+    def test_custom_model(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client, model="gpt-4o")
+        assert ext._model == "gpt-4o"
+
+    def test_default_model(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+        assert ext._model == "gpt-4o-mini"
+
+    def test_model_from_env(self):
+        mock_client = MagicMock()
+        with patch.dict("os.environ", {"OPENAI_MODEL": "gpt-4o"}):
+            ext = OpenAIStatementContextExtractor(client=mock_client)
+            assert ext._model == "gpt-4o"
+
+
+class TestOpenAIExtractorEmptyInput:
+    """Empty/whitespace input raises ValueError before any API call."""
+
+    def test_empty_string_raises(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+        with pytest.raises(ValueError, match="non-empty"):
+            ext.extract("")
+        mock_client.chat.completions.create.assert_not_called()
+
+    def test_whitespace_raises(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+        with pytest.raises(ValueError, match="non-empty"):
+            ext.extract("   \t\n  ")
+        mock_client.chat.completions.create.assert_not_called()
+
+
+class TestOpenAIExtractorValidResponse:
+    """Test parsing of valid structured model responses."""
+
+    def test_valid_kinematics_response(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": 0.0, "a": 2.0, "t": 10.0},
+            "goal": "v",
+            "allowed_skill_codes": [],
+            "notes": ["kinematics problem"],
+            "confidence": 0.95,
+        })
+        ctx = ext.extract("A car starts from rest with a=2 m/s². Find v after t=10 s.")
+        assert ctx.scenario_id == "kinematics_1d_const_accel"
+        assert ctx.givens == {"v0": 0.0, "a": 2.0, "t": 10.0}
+        assert ctx.goal == "v"
+        assert ctx.confidence == 0.95
+        assert ctx.allowed_skill_codes == ()
+        assert "kinematics problem" in ctx.notes
+
+    def test_valid_dynamics_response(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 10.0, "mu": 0.3, "g": 10.0, "Fapp": 50.0},
+            "goal": "a",
+            "allowed_skill_codes": [],
+            "notes": [],
+            "confidence": 0.9,
+        })
+        ctx = ext.extract("Block on rough surface, find acceleration.")
+        assert ctx.scenario_id == "horizontal_rough_surface"
+        assert ctx.givens["m"] == 10.0
+        assert ctx.goal == "a"
+
+    def test_valid_vertical_throw_response(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "vertical_throw_to_top",
+            "givens": {"v0": 20.0, "a": -10.0, "v": 0.0},
+            "goal": "s",
+            "allowed_skill_codes": ["energy.kinetic_potential"],
+            "notes": [],
+            "confidence": 0.85,
+        })
+        ctx = ext.extract("Ball thrown up with v0=20. Find max height.")
+        assert ctx.scenario_id == "vertical_throw_to_top"
+        assert ctx.goal == "s"
+        assert ctx.allowed_skill_codes == ("energy.kinetic_potential",)
+
+    def test_valid_allowed_skill_codes_are_preserved(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 5.0, "mu": 0.2},
+            "goal": "s",
+            "allowed_skill_codes": ["kinematics.displacement"],
+            "confidence": 0.6,
+        })
+        ctx = ext.extract("Block on rough surface, then find displacement.")
+        assert ctx.allowed_skill_codes == ("kinematics.displacement",)
+
+    def test_confidence_clamped_to_range(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": 1.5,  # above max
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.confidence == 1.0
+
+    def test_confidence_clamped_negative(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": -0.5,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.confidence == 0.0
+
+    def test_missing_optional_fields_use_defaults(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": 0.0},
+            "goal": "v",
+        })
+        ctx = ext.extract("Find v with v0=0.")
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.notes == ()
+        assert ctx.confidence is None
+
+
+class TestOpenAIExtractorInvalidScenario:
+    """Invalid scenario_id from model triggers canonical fallback."""
+
+    def test_invented_scenario_id(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "quantum_entanglement",
+            "givens": {"v0": 10.0},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Some problem statement.")
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.confidence == 0.0
+        assert any("Invalid scenario_id" in n for n in ctx.notes)
+
+    def test_empty_scenario_id(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "",
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        ctx = ext.extract("Some problem.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_numeric_scenario_id(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": 42,
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        ctx = ext.extract("Some problem.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_close_but_wrong_scenario_id(self):
+        """Even a close spelling is rejected — no fuzzy matching."""
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_acceleration",  # wrong suffix
+            "givens": {"v0": 0.0},
+            "goal": "v",
+            "confidence": 0.9,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+
+class TestOpenAIExtractorInvalidGoal:
+    """Invalid goal from model triggers canonical fallback."""
+
+    def test_phrase_as_goal(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": 0.0},
+            "goal": "final velocity",  # not a canonical key
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find the velocity.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Invalid goal" in n for n in ctx.notes)
+
+    def test_equation_as_goal(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v = v0 + at",
+            "confidence": 0.7,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_empty_goal(self):
+        """Empty goal string is not in VALID_QUANTITY_KEYS, triggers fallback."""
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "",
+            "confidence": 0.5,
+        })
+        ctx = ext.extract("Some problem.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+
+class TestOpenAIExtractorMalformedGivens:
+    """Malformed givens from model triggers canonical fallback."""
+
+    def test_givens_with_non_numeric_value(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": "fast"},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Malformed givens" in n for n in ctx.notes)
+
+    def test_givens_is_list(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": [10, 20, 30],
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_givens_is_string(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": "v0=10",
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+
+class TestOpenAIExtractorInvalidAllowedSkillCodes:
+    """Invalid allowed_skill_codes from model triggers canonical fallback."""
+
+    def test_unknown_skill_code_triggers_fallback(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 5.0},
+            "goal": "a",
+            "allowed_skill_codes": ["dynamics.rocket_equation"],
+            "confidence": 0.7,
+        })
+        ctx = ext.extract("Find a.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("allowed_skill_codes" in n for n in ctx.notes)
+
+    def test_non_list_allowed_skill_codes_triggers_fallback(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 5.0},
+            "goal": "a",
+            "allowed_skill_codes": "kinematics.velocity",
+            "confidence": 0.7,
+        })
+        ctx = ext.extract("Find a.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_non_string_item_triggers_fallback(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 5.0},
+            "goal": "a",
+            "allowed_skill_codes": ["kinematics.velocity", 42],
+            "confidence": 0.7,
+        })
+        ctx = ext.extract("Find a.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+
+class TestOpenAIExtractorParseFailure:
+    """Various parse failures trigger canonical fallback."""
+
+    def test_invalid_json_response(self):
+        response = _mock_openai_response_raw("This is not JSON at all")
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("invalid JSON" in n for n in ctx.notes)
+
+    def test_empty_response_content(self):
+        response = _mock_openai_response_raw("")
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Empty response" in n for n in ctx.notes)
+
+    def test_null_response_content(self):
+        message = SimpleNamespace(content=None)
+        choice = SimpleNamespace(message=message)
+        response = SimpleNamespace(choices=[choice])
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_json_array_instead_of_object(self):
+        response = _mock_openai_response_raw('[{"scenario_id": "kinematics_1d_const_accel"}]')
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("non-object" in n for n in ctx.notes)
+
+    def test_no_choices_in_response(self):
+        response = SimpleNamespace(choices=[])
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_api_call_exception(self):
+        client = MagicMock()
+        client.chat.completions.create.side_effect = RuntimeError("network error")
+        ext = OpenAIStatementContextExtractor(client=client)
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("API call failed" in n for n in ctx.notes)
+
+
+class TestOpenAIExtractorPromptWiring:
+    """Verify the extractor uses prompt templates in its API call."""
+
+    def test_system_prompt_is_sent(self):
+        from prototype.llm_context.prompt_templates import (
+            build_system_prompt,
+            describe_output_schema,
+        )
+
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ext.extract("Find v.")
+
+        call_args = client.chat.completions.create.call_args
+        messages = call_args.kwargs.get("messages", call_args[1].get("messages", []))
+        system_msg = messages[0]["content"]
+
+        expected_system = build_system_prompt() + "\n\n" + describe_output_schema()
+        assert system_msg == expected_system
+
+    def test_user_message_is_the_statement(self):
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ext.extract("A car starts from rest. Find v.")
+
+        call_args = client.chat.completions.create.call_args
+        messages = call_args.kwargs.get("messages", call_args[1].get("messages", []))
+        user_msg = messages[1]["content"]
+        assert user_msg == "A car starts from rest. Find v."
+
+    def test_json_mode_requested(self):
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ext.extract("Find v.")
+
+        call_args = client.chat.completions.create.call_args
+        kwargs = call_args.kwargs if call_args.kwargs else call_args[1]
+        assert kwargs.get("response_format") == {"type": "json_object"}
+
+    def test_temperature_is_zero(self):
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": 0.5,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        ext.extract("Find v.")
+
+        call_args = client.chat.completions.create.call_args
+        kwargs = call_args.kwargs if call_args.kwargs else call_args[1]
+        assert kwargs.get("temperature") == 0.0
+
+
+# ---------------------------------------------------------------------------
+# VALID_QUANTITY_KEYS consistency check
+# ---------------------------------------------------------------------------
+
+class TestValidQuantityKeys:
+    """Ensure the quantity key set is consistent with prompt templates."""
+
+    def test_keys_match_prompt_symbols(self):
+        expected = {"v0", "v", "a", "t", "s", "m", "g", "mu", "Fapp", "f", "w", "N", "Fnet"}
+        assert VALID_QUANTITY_KEYS == expected
+
+    def test_all_keys_are_strings(self):
+        assert all(isinstance(k, str) for k in VALID_QUANTITY_KEYS)
+
+
+class TestValidSkillCodes:
+    """Ensure the allowed skill-code set stays aligned with the catalog."""
+
+    def test_all_codes_are_strings(self):
+        assert all(isinstance(code, str) for code in VALID_SKILL_CODES)
+
+    def test_codes_cover_current_catalog(self):
+        catalog_codes = {
+            code
+            for scenario in SCENARIO_CATALOG.values()
+            for code in scenario.allowed_skill_codes
+        }
+        assert VALID_SKILL_CODES == catalog_codes

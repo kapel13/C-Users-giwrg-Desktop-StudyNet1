@@ -1,13 +1,13 @@
-"""Prompt-building helpers for future LLM-based statement extraction.
+"""Prompt-building helpers for LLM-based statement extraction.
 
-These functions produce plain strings that will eventually be sent to
-an LLM to extract structured metadata from a physics problem statement.
-No API calls happen here — this is purely template construction.
+These functions produce plain strings sent to an LLM to extract structured
+metadata from a physics problem statement. No API calls happen here; this
+module only builds prompt text.
 
 Design intent:
-- Strongly constrain the future model to use only the current scenario
-  vocabulary and return structured JSON
-- Prevent the model from solving the problem or inventing new scenario ids
+- Constrain the model to the current scenario vocabulary
+- Require structured JSON output only
+- Prevent problem solving or invented scenario ids
 - Keep prompt management simple and explicit for now
 """
 
@@ -17,14 +17,7 @@ from prototype.path_discovery.scenarios import get_all_scenario_ids
 
 
 def build_system_prompt() -> str:
-    """Return the system-level instruction block for statement extraction.
-
-    This prompt constrains the LLM to:
-    - classify into known scenarios only
-    - return structured JSON only
-    - not solve the physics problem
-    - not invent new scenario ids or quantity symbols
-    """
+    """Return the system-level instruction block for statement extraction."""
     scenario_ids = get_all_scenario_ids()
     scenario_list = "\n".join(f"  - {sid}" for sid in scenario_ids)
 
@@ -32,7 +25,7 @@ def build_system_prompt() -> str:
         "You are a physics problem classifier for a high-school tutoring system.\n"
         "\n"
         "Your job is to read a physics problem statement and extract structured\n"
-        "metadata for the deterministic solving engine.  You must NOT solve the\n"
+        "metadata for the deterministic solving engine. You must NOT solve the\n"
         "problem yourself.\n"
         "\n"
         "RULES:\n"
@@ -45,27 +38,30 @@ def build_system_prompt() -> str:
         "   Use these canonical symbols: v0, v, a, t, s, m, g, mu, Fapp,\n"
         "   f, w, N, Fnet.\n"
         "\n"
-        "3. Identify the goal — the single quantity the problem asks to find.\n"
+        "3. Identify the goal, the single quantity the problem asks to find.\n"
         "   Return it as one canonical symbol from the list above.\n"
         "\n"
         "4. If the problem requires skill families beyond the scenario default\n"
-        "   (e.g. a dynamics problem that also needs kinematics for a follow-up),\n"
-        "   list them in allowed_skill_codes.\n"
+        "   (for example a dynamics problem that also needs kinematics for a\n"
+        "   follow-up), list them in allowed_skill_codes.\n"
         "\n"
         "5. Return ONLY the structured JSON described below.\n"
-        "   Do NOT include explanations, solutions, or commentary.\n"
+        "   Do NOT include explanations, solutions, commentary, or markdown.\n"
+        "   Your entire response must be a single valid JSON object.\n"
         "\n"
-        "6. If you cannot confidently classify the problem, set confidence\n"
-        "   to a low value (e.g. 0.1–0.3) and use the closest scenario.\n"
+        "6. The goal must be exactly one of these canonical symbols:\n"
+        "   v0, v, a, t, s, m, g, mu, Fapp, f, w, N, Fnet.\n"
+        "   Do NOT return phrases, equations, or descriptions as the goal.\n"
+        "\n"
+        "7. If you cannot confidently classify the problem, still choose one\n"
+        "   scenario_id from the list above, set confidence to a low value\n"
+        "   (for example 0.1-0.3), and do NOT invent aliases or substitute ids.\n"
+        "   If a given or goal is unclear, leave it empty rather than guessing.\n"
     )
 
 
 def describe_output_schema() -> str:
-    """Return a human-readable description of the expected JSON output shape.
-
-    This is intended to be appended to the system prompt or included in
-    the user message to guide the LLM's structured output.
-    """
+    """Return a human-readable description of the expected JSON shape."""
     return (
         "Return a JSON object with exactly these fields:\n"
         "\n"
