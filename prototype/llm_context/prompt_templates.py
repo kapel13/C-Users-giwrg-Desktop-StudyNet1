@@ -44,6 +44,11 @@ def build_system_prompt() -> str:
         "4. If the problem requires skill families beyond the scenario default\n"
         "   (for example a dynamics problem that also needs kinematics for a\n"
         "   follow-up), list them in allowed_skill_codes.\n"
+        "   When a horizontal rough-surface problem also asks for motion\n"
+        "   quantities such as v or s from follow-up motion data, return the\n"
+        "   full constant-acceleration kinematics pack, not a partial subset:\n"
+        "   kinematics.velocity, kinematics.displacement,\n"
+        "   kinematics.v_squared, kinematics.avg_velocity.\n"
         "\n"
         "5. Return ONLY the structured JSON described below.\n"
         "   Do NOT include explanations, solutions, commentary, or markdown.\n"
@@ -53,10 +58,39 @@ def build_system_prompt() -> str:
         "   v0, v, a, t, s, m, g, mu, Fapp, f, w, N, Fnet.\n"
         "   Do NOT return phrases, equations, or descriptions as the goal.\n"
         "\n"
-        "7. If you cannot confidently classify the problem, still choose one\n"
+        "7. For mixed cases, keep the base physical context in scenario_id and\n"
+        "   add any extra required families in allowed_skill_codes.\n"
+        "   Example: a rough-surface problem that later asks for displacement\n"
+        "   or velocity from motion data should keep scenario_id as\n"
+        "   horizontal_rough_surface and add the full kinematics pack.\n"
+        "\n"
+        "8. If you cannot confidently classify the problem, still choose one\n"
         "   scenario_id from the list above, set confidence to a low value\n"
         "   (for example 0.1-0.3), and do NOT invent aliases or substitute ids.\n"
-        "   If a given or goal is unclear, leave it empty rather than guessing.\n"
+        "   If a given is unclear, you may leave it empty rather than guessing.\n"
+        "   The goal is required: if it is unclear, return the most likely\n"
+        "   canonical goal symbol, keep confidence low, and add a note.\n"
+        "\n"
+        "EXAMPLES:\n"
+        "Example 1:\n"
+        "Statement: A 10 kg block on a rough horizontal surface has mu=0.3, g=10, Fapp=50. Find a.\n"
+        'Output: {"scenario_id":"horizontal_rough_surface","givens":{"m":10,"mu":0.3,"g":10,"Fapp":50},"goal":"a","allowed_skill_codes":[],"notes":[],"confidence":0.9}\n'
+        "\n"
+        "Example 2:\n"
+        "Statement: A 10 kg block on a rough horizontal surface has f=40, Fapp=80, m=10, v0=0, t=5. Find s.\n"
+        'Output: {"scenario_id":"horizontal_rough_surface","givens":{"f":40,"Fapp":80,"m":10,"v0":0,"t":5},"goal":"s","allowed_skill_codes":["kinematics.velocity","kinematics.displacement","kinematics.v_squared","kinematics.avg_velocity"],"notes":[],"confidence":0.9}\n'
+        "\n"
+        "Example 3:\n"
+        "Statement: A ball is thrown vertically upward with v0=20. Find the maximum height s.\n"
+        'Output: {"scenario_id":"vertical_throw_to_top","givens":{"v0":20},"goal":"s","allowed_skill_codes":[],"notes":[],"confidence":0.9}\n'
+        "\n"
+        "Example 4:\n"
+        "Statement: Σώμα σε τραχεία οριζόντια επιφάνεια έχει f=40 N, Fapp=80 N, m=10 kg, v0=0 m/s, t=5 s. Βρες τη μετατόπιση s.\n"
+        'Output: {"scenario_id":"horizontal_rough_surface","givens":{"f":40,"Fapp":80,"m":10,"v0":0,"t":5},"goal":"s","allowed_skill_codes":["kinematics.velocity","kinematics.displacement","kinematics.v_squared","kinematics.avg_velocity"],"notes":[],"confidence":0.9}\n'
+        "\n"
+        "Example 5:\n"
+        "Statement: A block on a rough horizontal surface has f=20, Fapp=50, m=10, v0=0, t=3. Find v.\n"
+        'Output: {"scenario_id":"horizontal_rough_surface","givens":{"f":20,"Fapp":50,"m":10,"v0":0,"t":3},"goal":"v","allowed_skill_codes":["kinematics.velocity","kinematics.displacement","kinematics.v_squared","kinematics.avg_velocity"],"notes":[],"confidence":0.9}\n'
     )
 
 

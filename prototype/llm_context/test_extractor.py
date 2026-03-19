@@ -428,6 +428,32 @@ class TestPromptTemplates:
         assert "Fapp" in prompt
         assert "Fnet" in prompt
 
+    def test_system_prompt_contains_examples(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "EXAMPLES:" in prompt
+        assert "Example 1:" in prompt
+        assert "Example 5:" in prompt
+
+    def test_system_prompt_contains_mixed_case_composition_example(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert '"scenario_id":"horizontal_rough_surface"' in prompt
+        assert '"allowed_skill_codes":["kinematics.velocity"' in prompt
+
+    def test_system_prompt_requires_full_kinematics_pack_for_mixed_cases(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "full constant-acceleration kinematics pack" in prompt
+        assert '"goal":"v","allowed_skill_codes":["kinematics.velocity","kinematics.displacement","kinematics.v_squared","kinematics.avg_velocity"]' in prompt
+
+    def test_system_prompt_requires_non_empty_goal(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "The goal is required" in prompt
+        assert "If a given is unclear" in prompt
+        assert "If a given or goal is unclear, leave it empty" not in prompt
+
 
 # ---------------------------------------------------------------------------
 # Canonical fallback shape tests
