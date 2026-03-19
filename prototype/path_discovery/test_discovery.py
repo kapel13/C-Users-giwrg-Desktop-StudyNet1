@@ -38,7 +38,7 @@ from prototype.path_discovery.exercises import (
     ex_vertical_throw_with_g,
     get_all_exercises,
 )
-from prototype.path_discovery.models import Path, PathTree
+from prototype.path_discovery.models import PathTree
 from prototype.path_discovery.skill_rules import get_all_skill_variants
 
 # ---------------------------------------------------------------------------

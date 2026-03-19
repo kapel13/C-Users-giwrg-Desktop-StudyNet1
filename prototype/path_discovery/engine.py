@@ -136,6 +136,8 @@ def discover_paths(
 
     stats = tree.stats
 
+    _hit_path_limit = False
+
     while queue and len(tree.paths) < cfg.max_paths:
         state, steps = queue.popleft()
         stats.nodes_expanded += 1
@@ -159,13 +161,14 @@ def discover_paths(
                 # Goal reached — store path, do NOT expand further
                 tree.paths.append(Path(steps=new_steps))
                 if len(tree.paths) >= cfg.max_paths:
+                    _hit_path_limit = True
                     break
             else:
                 # Continue expanding this branch
                 queue.append((new_state, new_steps))
 
-    # Check if paths limit was hit
-    if len(tree.paths) >= cfg.max_paths:
+    # Truncated only if we hit the limit AND there was still work remaining
+    if _hit_path_limit and queue:
         tree.truncated_by_paths = True
         stats.paths_limit_hit = True
 
