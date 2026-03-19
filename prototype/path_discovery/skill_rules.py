@@ -12,7 +12,7 @@ Families (kinematics):
   2. kinematics.displacement    s = v₀·t + ½·a·t²      (3 variants, NOT t)
   3. kinematics.v_squared       v² = v₀² + 2·a·s       (4 variants)
   4. kinematics.avg_velocity    s = ((v₀ + v) / 2) · t  (4 variants)
-  5. energy.kinetic_potential   ½·m·v₀² = m·g·s        (2 variants)
+  5. energy.kinetic_potential   ½·m·v₀² = m·g·s        (3 variants)
 
 Families (dynamics — scalar 1D):
   6. dynamics.newton2            Fnet = m·a              (3 variants)

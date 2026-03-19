@@ -12,14 +12,16 @@ Why these 11 fixtures:
 7. ex_vertical_throw_with_g — vertical throw with g, energy path expected
 8. ex_dyn_rough_surface_find_a — full dynamics chain: w→N→f→Fnet→a
 9. ex_dyn_find_Fapp — branch-merge dynamics
-10. ex_dyn_kinematics_displacement — cross-domain: dynamics→kinematics
+10. ex_dyn_kinematics_displacement — cross-domain: dynamics→kinematics (composition)
 11. ex_dyn_find_mu — reverse problem: find friction coefficient
 
 Scenario scoping:
 - Pure kinematics exercises use kinematics_1d_const_accel (no energy, no dynamics)
 - Vertical throw with g uses vertical_throw_to_top (kinematics + energy)
 - Pure dynamics exercises use horizontal_rough_surface (no kinematics, no energy)
-- Cross-domain exercises use horizontal_rough_surface_with_motion (dynamics + kinematics)
+- Cross-domain exercises (dynamics + kinematics) use horizontal_rough_surface as
+  the base scenario, plus PACK_CONST_ACCEL_KINEMATICS via allowed_skill_codes.
+  This is composition, not a separate first-class scenario.
 
 All exercises are tightly controlled, numeric only, directly useful for pytest assertions.
 expected_path_signatures reflect what the scoped engine produces (not the unscoped engine).
@@ -28,6 +30,7 @@ expected_path_signatures reflect what the scoped engine produces (not the unscop
 from __future__ import annotations
 
 from prototype.path_discovery.models import ExerciseCase
+from prototype.path_discovery.scenarios import PACK_CONST_ACCEL_KINEMATICS
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +290,9 @@ ex_dyn_find_Fapp = ExerciseCase(
 
 # ---------------------------------------------------------------------------
 # Exercise 10 — Dynamics → Kinematics: find displacement (cross-domain)
-# Scenario: horizontal_rough_surface_with_motion (dynamics + kinematics)
+# Composition: horizontal_rough_surface + kinematics pack via allowed_skill_codes
+# This is NOT a separate first-class scenario — it is a dynamics context with
+# kinematics families added at the exercise level for the motion follow-up.
 # Givens: f=40, Fapp=80, m=10, v0=0, t=5.  Goal: s.
 # Fnet=Fapp-f=40, a=Fnet/m=4, s=v₀t+½at²=50.
 # Note: g NOT in givens to avoid energy_kp_solve_s spurious path.
@@ -309,9 +314,11 @@ ex_dyn_kinematics_displacement = ExerciseCase(
         "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_v -> kin_vsq_solve_s",
         "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_v -> kin_avg_solve_s",
     ],
-    notes="Cross-domain: Fnet=Fapp-f, a=Fnet/m (dynamics), then kinematics for s. "
+    notes="Cross-domain via composition: base scenario horizontal_rough_surface "
+          "plus kinematics pack. Not a first-class mixed scenario. "
           "g not in givens — avoids energy_kp_solve_s spurious path.",
-    scenario_id="horizontal_rough_surface_with_motion",
+    scenario_id="horizontal_rough_surface",
+    allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
 )
 
 

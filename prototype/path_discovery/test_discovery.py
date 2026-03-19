@@ -46,6 +46,14 @@ from prototype.path_discovery.exercises import (
     get_all_exercises,
 )
 from prototype.path_discovery.models import ExerciseCase, PathTree
+from prototype.path_discovery.scenarios import (
+    HORIZONTAL_ROUGH_SURFACE,
+    KINEMATICS_1D_CONST_ACCEL,
+    PACK_CONST_ACCEL_KINEMATICS,
+    PACK_HORIZONTAL_FRICTION_DYNAMICS,
+    PACK_VERTICAL_THROW_ENERGY,
+    SCENARIO_CATALOG,
+)
 from prototype.path_discovery.skill_rules import get_all_skill_variants
 
 # ---------------------------------------------------------------------------
@@ -745,6 +753,7 @@ def test_cross_domain_no_energy():
 # Correct: w=100, N=100, f=30, Fnet=Fapp-f=50-30=20.
 # Bug path (unscoped): energy_kp_solve_s → s=v0²/(2g)=1/(20)=0.05,
 # then kin_disp_solve_a → wrong a, then dyn_n2_solve_Fnet → wrong Fnet.
+# Composition: horizontal_rough_surface + kinematics pack (no energy).
 _REGRESSION_FNET_EXERCISE = ExerciseCase(
     id="regression_fnet_horizontal",
     title="Regression: horizontal friction with v0+g (must not trigger energy)",
@@ -755,7 +764,8 @@ _REGRESSION_FNET_EXERCISE = ExerciseCase(
     givens={"m": 10.0, "g": 10.0, "mu": 0.3, "Fapp": 50.0, "v0": 1.0, "t": 3.0},
     goal="Fnet",
     expected_value=20.0,
-    scenario_id="horizontal_rough_surface_with_motion",
+    scenario_id="horizontal_rough_surface",
+    allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
 )
 
 
@@ -917,8 +927,6 @@ def test_scoped_paths_only_use_allowed_families(ex):
     if not ex.has_scope:
         return
 
-    from prototype.path_discovery.scenarios import SCENARIO_CATALOG
-
     allowed_codes: set[str] = set()
     if ex.scenario_id:
         allowed_codes.update(SCENARIO_CATALOG[ex.scenario_id].allowed_skill_codes)
@@ -942,8 +950,6 @@ def test_scoped_paths_only_use_allowed_families(ex):
 
 def test_skill_code_additions_preserve_full_baseline():
     """Adding extra skill codes must not remove ANY scenario baseline codes."""
-    from prototype.path_discovery.scenarios import KINEMATICS_1D_CONST_ACCEL
-
     ex = ExerciseCase(
         id="test_preserve", title="", description="",
         givens={"v0": 1.0}, goal="v",
@@ -967,8 +973,6 @@ def test_skill_code_additions_preserve_full_baseline():
 
 def test_variant_id_additions_preserve_full_baseline():
     """Adding extra variant IDs must not remove ANY scenario baseline families."""
-    from prototype.path_discovery.scenarios import HORIZONTAL_ROUGH_SURFACE
-
     ex = ExerciseCase(
         id="test_preserve_ids", title="", description="",
         givens={"v0": 1.0}, goal="v",
@@ -1049,8 +1053,6 @@ def test_all_registered_skill_codes_have_scenario():
     If a new family is added to skill_rules.py, it must appear in at least one
     scenario in the catalog (or be used via explicit allowed_skill_codes).
     """
-    from prototype.path_discovery.scenarios import SCENARIO_CATALOG
-
     all_codes = {v.skill_code for v in VARIANTS}
     covered: set[str] = set()
     for scenario in SCENARIO_CATALOG.values():
@@ -1061,3 +1063,230 @@ def test_all_registered_skill_codes_have_scenario():
         f"Skill codes not in any scenario: {sorted(uncovered)}. "
         f"Add them to an existing scenario or create a new one."
     )
+
+
+# ===========================================================================
+# SCENARIO ONTOLOGY TESTS — catalog structure and composition semantics
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# Test: scenario catalog stays small (exactly 3 first-class scenarios)
+# ---------------------------------------------------------------------------
+
+def test_scenario_catalog_size():
+    """Catalog must have exactly 3 first-class scenarios.
+
+    Convenience combinations should be expressed through exercise-level
+    composition (allowed_skill_codes), not by adding new scenarios.
+    """
+    assert len(SCENARIO_CATALOG) == 3
+    assert set(SCENARIO_CATALOG.keys()) == {
+        "kinematics_1d_const_accel",
+        "vertical_throw_to_top",
+        "horizontal_rough_surface",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Test: skill-code packs include what they should
+# ---------------------------------------------------------------------------
+
+def test_pack_const_accel_kinematics_contents():
+    """Kinematics pack contains exactly the 4 constant-acceleration families."""
+    assert set(PACK_CONST_ACCEL_KINEMATICS) == {
+        "kinematics.velocity",
+        "kinematics.displacement",
+        "kinematics.v_squared",
+        "kinematics.avg_velocity",
+    }
+
+
+def test_pack_horizontal_friction_dynamics_contents():
+    """Dynamics pack contains exactly the 5 horizontal-friction families."""
+    assert set(PACK_HORIZONTAL_FRICTION_DYNAMICS) == {
+        "dynamics.newton2",
+        "dynamics.weight",
+        "dynamics.normal_horizontal",
+        "dynamics.friction",
+        "dynamics.net_force_horizontal",
+    }
+
+
+def test_pack_vertical_throw_energy_contents():
+    """Energy pack contains exactly the 1 vertical-throw energy shortcut."""
+    assert set(PACK_VERTICAL_THROW_ENERGY) == {
+        "energy.kinetic_potential",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Test: scenarios are composed from packs correctly
+# ---------------------------------------------------------------------------
+
+def test_kinematics_scenario_matches_kinematics_pack():
+    """kinematics_1d_const_accel is exactly the kinematics pack."""
+    scenario = SCENARIO_CATALOG["kinematics_1d_const_accel"]
+    assert set(scenario.allowed_skill_codes) == set(PACK_CONST_ACCEL_KINEMATICS)
+
+
+def test_vertical_throw_scenario_is_kinematics_plus_energy():
+    """vertical_throw_to_top is kinematics pack + energy pack."""
+    scenario = SCENARIO_CATALOG["vertical_throw_to_top"]
+    expected = set(PACK_CONST_ACCEL_KINEMATICS) | set(PACK_VERTICAL_THROW_ENERGY)
+    assert set(scenario.allowed_skill_codes) == expected
+
+
+def test_horizontal_scenario_matches_dynamics_pack():
+    """horizontal_rough_surface is exactly the dynamics pack."""
+    scenario = SCENARIO_CATALOG["horizontal_rough_surface"]
+    assert set(scenario.allowed_skill_codes) == set(PACK_HORIZONTAL_FRICTION_DYNAMICS)
+
+
+# ---------------------------------------------------------------------------
+# Test: horizontal scenario excludes energy and kinematics
+# ---------------------------------------------------------------------------
+
+def test_horizontal_scenario_excludes_energy():
+    """Horizontal rough surface must not include energy families."""
+    scenario = SCENARIO_CATALOG["horizontal_rough_surface"]
+    for code in scenario.allowed_skill_codes:
+        assert not code.startswith("energy"), (
+            f"Energy family {code!r} found in horizontal scenario"
+        )
+
+
+def test_horizontal_scenario_excludes_kinematics():
+    """Horizontal rough surface must not include kinematics families."""
+    scenario = SCENARIO_CATALOG["horizontal_rough_surface"]
+    for code in scenario.allowed_skill_codes:
+        assert not code.startswith("kinematics"), (
+            f"Kinematics family {code!r} found in horizontal scenario"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Test: vertical-throw scenario allows energy shortcut
+# ---------------------------------------------------------------------------
+
+def test_vertical_throw_scenario_allows_energy():
+    """Vertical throw to top must include energy.kinetic_potential."""
+    scenario = SCENARIO_CATALOG["vertical_throw_to_top"]
+    assert "energy.kinetic_potential" in scenario.allowed_skill_codes
+
+
+# ---------------------------------------------------------------------------
+# Test: mixed exercise works via composition, not via dedicated scenario
+# ---------------------------------------------------------------------------
+
+def test_mixed_exercise_uses_composition():
+    """The cross-domain exercise (dynamics→kinematics) must use composition,
+    not a dedicated mixed scenario.
+
+    It should have:
+    - scenario_id pointing to horizontal_rough_surface (base context)
+    - allowed_skill_codes adding kinematics families (composition layer)
+    """
+    assert ex_dyn_kinematics_displacement.scenario_id == "horizontal_rough_surface"
+    assert len(ex_dyn_kinematics_displacement.allowed_skill_codes) > 0
+    # The additions should include the kinematics pack
+    for code in PACK_CONST_ACCEL_KINEMATICS:
+        assert code in ex_dyn_kinematics_displacement.allowed_skill_codes, (
+            f"Kinematics code {code!r} missing from exercise composition"
+        )
+
+
+def test_no_dedicated_mixed_scenario_exists():
+    """No first-class scenario should mix dynamics.* and kinematics.* families.
+
+    Such combinations are convenience compositions, not real physics contexts.
+    They must be expressed through exercise-level allowed_skill_codes instead.
+    """
+    for scenario_id, scenario in SCENARIO_CATALOG.items():
+        codes = set(scenario.allowed_skill_codes)
+        has_dynamics = any(c.startswith("dynamics.") for c in codes)
+        has_kinematics = any(c.startswith("kinematics.") for c in codes)
+        assert not (has_dynamics and has_kinematics), (
+            f"Scenario {scenario_id!r} mixes dynamics and kinematics families: "
+            f"{sorted(codes)}. Mixed cases should use exercise-level composition."
+        )
+
+
+def test_mixed_exercise_composition_produces_correct_paths():
+    """Composed exercise (horizontal_rough_surface + kinematics) finds
+    the same paths as the old dedicated mixed scenario would have."""
+    tree = run_exercise(ex_dyn_kinematics_displacement)
+    found_sigs = {p.signature for p in tree.paths}
+    expected_sigs = set(ex_dyn_kinematics_displacement.expected_path_signatures)
+    assert found_sigs == expected_sigs, (
+        f"Composition path mismatch.\n"
+        f"  Missing: {sorted(expected_sigs - found_sigs)}\n"
+        f"  Extra:   {sorted(found_sigs - expected_sigs)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test: ontology guards — structural integrity of catalog and packs
+# ---------------------------------------------------------------------------
+
+def test_packs_have_no_duplicate_entries():
+    """No pack should contain duplicate skill_code entries."""
+    packs = {
+        "PACK_CONST_ACCEL_KINEMATICS": PACK_CONST_ACCEL_KINEMATICS,
+        "PACK_HORIZONTAL_FRICTION_DYNAMICS": PACK_HORIZONTAL_FRICTION_DYNAMICS,
+        "PACK_VERTICAL_THROW_ENERGY": PACK_VERTICAL_THROW_ENERGY,
+    }
+    for name, pack in packs.items():
+        assert len(pack) == len(set(pack)), (
+            f"{name} contains duplicate entries: {pack}"
+        )
+
+
+def test_packs_reference_real_skill_codes():
+    """Every skill_code in every pack must correspond to at least one
+    actual variant in skill_rules.py.
+
+    Catches typos in pack definitions that would silently allow zero variants.
+    """
+    real_codes = {v.skill_code for v in VARIANTS}
+    all_packs = {
+        "PACK_CONST_ACCEL_KINEMATICS": PACK_CONST_ACCEL_KINEMATICS,
+        "PACK_HORIZONTAL_FRICTION_DYNAMICS": PACK_HORIZONTAL_FRICTION_DYNAMICS,
+        "PACK_VERTICAL_THROW_ENERGY": PACK_VERTICAL_THROW_ENERGY,
+    }
+    for name, pack in all_packs.items():
+        for code in pack:
+            assert code in real_codes, (
+                f"{name} references skill_code {code!r} which has no variants "
+                f"in skill_rules.py. Known codes: {sorted(real_codes)}"
+            )
+
+
+def test_all_exercises_reference_valid_scenarios():
+    """Every exercise with a scenario_id must reference a valid catalog entry.
+
+    Catches stale references to removed scenarios (e.g. the old
+    horizontal_rough_surface_with_motion).
+    """
+    for ex in get_all_exercises():
+        if ex.scenario_id:
+            assert ex.scenario_id in SCENARIO_CATALOG, (
+                f"Exercise {ex.id!r} references scenario_id={ex.scenario_id!r} "
+                f"which is not in the catalog. "
+                f"Known: {sorted(SCENARIO_CATALOG.keys())}"
+            )
+
+
+def test_scenario_ids_are_machine_friendly():
+    """Scenario ids must be ASCII, lowercase, underscore-separated.
+
+    These are stable identifiers that a future LLM classifier will target.
+    They must not contain spaces, special characters, or mixed case.
+    """
+    import re
+    pattern = re.compile(r"^[a-z][a-z0-9_]*$")
+    for scenario_id in SCENARIO_CATALOG:
+        assert pattern.match(scenario_id), (
+            f"Scenario id {scenario_id!r} is not machine-friendly. "
+            f"Expected: lowercase ASCII with underscores."
+        )
