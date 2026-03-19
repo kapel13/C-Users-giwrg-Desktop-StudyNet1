@@ -192,7 +192,19 @@ class Path:
 
 @dataclass
 class ExerciseCase:
-    """One controlled prototype exercise for validating the engine."""
+    """One controlled prototype exercise for validating the engine.
+
+    Scoping fields (scenario-aware rule admissibility):
+    - scenario_id: selects default allowed skill families from the scenario catalog
+    - allowed_skill_codes: extra skill families allowed for this specific exercise
+    - allowed_variant_ids: extra individual variants allowed for this specific exercise
+
+    Resolution semantics:
+    - If all three are empty → all variants are allowed (backward-compatible)
+    - If scenario_id is set → use scenario baseline
+    - Final allowed set = scenario baseline PLUS explicit exercise additions
+    - Subtraction/exclusion is NOT supported yet
+    """
 
     id: str
     title: str
@@ -203,9 +215,20 @@ class ExerciseCase:
     expected_path_signatures: list[str] = field(default_factory=list)
     notes: str = ""
 
+    # -- scenario-aware scoping --
+    scenario_id: str = ""
+    allowed_skill_codes: tuple[str, ...] = ()
+    allowed_variant_ids: tuple[str, ...] = ()
+
     def initial_state(self) -> State:
         """Convenience: build a State from givens."""
         return State(quantities=dict(self.givens))
+
+    @property
+    def has_scope(self) -> bool:
+        """True if any scoping field is set."""
+        return bool(self.scenario_id or self.allowed_skill_codes
+                     or self.allowed_variant_ids)
 
 
 # ---------------------------------------------------------------------------

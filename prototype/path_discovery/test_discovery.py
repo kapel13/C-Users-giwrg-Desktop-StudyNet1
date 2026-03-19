@@ -16,8 +16,9 @@ Invariants enforced:
 6. Engine terminates (implicit — tests finish)
 7. MAX_DEPTH and MAX_PATHS are respected
 8. Shortest paths marked optimal_candidate, longer marked valid_suboptimal
-9. Energy path appears only when g is in givens
+9. Energy path appears only when g is in givens AND scenario allows it
 10. No path contains a produced quantity that already existed before that step
+11. Scenario scoping restricts variants to admissible families
 """
 
 from __future__ import annotations
@@ -26,9 +27,15 @@ import pytest
 
 from prototype.path_discovery.engine import (
     DiscoveryConfig,
+    discover_exercise_paths,
     discover_paths,
+    filter_variants_for_scope,
 )
 from prototype.path_discovery.exercises import (
+    ex_dyn_find_Fapp,
+    ex_dyn_find_mu,
+    ex_dyn_kinematics_displacement,
+    ex_dyn_rough_surface_find_a,
     ex_find_acceleration,
     ex_multi_goal_s,
     ex_multi_goal_t,
@@ -38,7 +45,7 @@ from prototype.path_discovery.exercises import (
     ex_vertical_throw_with_g,
     get_all_exercises,
 )
-from prototype.path_discovery.models import PathTree
+from prototype.path_discovery.models import ExerciseCase, PathTree
 from prototype.path_discovery.skill_rules import get_all_skill_variants
 
 # ---------------------------------------------------------------------------
@@ -48,8 +55,13 @@ from prototype.path_discovery.skill_rules import get_all_skill_variants
 VARIANTS = get_all_skill_variants()
 
 
-def run_exercise(ex) -> PathTree:
-    """Helper: run discovery on an ExerciseCase."""
+def run_exercise(ex: ExerciseCase) -> PathTree:
+    """Helper: run scoped discovery on an ExerciseCase."""
+    return discover_exercise_paths(ex, VARIANTS)
+
+
+def run_exercise_unscoped(ex: ExerciseCase) -> PathTree:
+    """Helper: run discovery WITHOUT scoping (all variants)."""
     return discover_paths(ex.givens, ex.goal, VARIANTS)
 
 
@@ -93,7 +105,7 @@ def assert_path_invariants(tree: PathTree, expected_value: float | None = None) 
 
 
 # ---------------------------------------------------------------------------
-# Test: engine returns paths for all exercises
+# Test: engine returns paths for all exercises (scoped)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
@@ -169,7 +181,7 @@ def test_multi_goal_s_multiple_paths():
 
 
 # ---------------------------------------------------------------------------
-# Test: energy path only when g is present
+# Test: energy path only when g is present AND scenario allows it
 # ---------------------------------------------------------------------------
 
 def test_energy_path_without_g():
@@ -183,7 +195,7 @@ def test_energy_path_without_g():
 
 
 def test_energy_path_with_g():
-    """With g=10 in givens, energy-based path MUST appear."""
+    """With g=10 in givens and vertical_throw_to_top scenario, energy path MUST appear."""
     tree = run_exercise(ex_vertical_throw_with_g)  # has g=10
     energy_paths = [
         p for p in tree.paths
@@ -308,7 +320,7 @@ def test_each_step_adds_one_quantity():
 # ---------------------------------------------------------------------------
 
 def test_multi_goal_separate_calls():
-    """Two separate discover_paths calls for the same givens, different goals."""
+    """Two separate discover calls for the same givens, different goals."""
     tree_t = run_exercise(ex_multi_goal_t)
     tree_s = run_exercise(ex_multi_goal_s)
 
@@ -358,7 +370,7 @@ def test_find_acceleration_has_direct_path():
 
 
 # ---------------------------------------------------------------------------
-# Test: truncation flags (Change 1)
+# Test: truncation flags
 # ---------------------------------------------------------------------------
 
 def test_truncated_by_paths_flag():
@@ -398,7 +410,7 @@ def test_goal_in_givens_is_complete():
 
 
 # ---------------------------------------------------------------------------
-# Test: DiscoveryStats counters (Change 3)
+# Test: DiscoveryStats counters
 # ---------------------------------------------------------------------------
 
 def test_stats_populated():
@@ -445,7 +457,7 @@ def test_stats_impossible_goal():
 
 
 # ---------------------------------------------------------------------------
-# Test: exhaustive signature matching (Change 2)
+# Test: exhaustive signature matching (scoped)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
@@ -476,3 +488,576 @@ def test_no_unexpected_path_signatures(ex):
             f"Consider adding them to expected_path_signatures.",
             stacklevel=1,
         )
+
+
+# ---------------------------------------------------------------------------
+# Test: dynamics — correct numeric results
+# ---------------------------------------------------------------------------
+
+def test_dyn_rough_surface_value():
+    tree = run_exercise(ex_dyn_rough_surface_find_a)
+    assert all(abs(p.goal_value - 2.0) < 1e-9 for p in tree.paths)
+
+
+def test_dyn_find_Fapp_value():
+    tree = run_exercise(ex_dyn_find_Fapp)
+    assert all(abs(p.goal_value - 30.0) < 1e-9 for p in tree.paths)
+
+
+def test_dyn_kinematics_displacement_value():
+    tree = run_exercise(ex_dyn_kinematics_displacement)
+    assert all(abs(p.goal_value - 50.0) < 1e-9 for p in tree.paths)
+
+
+def test_dyn_find_mu_value():
+    tree = run_exercise(ex_dyn_find_mu)
+    assert all(abs(p.goal_value - 0.25) < 1e-9 for p in tree.paths)
+
+
+# ---------------------------------------------------------------------------
+# Test: dynamics — path structure assertions
+# ---------------------------------------------------------------------------
+
+def test_dyn_rough_surface_single_chain():
+    """Full chain w→N→f→Fnet→a: exactly 1 path, length 5."""
+    tree = run_exercise(ex_dyn_rough_surface_find_a)
+    assert tree.path_count == 1
+    assert tree.paths[0].length == 5
+    assert tree.paths[0].variant_chain == [
+        "dyn_weight_solve_w",
+        "dyn_normal_solve_N",
+        "dyn_friction_solve_f",
+        "dyn_netf_solve_Fnet",
+        "dyn_n2_solve_a",
+    ]
+
+
+def test_dyn_find_Fapp_branch_merge():
+    """Branch-merge: multiple paths from interleaving independent branches."""
+    tree = run_exercise(ex_dyn_find_Fapp)
+    assert tree.path_count == 4
+    # All paths end with dyn_netf_solve_Fapp
+    for p in tree.paths:
+        assert p.variant_chain[-1] == "dyn_netf_solve_Fapp"
+    # All paths have length 5 (Fnet + w + N + f + Fapp)
+    assert all(p.length == 5 for p in tree.paths)
+
+
+def test_dyn_kinematics_cross_domain():
+    """Cross-domain: dynamics produces a, kinematics finds s."""
+    tree = run_exercise(ex_dyn_kinematics_displacement)
+    assert tree.path_count >= 3
+    # Shortest path should be 3 steps: Fnet → a → s
+    min_len = min(p.length for p in tree.paths)
+    assert min_len == 3
+    # Check the optimal 3-step path exists
+    optimal = [p for p in tree.paths if p.length == 3]
+    assert len(optimal) == 1
+    assert optimal[0].variant_chain == [
+        "dyn_netf_solve_Fnet",
+        "dyn_n2_solve_a",
+        "kin_disp_solve_s",
+    ]
+
+
+def test_dyn_find_mu_reverse():
+    """Reverse problem: 6 paths from interleaving independent branches."""
+    tree = run_exercise(ex_dyn_find_mu)
+    assert tree.path_count == 6
+    # All paths end with dyn_friction_solve_mu
+    for p in tree.paths:
+        assert p.variant_chain[-1] == "dyn_friction_solve_mu"
+    # All paths have length 5
+    assert all(p.length == 5 for p in tree.paths)
+
+
+# ---------------------------------------------------------------------------
+# Test: dynamics variants don't interfere with kinematics exercises
+# ---------------------------------------------------------------------------
+
+def test_dynamics_no_interference_with_kinematics():
+    """Dynamics variants should not fire for pure kinematics exercises."""
+    kinematics_exercises = [
+        ex_vertical_throw_s,
+        ex_simple_velocity,
+        ex_stopping_time,
+        ex_find_acceleration,
+        ex_multi_goal_t,
+        ex_multi_goal_s,
+        ex_vertical_throw_with_g,
+    ]
+    for ex in kinematics_exercises:
+        tree = run_exercise(ex)
+        for p in tree.paths:
+            for step in p.steps:
+                assert not step.skill_code.startswith("dynamics"), (
+                    f"[{ex.id}] Dynamics step {step.variant_id} appeared in "
+                    f"kinematics-only exercise"
+                )
+
+
+# ===========================================================================
+# SCENARIO SCOPING TESTS
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# Test: discover_paths (unscoped) still works exactly as before
+# ---------------------------------------------------------------------------
+
+def test_unscoped_discover_paths_unchanged():
+    """Direct discover_paths call with all variants is not affected by scoping."""
+    tree = discover_paths(ex_simple_velocity.givens, ex_simple_velocity.goal, VARIANTS)
+    found_sigs = {p.signature for p in tree.paths}
+    # Energy-derived paths should still appear in unscoped mode
+    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_avg_solve_v" in found_sigs
+    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_vel_solve_v" in found_sigs
+    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_vsq_solve_v" in found_sigs
+
+
+def test_scoped_removes_energy_from_kinematics():
+    """Scoped kinematics exercise should NOT have energy paths."""
+    tree = run_exercise(ex_simple_velocity)
+    for p in tree.paths:
+        for step in p.steps:
+            assert not step.skill_code.startswith("energy"), (
+                f"Energy step {step.variant_id} appeared in scoped kinematics exercise"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Test: filter_variants_for_scope behavior
+# ---------------------------------------------------------------------------
+
+def test_filter_no_scope_returns_all():
+    """Exercise with no scope fields → all variants returned."""
+    ex = ExerciseCase(
+        id="test_no_scope", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    assert len(filtered) == len(VARIANTS)
+
+
+def test_filter_scenario_only():
+    """Scenario-only scoping returns only that scenario's families."""
+    ex = ExerciseCase(
+        id="test_scenario", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="kinematics_1d_const_accel",
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    for v in filtered:
+        assert v.skill_code.startswith("kinematics"), (
+            f"Non-kinematics variant {v.id} passed filter"
+        )
+    assert len(filtered) > 0
+
+
+def test_filter_scenario_plus_extra_skill_code():
+    """Exercise-level allowed_skill_codes add to scenario baseline."""
+    ex = ExerciseCase(
+        id="test_extra_code", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="kinematics_1d_const_accel",
+        allowed_skill_codes=("energy.kinetic_potential",),
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    codes = {v.skill_code for v in filtered}
+    assert "energy.kinetic_potential" in codes
+    assert "kinematics.velocity" in codes  # from scenario
+
+
+def test_filter_scenario_plus_extra_variant_id():
+    """Exercise-level allowed_variant_ids add individual variants."""
+    ex = ExerciseCase(
+        id="test_extra_id", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="horizontal_rough_surface",
+        allowed_variant_ids=("kin_vel_solve_v",),
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    ids = {v.id for v in filtered}
+    # Dynamics from scenario
+    assert "dyn_n2_solve_Fnet" in ids
+    # Extra individual variant
+    assert "kin_vel_solve_v" in ids
+    # Other kinematics variants NOT included (only the specific one)
+    assert "kin_vel_solve_a" not in ids
+
+
+def test_filter_skill_codes_only_no_scenario():
+    """allowed_skill_codes without scenario_id still activates scoping."""
+    ex = ExerciseCase(
+        id="test_codes_only", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        allowed_skill_codes=("kinematics.velocity",),
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    for v in filtered:
+        assert v.skill_code == "kinematics.velocity", (
+            f"Unexpected variant {v.id} with code {v.skill_code}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Test: energy excluded from horizontal dynamics exercises
+# ---------------------------------------------------------------------------
+
+def test_horizontal_dynamics_no_energy():
+    """Horizontal dynamics exercises must not contain energy steps."""
+    horizontal_exercises = [
+        ex_dyn_rough_surface_find_a,
+        ex_dyn_find_Fapp,
+        ex_dyn_find_mu,
+    ]
+    for ex in horizontal_exercises:
+        tree = run_exercise(ex)
+        for p in tree.paths:
+            for step in p.steps:
+                assert step.skill_code != "energy.kinetic_potential", (
+                    f"[{ex.id}] Energy step {step.variant_id} appeared in "
+                    f"horizontal dynamics exercise"
+                )
+
+
+def test_cross_domain_no_energy():
+    """Cross-domain exercise (dynamics+kinematics) must not contain energy steps."""
+    tree = run_exercise(ex_dyn_kinematics_displacement)
+    for p in tree.paths:
+        for step in p.steps:
+            assert step.skill_code != "energy.kinetic_potential", (
+                f"Energy step {step.variant_id} appeared in cross-domain exercise"
+            )
+
+
+# ---------------------------------------------------------------------------
+# REGRESSION: known wrong-value Fnet bug
+# ---------------------------------------------------------------------------
+# Bug: on a horizontal dynamics exercise with g and v0 in givens, the
+# unscoped engine allows energy_kp_solve_s to fire (s = v0²/2g), then
+# kinematics derives a wrong 'a' from that spurious 's', and Newton2
+# produces a wrong Fnet.  With scoping, energy is excluded and all
+# paths agree on the correct Fnet.
+# ---------------------------------------------------------------------------
+
+# Regression exercise: horizontal friction with g AND v0 in givens.
+# Correct: w=100, N=100, f=30, Fnet=Fapp-f=50-30=20.
+# Bug path (unscoped): energy_kp_solve_s → s=v0²/(2g)=1/(20)=0.05,
+# then kin_disp_solve_a → wrong a, then dyn_n2_solve_Fnet → wrong Fnet.
+_REGRESSION_FNET_EXERCISE = ExerciseCase(
+    id="regression_fnet_horizontal",
+    title="Regression: horizontal friction with v0+g (must not trigger energy)",
+    description=(
+        "m=10, g=10, mu=0.3, Fapp=50, v0=1, t=3. "
+        "Goal: Fnet. Correct: Fnet = Fapp - f = 50 - 30 = 20."
+    ),
+    givens={"m": 10.0, "g": 10.0, "mu": 0.3, "Fapp": 50.0, "v0": 1.0, "t": 3.0},
+    goal="Fnet",
+    expected_value=20.0,
+    scenario_id="horizontal_rough_surface_with_motion",
+)
+
+
+def test_regression_fnet_all_paths_agree():
+    """All scoped paths must agree on the same correct Fnet value."""
+    tree = run_exercise(_REGRESSION_FNET_EXERCISE)
+    assert tree.path_count >= 1
+    for p in tree.paths:
+        assert abs(p.goal_value - 20.0) < 1e-9, (
+            f"Path {p.signature} produced Fnet={p.goal_value}, expected 20.0"
+        )
+
+
+def test_regression_fnet_no_energy():
+    """Regression exercise must not activate energy.kinetic_potential."""
+    tree = run_exercise(_REGRESSION_FNET_EXERCISE)
+    for p in tree.paths:
+        for step in p.steps:
+            assert step.skill_code != "energy.kinetic_potential", (
+                f"Energy step {step.variant_id} leaked into horizontal exercise"
+            )
+
+
+def test_regression_fnet_unscoped_has_wrong_values():
+    """Without scoping, the same givens produce paths with WRONG Fnet values.
+
+    This proves the bug exists in the unscoped engine and scoping fixes it.
+
+    NOTE: This test intentionally asserts that the UNSCOPED engine has a bug.
+    If this test fails in the future, it means something changed in the engine
+    that independently prevents the energy→kinematics cross-contamination.
+    In that case, re-evaluate whether scoping is still needed for this case.
+    """
+    tree = run_exercise_unscoped(_REGRESSION_FNET_EXERCISE)
+    goal_values = {round(p.goal_value, 9) for p in tree.paths}
+    # Unscoped produces multiple distinct Fnet values (some wrong)
+    assert len(goal_values) > 1, (
+        f"Expected multiple distinct Fnet values in unscoped mode, got {goal_values}"
+    )
+    # At least one path has the correct value
+    assert 20.0 in goal_values
+    # At least one path has a WRONG value
+    assert any(v != 20.0 for v in goal_values), (
+        "Expected at least one wrong Fnet value in unscoped mode"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test: mixed scenario (dynamics → kinematics) with scoping
+# ---------------------------------------------------------------------------
+
+def test_mixed_dynamics_kinematics_finds_displacement():
+    """Cross-domain scoped exercise: dynamics computes a, kinematics computes s."""
+    tree = run_exercise(ex_dyn_kinematics_displacement)
+    assert tree.path_count >= 1
+    # All paths must reach correct s
+    for p in tree.paths:
+        assert abs(p.goal_value - 50.0) < 1e-9
+    # The shortest path should be dynamics→kinematics
+    optimal = [p for p in tree.paths if p.optimal_candidate]
+    assert len(optimal) >= 1
+    # First steps should be dynamics, later steps kinematics
+    for p in optimal:
+        codes = [s.skill_code for s in p.steps]
+        dynamics_idx = [i for i, c in enumerate(codes) if c.startswith("dynamics")]
+        kinematics_idx = [i for i, c in enumerate(codes) if c.startswith("kinematics")]
+        assert dynamics_idx, "No dynamics steps in optimal cross-domain path"
+        assert kinematics_idx, "No kinematics steps in optimal cross-domain path"
+        assert max(dynamics_idx) < min(kinematics_idx), (
+            "Dynamics steps should precede kinematics steps"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Test: has_scope property
+# ---------------------------------------------------------------------------
+
+def test_has_scope_empty():
+    ex = ExerciseCase(id="t", title="", description="", givens={}, goal="x")
+    assert not ex.has_scope
+
+
+def test_has_scope_scenario():
+    ex = ExerciseCase(
+        id="t", title="", description="", givens={}, goal="x",
+        scenario_id="kinematics_1d_const_accel",
+    )
+    assert ex.has_scope
+
+
+def test_has_scope_codes():
+    ex = ExerciseCase(
+        id="t", title="", description="", givens={}, goal="x",
+        allowed_skill_codes=("kinematics.velocity",),
+    )
+    assert ex.has_scope
+
+
+def test_has_scope_variant_ids():
+    ex = ExerciseCase(
+        id="t", title="", description="", givens={}, goal="x",
+        allowed_variant_ids=("kin_vel_solve_v",),
+    )
+    assert ex.has_scope
+
+
+# ===========================================================================
+# HARDENING: scoping semantics, edge cases, invariants
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# Test: unknown scenario_id raises clear error
+# ---------------------------------------------------------------------------
+
+def test_filter_unknown_scenario_raises():
+    """Unknown scenario_id should raise ValueError with context."""
+    ex = ExerciseCase(
+        id="test_bad_scenario", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="nonexistent_scenario",
+    )
+    with pytest.raises(ValueError, match="Unknown scenario_id"):
+        filter_variants_for_scope(VARIANTS, ex)
+
+
+# ---------------------------------------------------------------------------
+# Test: exact bidirectional path signature match for scoped exercises
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "ex",
+    [e for e in get_all_exercises() if e.has_scope],
+    ids=lambda e: e.id,
+)
+def test_scoped_exact_path_signatures(ex):
+    """Scoped exercises must produce EXACTLY the expected paths — no more, no less.
+
+    This catches scoping leaks (extra paths from inadmissible families)
+    and scoping over-restriction (missing valid paths).
+    """
+    tree = run_exercise(ex)
+    found_sigs = {p.signature for p in tree.paths}
+    expected_sigs = set(ex.expected_path_signatures)
+    assert found_sigs == expected_sigs, (
+        f"[{ex.id}] Path signatures mismatch.\n"
+        f"  Missing: {sorted(expected_sigs - found_sigs)}\n"
+        f"  Extra:   {sorted(found_sigs - expected_sigs)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test: general scoping invariant — every step uses only allowed families
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
+def test_scoped_paths_only_use_allowed_families(ex):
+    """Every step in a scoped exercise must use a variant from an allowed family."""
+    if not ex.has_scope:
+        return
+
+    from prototype.path_discovery.scenarios import SCENARIO_CATALOG
+
+    allowed_codes: set[str] = set()
+    if ex.scenario_id:
+        allowed_codes.update(SCENARIO_CATALOG[ex.scenario_id].allowed_skill_codes)
+    allowed_codes.update(ex.allowed_skill_codes)
+    allowed_ids = set(ex.allowed_variant_ids)
+
+    tree = run_exercise(ex)
+    for p in tree.paths:
+        for step in p.steps:
+            assert step.skill_code in allowed_codes or step.variant_id in allowed_ids, (
+                f"[{ex.id}] Step {step.variant_id} (code={step.skill_code}) "
+                f"is not in allowed set. "
+                f"Allowed codes: {sorted(allowed_codes)}, "
+                f"Allowed ids: {sorted(allowed_ids)}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Test: additions preserve the FULL scenario baseline
+# ---------------------------------------------------------------------------
+
+def test_skill_code_additions_preserve_full_baseline():
+    """Adding extra skill codes must not remove ANY scenario baseline codes."""
+    from prototype.path_discovery.scenarios import KINEMATICS_1D_CONST_ACCEL
+
+    ex = ExerciseCase(
+        id="test_preserve", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="kinematics_1d_const_accel",
+        allowed_skill_codes=("dynamics.newton2",),
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    codes = {v.skill_code for v in filtered}
+
+    # All scenario baseline codes must still be present
+    for baseline_code in KINEMATICS_1D_CONST_ACCEL.allowed_skill_codes:
+        assert baseline_code in codes, (
+            f"Scenario baseline code {baseline_code!r} missing after adding extras"
+        )
+    # Extra code must also be present
+    assert "dynamics.newton2" in codes
+    # Codes NOT in baseline or extras must NOT be present
+    assert "energy.kinetic_potential" not in codes
+    assert "dynamics.weight" not in codes
+
+
+def test_variant_id_additions_preserve_full_baseline():
+    """Adding extra variant IDs must not remove ANY scenario baseline families."""
+    from prototype.path_discovery.scenarios import HORIZONTAL_ROUGH_SURFACE
+
+    ex = ExerciseCase(
+        id="test_preserve_ids", title="", description="",
+        givens={"v0": 1.0}, goal="v",
+        scenario_id="horizontal_rough_surface",
+        allowed_variant_ids=("kin_vel_solve_v",),
+    )
+    filtered = filter_variants_for_scope(VARIANTS, ex)
+    codes = {v.skill_code for v in filtered}
+    ids = {v.id for v in filtered}
+
+    # All scenario baseline codes must still be present
+    for baseline_code in HORIZONTAL_ROUGH_SURFACE.allowed_skill_codes:
+        assert baseline_code in codes, (
+            f"Scenario baseline code {baseline_code!r} missing after adding variant IDs"
+        )
+    # Extra variant must be present
+    assert "kin_vel_solve_v" in ids
+    # But only that specific variant, not its whole family
+    assert "kin_vel_solve_a" not in ids
+
+
+# ---------------------------------------------------------------------------
+# Test: config passthrough in discover_exercise_paths
+# ---------------------------------------------------------------------------
+
+def test_discover_exercise_paths_config_passthrough():
+    """DiscoveryConfig passes through discover_exercise_paths correctly."""
+    tree = discover_exercise_paths(
+        ex_vertical_throw_with_g,
+        VARIANTS,
+        config=DiscoveryConfig(max_paths=2),
+    )
+    assert tree.path_count <= 2
+
+
+def test_discover_exercise_paths_depth_config():
+    """max_depth passes through discover_exercise_paths correctly."""
+    tree = discover_exercise_paths(
+        ex_vertical_throw_with_g,
+        VARIANTS,
+        config=DiscoveryConfig(max_depth=1),
+    )
+    assert all(p.length <= 1 for p in tree.paths)
+
+
+# ---------------------------------------------------------------------------
+# Test: backward compatibility — unscoped exercise = discover_paths
+# ---------------------------------------------------------------------------
+
+def test_unscoped_exercise_matches_discover_paths():
+    """Exercise with no scope gives identical results through both code paths."""
+    ex = ExerciseCase(
+        id="test_unscoped", title="", description="",
+        givens={"v0": 20.0, "a": -10.0, "v": 0.0},
+        goal="s",
+        # No scenario_id, no allowed_skill_codes, no allowed_variant_ids
+    )
+    tree_via_exercise = discover_exercise_paths(ex, VARIANTS)
+    tree_via_direct = discover_paths(ex.givens, ex.goal, VARIANTS)
+
+    sigs_exercise = {p.signature for p in tree_via_exercise.paths}
+    sigs_direct = {p.signature for p in tree_via_direct.paths}
+    assert sigs_exercise == sigs_direct, (
+        f"Unscoped exercise and direct discover_paths differ.\n"
+        f"  Only in exercise: {sorted(sigs_exercise - sigs_direct)}\n"
+        f"  Only in direct:   {sorted(sigs_direct - sigs_exercise)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test: scenario catalog covers all registered skill_codes
+# ---------------------------------------------------------------------------
+
+def test_all_registered_skill_codes_have_scenario():
+    """Every skill_code in the variant registry appears in at least one scenario.
+
+    This prevents orphaned families that no exercise can activate via scenarios.
+    If a new family is added to skill_rules.py, it must appear in at least one
+    scenario in the catalog (or be used via explicit allowed_skill_codes).
+    """
+    from prototype.path_discovery.scenarios import SCENARIO_CATALOG
+
+    all_codes = {v.skill_code for v in VARIANTS}
+    covered: set[str] = set()
+    for scenario in SCENARIO_CATALOG.values():
+        covered.update(scenario.allowed_skill_codes)
+
+    uncovered = all_codes - covered
+    assert not uncovered, (
+        f"Skill codes not in any scenario: {sorted(uncovered)}. "
+        f"Add them to an existing scenario or create a new one."
+    )

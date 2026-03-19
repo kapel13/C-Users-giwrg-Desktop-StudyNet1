@@ -22,12 +22,14 @@ from typing import Optional
 
 from prototype.path_discovery.models import (
     DiscoveryStats,
+    ExerciseCase,
     Path,
     PathStep,
     PathTree,
     SkillVariant,
     State,
 )
+from prototype.path_discovery.scenarios import SCENARIO_CATALOG
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -196,3 +198,60 @@ def classify_paths(tree: PathTree) -> None:
         else:
             p.optimal_candidate = False
             p.valid_suboptimal = True
+
+
+# ---------------------------------------------------------------------------
+# Scenario-aware variant scoping
+# ---------------------------------------------------------------------------
+
+
+def filter_variants_for_scope(
+    variants: list[SkillVariant],
+    exercise: ExerciseCase,
+) -> list[SkillVariant]:
+    """Filter variants to only those admissible for an exercise's scope.
+
+    Resolution:
+    1. If the exercise has no scope (no scenario_id, no allowed_skill_codes,
+       no allowed_variant_ids) → return all variants unchanged.
+    2. Build the allowed skill_code set from the scenario baseline.
+    3. Add any exercise-level allowed_skill_codes.
+    4. Add any exercise-level allowed_variant_ids.
+    5. A variant passes if its skill_code is in the allowed set
+       OR its id is in the allowed variant ids.
+    """
+    if not exercise.has_scope:
+        return variants
+
+    # Start with scenario baseline (if any)
+    allowed_codes: set[str] = set()
+    if exercise.scenario_id:
+        if exercise.scenario_id not in SCENARIO_CATALOG:
+            raise ValueError(
+                f"Unknown scenario_id={exercise.scenario_id!r} on exercise "
+                f"{exercise.id!r}. Known scenarios: {sorted(SCENARIO_CATALOG)}"
+            )
+        scenario = SCENARIO_CATALOG[exercise.scenario_id]
+        allowed_codes.update(scenario.allowed_skill_codes)
+
+    # Exercise-level additions
+    allowed_codes.update(exercise.allowed_skill_codes)
+    allowed_ids: set[str] = set(exercise.allowed_variant_ids)
+
+    return [
+        v for v in variants
+        if v.skill_code in allowed_codes or v.id in allowed_ids
+    ]
+
+
+def discover_exercise_paths(
+    exercise: ExerciseCase,
+    variants: list[SkillVariant],
+    config: Optional[DiscoveryConfig] = None,
+) -> PathTree:
+    """Run discovery for an ExerciseCase with scenario-aware scoping.
+
+    Applies filter_variants_for_scope first, then delegates to discover_paths.
+    """
+    scoped = filter_variants_for_scope(variants, exercise)
+    return discover_paths(exercise.givens, exercise.goal, scoped, config=config)
