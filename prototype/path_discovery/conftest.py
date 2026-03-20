@@ -10,7 +10,7 @@ Usage:
 import pytest
 
 from prototype.path_discovery.debug_utils import print_tree
-from prototype.path_discovery.engine import discover_paths
+from prototype.path_discovery.engine import discover_exercise_paths
 from prototype.path_discovery.exercises import get_all_exercises
 from prototype.path_discovery.skill_rules import get_all_skill_variants
 
@@ -33,7 +33,7 @@ def pytest_terminal_summary(terminalreporter, config):
 
     terminalreporter.section("Path Discovery — Detailed Paths")
     for ex in exercises:
-        tree = discover_paths(ex.givens, ex.goal, variants)
+        tree = discover_exercise_paths(ex, variants)
         terminalreporter.write(f"\n{'=' * 70}\n")
         terminalreporter.write(f"Exercise: {ex.id}\n")
         print_tree(tree, writer=terminalreporter.write)

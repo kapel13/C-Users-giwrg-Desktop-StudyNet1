@@ -9,6 +9,7 @@ from prototype.llm_context.eval_cases import (
     get_adversarial_eval_cases,
     get_challenge_eval_cases,
     get_core_eval_cases,
+    get_in_scope_stress_eval_cases,
 )
 from prototype.llm_context.eval_runner import StatementContextEvalRunner
 from prototype.llm_context.extractor import OpenAIStatementContextExtractor
@@ -70,7 +71,7 @@ def _print_failed_group(title: str, failed_results: list[object]) -> None:
 
 
 def main() -> int:
-    """Run the live core + challenge + adversarial eval sets and print grouped summaries."""
+    """Run the live eval sets and print grouped summaries."""
     if hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(  # type: ignore[assignment]
             sys.stdout.buffer,
@@ -84,7 +85,13 @@ def main() -> int:
     core_results = runner.run_all(get_core_eval_cases())
     challenge_results = runner.run_all(get_challenge_eval_cases())
     adversarial_results = runner.run_all(get_adversarial_eval_cases())
-    combined_results = core_results + challenge_results + adversarial_results
+    in_scope_stress_results = runner.run_all(get_in_scope_stress_eval_cases())
+    combined_results = (
+        core_results
+        + challenge_results
+        + adversarial_results
+        + in_scope_stress_results
+    )
 
     print(format_summary_block("LLM Context Core Eval Summary", runner.summarize_results(core_results)))
     print()
@@ -96,6 +103,11 @@ def main() -> int:
     print(format_summary_block(
         "LLM Context Adversarial Eval Summary",
         runner.summarize_results(adversarial_results),
+    ))
+    print()
+    print(format_summary_block(
+        "LLM Context In-Scope Stress Eval Summary",
+        runner.summarize_results(in_scope_stress_results),
     ))
     print()
     print(format_summary_block(
@@ -114,6 +126,10 @@ def main() -> int:
     _print_failed_group(
         "Adversarial failed cases",
         [result for result in adversarial_results if not result.passed],
+    )
+    _print_failed_group(
+        "In-scope stress failed cases",
+        [result for result in in_scope_stress_results if not result.passed],
     )
 
     return 0

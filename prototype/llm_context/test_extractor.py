@@ -25,6 +25,10 @@ from prototype.llm_context.models import (
     StatementContext,
 )
 from prototype.llm_context.extractor import (
+    EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+    EXTRACTION_STATUS_PROVIDER_FAILURE,
+    EXTRACTION_STATUS_UNSUPPORTED,
+    ExtractionOutcome,
     VALID_QUANTITY_KEYS,
     VALID_SKILL_CODES,
     OpenAIStatementContextExtractor,
@@ -204,13 +208,16 @@ class TestScenarioDetection:
             "A block on a rough surface with friction μ=0.3, m=5 kg. Find a.",
             "Thrown vertically upward with v₀=15 m/s. Find maximum height.",
             "A car with v0=0, a=3 m/s², t=5 s. Find v.",
-            "Some unsupported quantum mechanics problem about photons.",
         ]
         for stmt in statements:
             ctx = extractor.extract(stmt)
             assert ctx.scenario_id in SCENARIO_CATALOG, (
                 f"Emitted scenario_id '{ctx.scenario_id}' not in catalog"
             )
+
+    def test_unsupported_statement_emits_canonical_fallback_id(self, extractor: StubStatementContextExtractor):
+        ctx = extractor.extract("Some unsupported quantum mechanics problem about photons.")
+        assert ctx.scenario_id == ""
 
 
 # ---------------------------------------------------------------------------
@@ -352,14 +359,16 @@ class TestCombinedExtraction:
 # ---------------------------------------------------------------------------
 
 class TestFallbackAndErrors:
-    def test_unsupported_statement_returns_low_confidence(
+    def test_unsupported_statement_returns_canonical_fallback(
         self, extractor: StubStatementContextExtractor
     ):
         stmt = "Explain the photoelectric effect and Planck's constant."
         ctx = extractor.extract(stmt)
-        assert ctx.confidence is not None
-        assert ctx.confidence <= 0.2
-        assert ctx.scenario_id in SCENARIO_CATALOG
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.confidence == 0.0
         assert any("fallback" in n or "no scenario" in n for n in ctx.notes)
 
     def test_unsupported_does_not_raise(
@@ -368,6 +377,7 @@ class TestFallbackAndErrors:
         stmt = "Quantum entanglement between two particles."
         ctx = extractor.extract(stmt)
         assert isinstance(ctx, StatementContext)
+        assert ctx.scenario_id == ""
 
     def test_empty_string_raises(self, extractor: StubStatementContextExtractor):
         with pytest.raises(ValueError, match="non-empty"):
@@ -377,12 +387,20 @@ class TestFallbackAndErrors:
         with pytest.raises(ValueError, match="non-empty"):
             extractor.extract("   \n\t  ")
 
-    def test_fallback_scenario_id_is_valid(
+    def test_fallback_shape_matches_canonical_contract(
         self, extractor: StubStatementContextExtractor
     ):
         stmt = "An unrelated biology question about photosynthesis."
         ctx = extractor.extract(stmt)
-        assert ctx.scenario_id in SCENARIO_CATALOG
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+
+    def test_stub_extract_outcome_marks_unsupported(self, extractor: StubStatementContextExtractor):
+        outcome = extractor.extract_outcome("An unrelated biology question.")
+        assert outcome.status == EXTRACTION_STATUS_UNSUPPORTED
+        assert outcome.context.scenario_id == ""
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +473,12 @@ class TestPromptTemplates:
         assert "If a given is unclear" in prompt
         assert "If a given or goal is unclear, leave it empty" not in prompt
 
+    def test_system_prompt_does_not_force_borderline_classification(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "still choose one" not in prompt
+        assert "plausibly fits one of the supported" in prompt
+
 
 # ---------------------------------------------------------------------------
 # Canonical fallback shape tests
@@ -524,6 +548,7 @@ class TestOpenAIExtractorConstruction:
         ext = OpenAIStatementContextExtractor(client=mock_client, model="gpt-4o")
         assert ext._model == "gpt-4o"
 
+    @patch.dict("os.environ", {}, clear=True)
     def test_default_model(self):
         mock_client = MagicMock()
         ext = OpenAIStatementContextExtractor(client=mock_client)
@@ -656,6 +681,23 @@ class TestOpenAIUnsupportedSignalGuard:
         assert ctx.scenario_id == "horizontal_rough_surface"
         client.chat.completions.create.assert_called_once()
 
+    def test_supported_non_projectile_angle_reference_is_not_blocked_by_guard(self):
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": 0.0, "a": 2.0, "t": 10.0},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+
+        ctx = ext.extract(
+            "A car moves in one dimension; the diagram labels the x-axis angle as 0 degrees. Given v0=0, a=2, t=10. Find v."
+        )
+
+        assert ctx.scenario_id == "kinematics_1d_const_accel"
+        client.chat.completions.create.assert_called_once()
+
     def test_signal_helper_detects_known_out_of_scope_markers(self):
         assert _detect_unsupported_scope_signals(
             "A pendulum swings to the lowest point."
@@ -669,6 +711,11 @@ class TestOpenAIUnsupportedSignalGuard:
         assert _detect_unsupported_scope_signals(
             "Σώμα κινείται πρώτα σε τραχεία επιφάνεια και μετά σε λείο επίπεδο. Να βρεθεί η ταχύτητα στο δεύτερο τμήμα."
         ) == ("multi_phase_motion",)
+
+    def test_signal_helper_ignores_non_projectile_angle_reference(self):
+        assert _detect_unsupported_scope_signals(
+            "A car moves in one dimension and the diagram marks the x-axis angle as 0 degrees. Given v0=0, a=2, t=10. Find v."
+        ) == ()
 
 
 class TestOpenAIExtractorValidResponse:
@@ -890,6 +937,79 @@ class TestOpenAIExtractorMalformedGivens:
         assert ctx.scenario_id == ""
         assert ctx.confidence == 0.0
 
+    def test_givens_with_non_canonical_key(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"velocity": 10.0},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Malformed givens" in n for n in ctx.notes)
+
+    def test_givens_with_bool_value(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": True},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_givens_with_nan_value(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": float("nan")},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+    def test_givens_with_infinity_value(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"v0": float("inf")},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+
+
+class TestOpenAIExtractorInvalidConfidence:
+    """Invalid confidence values trigger canonical fallback."""
+
+    def test_confidence_nan_triggers_fallback(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": float("nan"),
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Invalid confidence" in n for n in ctx.notes)
+
+    def test_confidence_infinity_triggers_fallback(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {},
+            "goal": "v",
+            "confidence": float("inf"),
+        })
+        ctx = ext.extract("Find v.")
+        assert ctx.scenario_id == ""
+        assert ctx.confidence == 0.0
+        assert any("Invalid confidence" in n for n in ctx.notes)
+
 
 class TestOpenAIExtractorInvalidAllowedSkillCodes:
     """Invalid allowed_skill_codes from model triggers canonical fallback."""
@@ -988,6 +1108,36 @@ class TestOpenAIExtractorParseFailure:
         assert ctx.scenario_id == ""
         assert ctx.confidence == 0.0
         assert any("API call failed" in n for n in ctx.notes)
+
+    def test_api_call_exception_extract_outcome_marks_provider_failure(self):
+        client = MagicMock()
+        client.chat.completions.create.side_effect = RuntimeError("network error")
+        ext = OpenAIStatementContextExtractor(client=client)
+        outcome = ext.extract_outcome("Find v.")
+        assert outcome.status == EXTRACTION_STATUS_PROVIDER_FAILURE
+        assert outcome.context.scenario_id == ""
+
+    def test_invalid_model_output_extract_outcome_marks_invalid_output(self):
+        response = _mock_openai_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"velocity": 10.0},
+            "goal": "v",
+            "confidence": 0.8,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+        outcome = ext.extract_outcome("Find v.")
+        assert outcome.status == EXTRACTION_STATUS_INVALID_MODEL_OUTPUT
+        assert outcome.context.scenario_id == ""
+
+    def test_unsupported_extract_outcome_marks_unsupported(self):
+        client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=client)
+        outcome = ext.extract_outcome(
+            "A pendulum swings from one point to another. Find its speed at the lowest point."
+        )
+        assert outcome.status == EXTRACTION_STATUS_UNSUPPORTED
+        assert outcome.context.scenario_id == ""
 
 
 class TestOpenAIExtractorPromptWiring:

@@ -20,8 +20,10 @@ every field deterministically before constructing StatementContext.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+from dataclasses import dataclass
 
 from prototype.llm_context.models import StatementContext
 from prototype.llm_context.prompt_templates import (
@@ -46,6 +48,19 @@ VALID_SKILL_CODES: frozenset[str] = frozenset({
     for code in scenario.allowed_skill_codes
 })
 
+EXTRACTION_STATUS_OK = "ok"
+EXTRACTION_STATUS_UNSUPPORTED = "unsupported"
+EXTRACTION_STATUS_INVALID_MODEL_OUTPUT = "invalid_model_output"
+EXTRACTION_STATUS_PROVIDER_FAILURE = "provider_failure"
+
+
+@dataclass(frozen=True)
+class ExtractionOutcome:
+    """Extraction result plus a minimal explicit status for integration."""
+
+    context: StatementContext
+    status: str
+
 
 # ---------------------------------------------------------------------------
 # Deterministic unsupported-scope guard for clearly out-of-domain statements
@@ -58,7 +73,16 @@ _UNSUPPORTED_SCOPE_SIGNAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "oblique_projectile",
-        ("oblique", "projectile", "angle", "γωνία", "λοξά", "λοξή βολή"),
+        (
+            "oblique",
+            "projectile",
+            "thrown at an angle",
+            "launched at an angle",
+            "projected at an angle",
+            "υπό γωνία",
+            "λοξά",
+            "λοξή βολή",
+        ),
     ),
     (
         "circular_motion",
@@ -81,6 +105,11 @@ def _make_fallback(reason: str) -> StatementContext:
         confidence=0.0,
         notes=(reason,),
     )
+
+
+def _make_fallback_outcome(reason: str, *, status: str) -> ExtractionOutcome:
+    """Return a canonical fallback plus explicit extraction status."""
+    return ExtractionOutcome(context=_make_fallback(reason), status=status)
 
 
 def _detect_unsupported_scope_signals(statement: str) -> tuple[str, ...]:
@@ -133,12 +162,17 @@ def _validate_givens(raw: object) -> dict[str, float] | None:
         return None
     result: dict[str, float] = {}
     for k, v in raw.items():
-        if not isinstance(k, str):
+        if not isinstance(k, str) or k not in VALID_QUANTITY_KEYS:
+            return None
+        if isinstance(v, bool):
             return None
         try:
-            result[k] = float(v)
+            value = float(v)
         except (TypeError, ValueError):
             return None
+        if not math.isfinite(value):
+            return None
+        result[k] = value
     return result
 
 
@@ -160,8 +194,12 @@ def _validate_confidence(raw: object) -> float | None:
     """Return clamped confidence float, or None on bad input."""
     if raw is None:
         return None
+    if isinstance(raw, bool):
+        return None
     try:
         val = float(raw)
+        if not math.isfinite(val):
+            return None
         return max(0.0, min(1.0, val))
     except (TypeError, ValueError):
         return None
@@ -250,7 +288,7 @@ class StubStatementContextExtractor:
     comparison with the real LLM-backed path.
     """
 
-    def extract(self, statement: str) -> StatementContext:
+    def extract_outcome(self, statement: str) -> ExtractionOutcome:
         if not statement or not statement.strip():
             raise ValueError("Statement must be a non-empty string.")
 
@@ -259,22 +297,25 @@ class StubStatementContextExtractor:
         goal = self._extract_goal(statement)
 
         if scenario_id is None:
-            return StatementContext(
-                scenario_id="kinematics_1d_const_accel",
-                givens=givens,
-                goal=goal,
-                confidence=0.1,
-                notes=("stub: no scenario detected, using fallback",),
+            return _make_fallback_outcome(
+                "stub: no scenario detected, using canonical fallback",
+                status=EXTRACTION_STATUS_UNSUPPORTED,
             )
 
         confidence = 0.8 if (givens and goal) else 0.5
 
-        return StatementContext(
-            scenario_id=scenario_id,
-            givens=givens,
-            goal=goal,
-            confidence=confidence,
+        return ExtractionOutcome(
+            context=StatementContext(
+                scenario_id=scenario_id,
+                givens=givens,
+                goal=goal,
+                confidence=confidence,
+            ),
+            status=EXTRACTION_STATUS_OK,
         )
+
+    def extract(self, statement: str) -> StatementContext:
+        return self.extract_outcome(statement).context
 
     def _detect_scenario(self, statement: str) -> str | None:
         lower = statement.lower()
@@ -388,7 +429,7 @@ class OpenAIStatementContextExtractor:
 
         self._model = model or os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 
-    def extract(self, statement: str) -> StatementContext:
+    def extract_outcome(self, statement: str) -> ExtractionOutcome:
         """Extract structured context from a problem statement via OpenAI.
 
         Args:
@@ -406,9 +447,10 @@ class OpenAIStatementContextExtractor:
 
         unsupported_signals = _detect_unsupported_scope_signals(statement)
         if unsupported_signals:
-            return _make_fallback(
+            return _make_fallback_outcome(
                 "Unsupported current-scope signal(s): "
-                + ", ".join(unsupported_signals)
+                + ", ".join(unsupported_signals),
+                status=EXTRACTION_STATUS_UNSUPPORTED,
             )
 
         system_prompt = build_system_prompt() + "\n\n" + describe_output_schema()
@@ -424,63 +466,94 @@ class OpenAIStatementContextExtractor:
                 response_format={"type": "json_object"},
             )
         except Exception as exc:
-            return _make_fallback(f"OpenAI API call failed: {exc}")
+            return _make_fallback_outcome(
+                f"OpenAI API call failed: {exc}",
+                status=EXTRACTION_STATUS_PROVIDER_FAILURE,
+            )
 
         return self._parse_response(response)
 
-    def _parse_response(self, response: object) -> StatementContext:
+    def extract(self, statement: str) -> StatementContext:
+        return self.extract_outcome(statement).context
+
+    def _parse_response(self, response: object) -> ExtractionOutcome:
         """Parse and validate the OpenAI API response."""
         try:
             content = response.choices[0].message.content
         except (AttributeError, IndexError, TypeError):
-            return _make_fallback("Failed to read response content")
+            return _make_fallback_outcome(
+                "Failed to read response content",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+            )
 
         if not content:
-            return _make_fallback("Empty response content from model")
+            return _make_fallback_outcome(
+                "Empty response content from model",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+            )
 
         try:
             data = json.loads(content)
         except (json.JSONDecodeError, TypeError):
-            return _make_fallback("Model returned invalid JSON")
+            return _make_fallback_outcome(
+                "Model returned invalid JSON",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+            )
 
         if not isinstance(data, dict):
-            return _make_fallback("Model returned non-object JSON")
+            return _make_fallback_outcome(
+                "Model returned non-object JSON",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+            )
 
         # --- Validate each field deterministically ---
 
         scenario_id = _validate_scenario_id(data.get("scenario_id", ""))
         if scenario_id is None:
-            return _make_fallback(
-                f"Invalid scenario_id from model: {data.get('scenario_id', '')!r}"
+            return _make_fallback_outcome(
+                f"Invalid scenario_id from model: {data.get('scenario_id', '')!r}",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
             )
 
         goal = _validate_goal(data.get("goal", ""))
         if goal is None:
-            return _make_fallback(
-                f"Invalid goal from model: {data.get('goal', '')!r}"
+            return _make_fallback_outcome(
+                f"Invalid goal from model: {data.get('goal', '')!r}",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
             )
 
         givens = _validate_givens(data.get("givens", {}))
         if givens is None:
-            return _make_fallback(
-                f"Malformed givens from model: {data.get('givens')!r}"
+            return _make_fallback_outcome(
+                f"Malformed givens from model: {data.get('givens')!r}",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
             )
 
         allowed_skill_codes = _validate_allowed_skill_codes(
             data.get("allowed_skill_codes", [])
         )
         if allowed_skill_codes is None:
-            return _make_fallback(
-                f"Invalid allowed_skill_codes from model: {data.get('allowed_skill_codes')!r}"
+            return _make_fallback_outcome(
+                f"Invalid allowed_skill_codes from model: {data.get('allowed_skill_codes')!r}",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
             )
         notes = _validate_notes(data.get("notes", []))
-        confidence = _validate_confidence(data.get("confidence"))
+        raw_confidence = data.get("confidence")
+        confidence = _validate_confidence(raw_confidence)
+        if raw_confidence is not None and confidence is None:
+            return _make_fallback_outcome(
+                f"Invalid confidence from model: {raw_confidence!r}",
+                status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+            )
 
-        return StatementContext(
-            scenario_id=scenario_id,
-            givens=givens,
-            goal=goal,
-            allowed_skill_codes=allowed_skill_codes,
-            notes=notes,
-            confidence=confidence,
+        return ExtractionOutcome(
+            context=StatementContext(
+                scenario_id=scenario_id,
+                givens=givens,
+                goal=goal,
+                allowed_skill_codes=allowed_skill_codes,
+                notes=notes,
+                confidence=confidence,
+            ),
+            status=EXTRACTION_STATUS_OK,
         )

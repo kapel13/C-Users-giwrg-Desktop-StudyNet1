@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from prototype.llm_context.extractor import OpenAIStatementContextExtractor
+from prototype.llm_context.extractor import (
+    EXTRACTION_STATUS_OK,
+    ExtractionOutcome,
+    OpenAIStatementContextExtractor,
+)
 from prototype.llm_context.models import StatementContext
 from prototype.path_discovery.engine import DiscoveryConfig, discover_exercise_paths
 from prototype.path_discovery.models import ExerciseCase, Path, PathTree, SkillVariant
@@ -38,6 +42,22 @@ def statement_context_to_exercise(
     )
 
 
+def _should_guard_goal_in_givens_zero_step_success(
+    context: StatementContext,
+    path_tree: PathTree,
+) -> bool:
+    """Return True when a weak extraction only "solves" via goal_in_givens."""
+    if len(path_tree.paths) != 1:
+        return False
+
+    only_path = path_tree.paths[0]
+    if only_path.label != "goal_in_givens" or only_path.steps:
+        return False
+
+    confidence = context.confidence
+    return confidence is not None and confidence < 0.5
+
+
 @dataclass(frozen=True)
 class StatementDiscoveryResult:
     """Combined extraction + scoped discovery result for one statement."""
@@ -47,6 +67,8 @@ class StatementDiscoveryResult:
     exercise: ExerciseCase | None
     path_tree: PathTree | None
     discovery_attempted: bool
+    extraction_status: str = EXTRACTION_STATUS_OK
+    goal_in_givens_guarded: bool = False
 
     @property
     def paths(self) -> list[Path]:
@@ -79,7 +101,15 @@ class StatementDiscoveryIntegrator:
 
     def run(self, statement: str) -> StatementDiscoveryResult:
         """Run extraction and scoped discovery for one natural-language statement."""
-        context = self._extractor.extract(statement)
+        if hasattr(self._extractor, "extract_outcome"):
+            outcome = self._extractor.extract_outcome(statement)
+        else:
+            outcome = ExtractionOutcome(
+                context=self._extractor.extract(statement),
+                status=EXTRACTION_STATUS_OK,
+            )
+
+        context = outcome.context
         if is_canonical_fallback_context(context):
             return StatementDiscoveryResult(
                 statement=statement,
@@ -87,6 +117,7 @@ class StatementDiscoveryIntegrator:
                 exercise=None,
                 path_tree=None,
                 discovery_attempted=False,
+                extraction_status=outcome.status,
             )
 
         exercise = statement_context_to_exercise(statement, context)
@@ -95,12 +126,20 @@ class StatementDiscoveryIntegrator:
             self._variants,
             config=self._config,
         )
+
+        goal_in_givens_guarded = False
+        if _should_guard_goal_in_givens_zero_step_success(context, path_tree):
+            path_tree = PathTree(goal=context.goal, givens=dict(context.givens))
+            goal_in_givens_guarded = True
+
         return StatementDiscoveryResult(
             statement=statement,
             context=context,
             exercise=exercise,
             path_tree=path_tree,
             discovery_attempted=True,
+            extraction_status=outcome.status,
+            goal_in_givens_guarded=goal_in_givens_guarded,
         )
 
 

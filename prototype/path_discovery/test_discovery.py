@@ -393,6 +393,20 @@ def test_truncated_by_paths_flag():
     assert tree.is_complete is False
 
 
+def test_truncated_by_paths_flag_when_queue_empties_mid_loop():
+    """Direct-only path spaces should still record truncation when capped."""
+    tree = discover_paths(
+        {"v0": 0.0, "a": 2.0, "t": 10.0, "v": 20.0},
+        "s",
+        VARIANTS,
+        config=DiscoveryConfig(max_paths=1),
+    )
+    assert tree.path_count == 1
+    assert tree.truncated_by_paths is True
+    assert tree.stats.paths_limit_hit is True
+    assert tree.is_complete is False
+
+
 def test_truncated_by_depth_flag():
     """max_depth=1 triggers truncated_by_depth flag (deeper branches pruned)."""
     tree = discover_paths(
@@ -1006,6 +1020,56 @@ def test_discover_exercise_paths_config_passthrough():
         config=DiscoveryConfig(max_paths=2),
     )
     assert tree.path_count <= 2
+
+
+def test_pytest_terminal_summary_show_paths_uses_scoped_discovery(monkeypatch):
+    """Debug path printing should respect exercise scoping."""
+    import prototype.path_discovery.conftest as path_conftest
+
+    calls: list[str] = []
+
+    def fake_discover_exercise_paths(exercise, variants):
+        calls.append(exercise.id)
+        return PathTree(goal=exercise.goal, givens=dict(exercise.givens))
+
+    def fake_get_all_exercises():
+        return [
+            ExerciseCase(
+                id="debug_case",
+                title="Debug Case",
+                description="",
+                givens={"v0": 0.0, "a": 2.0, "t": 10.0},
+                goal="v",
+                scenario_id="kinematics_1d_const_accel",
+            )
+        ]
+
+    class FakeConfig:
+        @staticmethod
+        def getoption(name):
+            return name == "--show-paths"
+
+    class FakeTerminalReporter:
+        def __init__(self):
+            self.lines: list[str] = []
+
+        def section(self, title):
+            self.lines.append(title)
+
+        def write(self, text):
+            self.lines.append(text)
+
+    monkeypatch.setattr(
+        path_conftest, "discover_exercise_paths", fake_discover_exercise_paths
+    )
+    monkeypatch.setattr(path_conftest, "get_all_exercises", fake_get_all_exercises)
+    monkeypatch.setattr(path_conftest, "get_all_skill_variants", lambda: VARIANTS)
+    monkeypatch.setattr(path_conftest, "print_tree", lambda tree, writer: writer("ok"))
+
+    reporter = FakeTerminalReporter()
+    path_conftest.pytest_terminal_summary(reporter, FakeConfig())
+
+    assert calls == ["debug_case"]
 
 
 def test_discover_exercise_paths_depth_config():

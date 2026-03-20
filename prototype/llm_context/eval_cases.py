@@ -386,6 +386,114 @@ ADVERSARIAL_EVAL_CASES: tuple[EvalCase, ...] = (
 )
 
 
+IN_SCOPE_STRESS_EVAL_CASES: tuple[EvalCase, ...] = (
+    # ------------------------------------------------------------------
+    # Harder supported cases within the current scenario catalog
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="in_scope_kin_rest_paraphrase",
+        statement="A car starts from rest and moves with constant acceleration a=3 m/s^2 for t=6 s. Find v.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 0.0, "a": 3.0, "t": 6.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="in_scope_kin_comes_to_rest",
+        statement="A body moves with initial speed v0=12 m/s and constant acceleration a=-3 m/s^2 until it comes to rest. Find t.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 12.0, "a": -3.0, "v": 0.0},
+        expected_goal="t",
+    ),
+    EvalCase(
+        id="in_scope_kin_wordy_displacement",
+        statement="A particle has initial velocity v0=4 m/s and constant acceleration a=2 m/s^2 for t=5 s. Determine the displacement.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 4.0, "a": 2.0, "t": 5.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="in_scope_vertical_momentarily_at_rest",
+        statement="A stone is thrown vertically upward with v0=18 m/s and is momentarily at rest at the top point. Find the maximum height s.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"v0": 18.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="in_scope_vertical_reverse_v0",
+        statement="In a vertical throw, the maximum height is s=12.8 m and g=10 m/s^2. Find the initial speed v0.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"s": 12.8, "g": 10.0},
+        expected_goal="v0",
+    ),
+    EvalCase(
+        id="in_scope_vertical_extra_mass",
+        statement="A ball is thrown vertically upward with v0=20 m/s. Take g=10 m/s^2 and m=2 kg. Find the maximum height s.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"v0": 20.0, "g": 10.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="in_scope_rough_reverse_force",
+        statement="A 4 kg block on a rough horizontal surface has acceleration a=3 m/s^2, g=10 m/s^2, and mu=0.25. Find Fapp.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 4.0, "a": 3.0, "g": 10.0, "mu": 0.25},
+        expected_goal="Fapp",
+    ),
+    EvalCase(
+        id="in_scope_rough_reverse_mu_greek",
+        statement="Σώμα σε τραχεία οριζόντια επιφάνεια έχει m=6 kg, Fapp=42 N, a=4 m/s^2 και g=10 m/s^2. Να βρεθεί ο συντελεστής τριβής mu.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 6.0, "Fapp": 42.0, "a": 4.0, "g": 10.0},
+        expected_goal="mu",
+    ),
+    EvalCase(
+        id="in_scope_mixed_velocity_variation",
+        statement="A block on a rough horizontal surface is pulled with Fapp=60 N, experiences friction f=20 N, has mass m=10 kg, and starts from rest. After t=4 s, find its speed v.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"Fapp": 60.0, "f": 20.0, "m": 10.0, "t": 4.0},
+        expected_goal="v",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="in_scope_mixed_displacement_greek",
+        statement="Σώμα m=8 kg σε τραχεία οριζόντια επιφάνεια δέχεται Fapp=50 N και τριβή f=18 N. Ξεκινά από ηρεμία και κινείται για t=5 s. Να βρεθεί η μετατόπιση s.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 8.0, "Fapp": 50.0, "f": 18.0, "t": 5.0},
+        expected_goal="s",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="in_scope_kin_angle_reference_supported",
+        statement="A car moves in one dimension and the diagram marks an angle of 0 degrees. Given v0=0 m/s, a=2 m/s^2, and t=10 s. Find v.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 0.0, "a": 2.0, "t": 10.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="in_scope_kin_reverse_v0_wordy",
+        statement="A body reaches final speed v=18 m/s after moving with constant acceleration a=3 m/s^2 for t=6 s. Determine the initial speed v0.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v": 18.0, "a": 3.0, "t": 6.0},
+        expected_goal="v0",
+    ),
+    EvalCase(
+        id="in_scope_rough_motion_wording_no_extra_pack",
+        statement="A block moves on a rough horizontal surface with m=5 kg, mu=0.2, g=10 m/s^2, and Fapp=30 N. Determine its acceleration a.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 5.0, "mu": 0.2, "g": 10.0, "Fapp": 30.0},
+        expected_goal="a",
+    ),
+    EvalCase(
+        id="in_scope_mixed_direct_fnet_displacement",
+        statement="A 5 kg block on a rough horizontal surface has Fnet=15 N, starts from rest with v0=0 m/s, and moves for t=4 s. Find displacement s.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 5.0, "Fnet": 15.0, "v0": 0.0, "t": 4.0},
+        expected_goal="s",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+)
+
+
 def get_eval_cases() -> list[EvalCase]:
     """Return a copy of the stable core regression eval cases."""
     return list(CORE_EVAL_CASES)
@@ -406,6 +514,16 @@ def get_adversarial_eval_cases() -> list[EvalCase]:
     return list(ADVERSARIAL_EVAL_CASES)
 
 
+def get_in_scope_stress_eval_cases() -> list[EvalCase]:
+    """Return a copy of the separate harder in-scope eval cases."""
+    return list(IN_SCOPE_STRESS_EVAL_CASES)
+
+
 def get_all_eval_cases() -> list[EvalCase]:
-    """Return a combined copy of core + challenge + adversarial eval cases."""
-    return list(CORE_EVAL_CASES + CHALLENGE_EVAL_CASES + ADVERSARIAL_EVAL_CASES)
+    """Return a combined copy of all current eval sets."""
+    return list(
+        CORE_EVAL_CASES
+        + CHALLENGE_EVAL_CASES
+        + ADVERSARIAL_EVAL_CASES
+        + IN_SCOPE_STRESS_EVAL_CASES
+    )

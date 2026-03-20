@@ -169,8 +169,9 @@ def discover_paths(
                 # Continue expanding this branch
                 queue.append((new_state, new_steps))
 
-    # Truncated only if we hit the limit AND there was still work remaining
-    if _hit_path_limit and queue:
+    # Hitting the path limit means the search was incomplete, even if the
+    # queue is empty because we broke out mid-iteration on the current state.
+    if _hit_path_limit:
         tree.truncated_by_paths = True
         stats.paths_limit_hit = True
 

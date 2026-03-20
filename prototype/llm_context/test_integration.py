@@ -2,6 +2,17 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+from prototype.llm_context.eval_cases import get_in_scope_stress_eval_cases
+from prototype.llm_context.extractor import (
+    EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+    EXTRACTION_STATUS_OK,
+    EXTRACTION_STATUS_PROVIDER_FAILURE,
+    EXTRACTION_STATUS_UNSUPPORTED,
+    ExtractionOutcome,
+    OpenAIStatementContextExtractor,
+)
 from prototype.llm_context.integration import (
     StatementDiscoveryIntegrator,
     discover_paths_from_statement,
@@ -19,7 +30,16 @@ class FakeExtractor:
         self._responses = responses
 
     def extract(self, statement: str) -> StatementContext:
-        return self._responses[statement]
+        response = self._responses[statement]
+        if isinstance(response, ExtractionOutcome):
+            return response.context
+        return response
+
+    def extract_outcome(self, statement: str) -> ExtractionOutcome:
+        response = self._responses[statement]
+        if isinstance(response, ExtractionOutcome):
+            return response
+        return ExtractionOutcome(context=response, status=EXTRACTION_STATUS_OK)
 
 
 def test_statement_context_to_exercise_preserves_scope_and_givens():
@@ -52,6 +72,7 @@ def test_supported_kinematics_statement_discovers_paths():
     result = StatementDiscoveryIntegrator(extractor).run(statement)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.exercise is not None
     assert result.exercise.scenario_id == "kinematics_1d_const_accel"
     assert result.path_count >= 1
@@ -71,6 +92,7 @@ def test_supported_vertical_throw_statement_discovers_paths():
     result = StatementDiscoveryIntegrator(extractor).run(statement)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.exercise is not None
     assert result.exercise.scenario_id == "vertical_throw_to_top"
     assert result.path_count >= 1
@@ -90,6 +112,7 @@ def test_supported_rough_surface_statement_discovers_paths():
     result = StatementDiscoveryIntegrator(extractor).run(statement)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.exercise is not None
     assert result.exercise.scenario_id == "horizontal_rough_surface"
     assert result.path_count >= 1
@@ -113,6 +136,7 @@ def test_mixed_statement_uses_extra_kinematics_pack_for_scoped_discovery():
     result = StatementDiscoveryIntegrator(extractor).run(statement)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.exercise is not None
     assert result.exercise.allowed_skill_codes == PACK_CONST_ACCEL_KINEMATICS
     assert result.path_count >= 1
@@ -140,6 +164,7 @@ def test_canonical_fallback_context_skips_discovery():
 
     assert is_canonical_fallback_context(result.context) is True
     assert result.discovery_attempted is False
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.exercise is None
     assert result.path_tree is None
     assert result.paths == []
@@ -158,9 +183,83 @@ def test_successful_extraction_with_zero_paths_returns_empty_tree_cleanly():
     result = StatementDiscoveryIntegrator(extractor).run(statement)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.path_tree is not None
     assert result.path_count == 0
     assert result.paths == []
+
+
+def test_low_confidence_goal_in_givens_zero_step_path_is_guarded():
+    statement = "Find a."
+    extractor = FakeExtractor({
+        statement: StatementContext(
+            scenario_id="kinematics_1d_const_accel",
+            givens={"a": 2.0},
+            goal="a",
+            confidence=0.2,
+        ),
+    })
+
+    result = StatementDiscoveryIntegrator(extractor).run(statement)
+
+    assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
+    assert result.goal_in_givens_guarded is True
+    assert result.path_tree is not None
+    assert result.path_count == 0
+    assert result.paths == []
+
+
+def test_corrected_in_scope_kinematic_paraphrase_eval_cases_are_engine_sufficient():
+    cases_by_id = {case.id: case for case in get_in_scope_stress_eval_cases()}
+
+    for case_id in (
+        "in_scope_kin_rest_paraphrase",
+        "in_scope_kin_comes_to_rest",
+    ):
+        case = cases_by_id[case_id]
+        extractor = FakeExtractor({
+            case.statement: StatementContext(
+                scenario_id=case.expected_scenario_id,
+                givens=dict(case.expected_givens),
+                goal=case.expected_goal,
+                allowed_skill_codes=case.expected_allowed_skill_codes,
+                confidence=0.9,
+            ),
+        })
+
+        result = StatementDiscoveryIntegrator(extractor).run(case.statement)
+
+        assert result.discovery_attempted is True
+        assert result.goal_in_givens_guarded is False
+        assert result.path_count >= 1, case_id
+
+
+def test_added_in_scope_edge_cases_are_engine_sufficient():
+    cases_by_id = {case.id: case for case in get_in_scope_stress_eval_cases()}
+
+    for case_id in (
+        "in_scope_kin_angle_reference_supported",
+        "in_scope_kin_reverse_v0_wordy",
+        "in_scope_rough_motion_wording_no_extra_pack",
+        "in_scope_mixed_direct_fnet_displacement",
+    ):
+        case = cases_by_id[case_id]
+        extractor = FakeExtractor({
+            case.statement: StatementContext(
+                scenario_id=case.expected_scenario_id,
+                givens=dict(case.expected_givens),
+                goal=case.expected_goal,
+                allowed_skill_codes=case.expected_allowed_skill_codes,
+                confidence=0.9,
+            ),
+        })
+
+        result = StatementDiscoveryIntegrator(extractor).run(case.statement)
+
+        assert result.discovery_attempted is True
+        assert result.goal_in_givens_guarded is False
+        assert result.path_count >= 1, case_id
 
 
 def test_convenience_wrapper_uses_provided_extractor():
@@ -176,4 +275,56 @@ def test_convenience_wrapper_uses_provided_extractor():
     result = discover_paths_from_statement(statement, extractor=extractor)
 
     assert result.discovery_attempted is True
+    assert result.extraction_status == EXTRACTION_STATUS_OK
     assert result.path_count >= 1
+
+
+def test_provider_failure_is_distinguishable_from_unsupported_fallback():
+    client = MagicMock()
+    client.chat.completions.create.side_effect = RuntimeError("network error")
+    extractor = OpenAIStatementContextExtractor(client=client)
+
+    result = StatementDiscoveryIntegrator(extractor).run("Find v with v0=0, a=2, t=10.")
+
+    assert result.discovery_attempted is False
+    assert result.extraction_status == EXTRACTION_STATUS_PROVIDER_FAILURE
+    assert result.exercise is None
+    assert result.path_tree is None
+
+
+def test_unsupported_fallback_is_distinguishable_from_provider_failure():
+    client = MagicMock()
+    extractor = OpenAIStatementContextExtractor(client=client)
+
+    result = StatementDiscoveryIntegrator(extractor).run(
+        "A pendulum swings from one point to another. Find its speed at the lowest point."
+    )
+
+    assert result.discovery_attempted is False
+    assert result.extraction_status == EXTRACTION_STATUS_UNSUPPORTED
+    assert result.exercise is None
+    assert result.path_tree is None
+    client.chat.completions.create.assert_not_called()
+
+
+def test_invalid_model_output_is_distinguishable_from_unsupported_fallback():
+    extractor = FakeExtractor({
+        "Find v.": ExtractionOutcome(
+            context=StatementContext(
+                scenario_id="",
+                givens={},
+                goal="",
+                allowed_skill_codes=(),
+                confidence=0.0,
+                notes=("invalid output",),
+            ),
+            status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
+        ),
+    })
+
+    result = StatementDiscoveryIntegrator(extractor).run("Find v.")
+
+    assert result.discovery_attempted is False
+    assert result.extraction_status == EXTRACTION_STATUS_INVALID_MODEL_OUTPUT
+    assert result.exercise is None
+    assert result.path_tree is None

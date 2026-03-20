@@ -10,6 +10,7 @@ from prototype.llm_context.eval_cases import (
     get_challenge_eval_cases,
     get_core_eval_cases,
     get_eval_cases,
+    get_in_scope_stress_eval_cases,
 )
 from prototype.llm_context.eval_runner import StatementContextEvalRunner
 from prototype.llm_context.models import StatementContext
@@ -253,20 +254,32 @@ class TestEvalDataset:
         assert adversarial_cases
         assert 8 <= len(adversarial_cases) <= 12
 
+    def test_in_scope_stress_set_exists_and_is_non_empty(self):
+        stress_cases = get_in_scope_stress_eval_cases()
+        assert stress_cases
+        assert 10 <= len(stress_cases) <= 16
+
     def test_combined_set_helper_contains_core_plus_challenge(self):
         core_cases = get_core_eval_cases()
         challenge_cases = get_challenge_eval_cases()
         adversarial_cases = get_adversarial_eval_cases()
+        stress_cases = get_in_scope_stress_eval_cases()
         combined_cases = get_all_eval_cases()
 
         assert len(combined_cases) == (
-            len(core_cases) + len(challenge_cases) + len(adversarial_cases)
+            len(core_cases)
+            + len(challenge_cases)
+            + len(adversarial_cases)
+            + len(stress_cases)
         )
         assert combined_cases[: len(core_cases)] == core_cases
         assert combined_cases[
             len(core_cases): len(core_cases) + len(challenge_cases)
         ] == challenge_cases
-        assert combined_cases[len(core_cases) + len(challenge_cases):] == adversarial_cases
+        adversarial_start = len(core_cases) + len(challenge_cases)
+        adversarial_end = adversarial_start + len(adversarial_cases)
+        assert combined_cases[adversarial_start:adversarial_end] == adversarial_cases
+        assert combined_cases[adversarial_end:] == stress_cases
 
     def test_default_eval_cases_preserve_core_regression_set(self):
         assert get_eval_cases() == get_core_eval_cases()
@@ -283,6 +296,11 @@ class TestEvalDataset:
 
     def test_adversarial_case_ids_are_unique(self):
         cases = get_adversarial_eval_cases()
+        ids = [case.id for case in cases]
+        assert len(ids) == len(set(ids))
+
+    def test_in_scope_stress_case_ids_are_unique(self):
+        cases = get_in_scope_stress_eval_cases()
         ids = [case.id for case in cases]
         assert len(ids) == len(set(ids))
 
@@ -325,6 +343,39 @@ class TestEvalDataset:
         assert mixed_cases
         for case in mixed_cases:
             assert case.expected_allowed_skill_codes == PACK_CONST_ACCEL_KINEMATICS
+
+    def test_mixed_in_scope_stress_cases_expect_full_kinematics_pack_exactly(self):
+        mixed_cases = [
+            case
+            for case in get_in_scope_stress_eval_cases()
+            if case.id.startswith("in_scope_mixed_")
+        ]
+        assert mixed_cases
+        for case in mixed_cases:
+            assert case.expected_allowed_skill_codes == PACK_CONST_ACCEL_KINEMATICS
+
+    def test_in_scope_kinematic_paraphrase_cases_include_implied_engine_ready_givens(self):
+        cases_by_id = {case.id: case for case in get_in_scope_stress_eval_cases()}
+        assert cases_by_id["in_scope_kin_rest_paraphrase"].expected_givens == {
+            "v0": 0.0,
+            "a": 3.0,
+            "t": 6.0,
+        }
+        assert cases_by_id["in_scope_kin_comes_to_rest"].expected_givens == {
+            "v0": 12.0,
+            "a": -3.0,
+            "v": 0.0,
+        }
+
+    def test_added_in_scope_edge_cases_exist(self):
+        cases_by_id = {case.id: case for case in get_in_scope_stress_eval_cases()}
+        for case_id in (
+            "in_scope_kin_angle_reference_supported",
+            "in_scope_kin_reverse_v0_wordy",
+            "in_scope_rough_motion_wording_no_extra_pack",
+            "in_scope_mixed_direct_fnet_displacement",
+        ):
+            assert case_id in cases_by_id
 
     def test_default_runner_behavior_still_targets_core_set_only(self):
         core_cases = get_core_eval_cases()
