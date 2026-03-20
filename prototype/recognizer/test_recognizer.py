@@ -69,6 +69,10 @@ class TestFormulaRecognition:
         result = recognizer.recognize_text("v = v0 + a*t")
         assert result.variant_chain == ["kin_vel_solve_v"]
 
+    def test_kin_vel_solve_v_swapped_side_parser_assisted(self, recognizer):
+        result = recognizer.recognize_text("v0 + a*t = v")
+        assert result.variant_chain == ["kin_vel_solve_v"]
+
     def test_kin_vel_solve_v0(self, recognizer):
         result = recognizer.recognize_text("v0 = v - a*t")
         assert result.variant_chain == ["kin_vel_solve_v0"]
@@ -128,6 +132,10 @@ class TestFormulaRecognition:
     def test_kin_disp_solve_a(self, recognizer):
         result = recognizer.recognize_text("a = 2*(s - v0*t) / t^2")
         assert result.variant_chain == ["kin_disp_solve_a"]
+
+    def test_kin_disp_solve_s_swapped_side_parser_assisted(self, recognizer):
+        result = recognizer.recognize_text("v0*t + 0.5*a*t^2 = s")
+        assert result.variant_chain == ["kin_disp_solve_s"]
 
     def test_kin_avg_solve_v0(self, recognizer):
         result = recognizer.recognize_text("v0 = 2*s/t - v")
@@ -240,6 +248,15 @@ class TestLinking:
         assert result.steps[2].kind == "result"
         assert result.steps[2].status == "linked"
         assert result.steps[2].linked_to_line == 1
+
+    def test_result_links_after_parser_assisted_formula_match(self, recognizer):
+        text = "v0 + a*t = v\nv = 8"
+        result = recognizer.recognize_text(text)
+        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.steps[0].status == "matched"
+        assert result.steps[1].kind == "result"
+        assert result.steps[1].status == "linked"
+        assert result.steps[1].linked_to_line == 1
 
     def test_linking_across_formula_blocks(self, recognizer):
         """Two formulas producing different symbols, substitutions link correctly."""

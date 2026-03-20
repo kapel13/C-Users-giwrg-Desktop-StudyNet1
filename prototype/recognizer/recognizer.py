@@ -1,5 +1,5 @@
 """
-SkillRecognizer — rule-based, deterministic recognition of student solution lines.
+SkillRecognizer: deterministic recognition of student solution lines.
 
 Takes multiline student text and produces a RecognitionResult with:
 - Each line classified as formula / substitution / result / unknown
@@ -9,7 +9,7 @@ Takes multiline student text and produces a RecognitionResult with:
 - unknown_lines listing unrecognized line numbers
 
 V1 limitations:
-- Regex-based only, no symbolic parsing
+- Regex-first, with parser-assisted formula recognition for a narrow subset
 - Only supports 1D kinematics + energy variants from skill_rules.py
 - Substitution/result detection uses simple heuristics
 - No OCR, no LLM fallback, no LaTeX parsing
@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from prototype.recognizer.matcher import match_parsed_equation
 from prototype.recognizer.models import (
     LINE_KIND_FORMULA,
     LINE_KIND_RESULT,
@@ -34,6 +35,7 @@ from prototype.recognizer.models import (
     SkillPattern,
 )
 from prototype.recognizer.normalizer import normalize_line
+from prototype.recognizer.parser import is_equation_line, parse_equation_line
 from prototype.recognizer.pattern_registry import get_compiled_patterns
 
 
@@ -43,23 +45,24 @@ from prototype.recognizer.pattern_registry import get_compiled_patterns
 
 # A "numeric RHS" is: optional sign, digits, optional decimal, optional trailing unit text
 _NUMERIC_VALUE_RE = re.compile(
-    r"^[a-zA-Zα-ωΑ-Ω_0-9]+"       # LHS variable
+    r"^[a-zA-Zα-ωΑ-Ω_0-9]+"
     r"\s*=\s*"
-    r"[-+]?\d+\.?\d*"               # numeric value
-    r"(?:\s*[a-zA-Z/^0-9]+)?$"      # optional unit (² already normalized to ^2)
+    r"[-+]?\d+\.?\d*"
+    r"(?:\s*[a-zA-Z/^0-9]+)?$"
 )
 
 # A "numeric substitution" has = and the RHS contains at least one digit
 # and at least one arithmetic operator or parenthesis
 _SUBSTITUTION_RE = re.compile(
-    r"^[a-zA-Zα-ωΑ-Ω_0-9]+"       # LHS variable
+    r"^[a-zA-Zα-ωΑ-Ω_0-9]+"
     r"\s*=\s*"
-    r".*\d.*"                        # RHS has digits
+    r".*\d.*"
 )
 
 
 def _extract_lhs_symbol(line: str) -> Optional[str]:
     """Extract the LHS symbol from a 'symbol = ...' line."""
+
     m = re.match(r"^([a-zA-Zα-ωΑ-Ω_]+[0-9]*)\s*=", line)
     if m:
         return m.group(1).strip()
@@ -68,14 +71,15 @@ def _extract_lhs_symbol(line: str) -> Optional[str]:
 
 def _is_numeric_result(line: str) -> bool:
     """Check if the line is 'symbol = <single numeric value>'."""
+
     return bool(_NUMERIC_VALUE_RE.match(line))
 
 
 def _is_numeric_substitution(line: str) -> bool:
     """Check if the line is 'symbol = <expression with numbers>'."""
+
     if not _SUBSTITUTION_RE.match(line):
         return False
-    # Must have at least one operator to not be just a plain assignment
     rhs = line.split("=", 1)[1] if "=" in line else ""
     has_operator = bool(re.search(r"[+\-*/^(]", rhs))
     has_digit = bool(re.search(r"\d", rhs))
@@ -83,12 +87,8 @@ def _is_numeric_substitution(line: str) -> bool:
 
 
 def _normalize_symbol_to_canonical(sym: str) -> Optional[str]:
-    """Map a student-written symbol to its canonical quantity name.
+    """Map a student-written symbol to its canonical quantity name."""
 
-    Uses the synonym registry to resolve aliases.
-    Case-insensitive for Latin characters to stay consistent with
-    the IGNORECASE flag used in formula pattern matching.
-    """
     from prototype.recognizer.pattern_registry import QUANTITY_SYNONYMS
 
     sym_lower = sym.lower()
@@ -103,52 +103,54 @@ def _normalize_symbol_to_canonical(sym: str) -> Optional[str]:
 # SkillRecognizer
 # ---------------------------------------------------------------------------
 
-class SkillRecognizer:
-    """Rule-based recognizer for student solution text.
 
-    Usage:
-        recognizer = SkillRecognizer()
-        result = recognizer.recognize_text(student_text)
-    """
+class SkillRecognizer:
+    """Rule-based recognizer for student solution text."""
 
     def __init__(self) -> None:
         self._compiled = get_compiled_patterns()
 
     def recognize_text(self, text: str) -> RecognitionResult:
-        """Recognize a multiline student solution.
+        """Recognize a multiline student solution."""
 
-        Returns a RecognitionResult with classified steps, variant_chain,
-        and unknown line numbers.
-        """
         raw_lines = text.split("\n")
         steps: list[RecognizedStep] = []
 
-        # Track the most recent matched formula per produced symbol
-        # Maps canonical produced symbol → line_no of the formula step
+        # Maps canonical produced symbol -> line_no of the formula step.
         last_formula_by_produced: dict[str, int] = {}
 
         for i, raw in enumerate(raw_lines):
-            line_no = i + 1  # 1-based
+            line_no = i + 1
             stripped = raw.strip()
-
-            # Skip blank lines entirely
             if not stripped:
                 continue
 
             normalized = normalize_line(stripped)
 
-            # Try formula matching first
+            # Parser-assisted path is attempted only for simple equation lines
+            # and only wins on clean variant-level matches.
+            parser_match = self._match_formula_with_parser(normalized)
+            if parser_match is not None:
+                step = self._make_matched_formula_step(
+                    line_no=line_no,
+                    raw_text=stripped,
+                    normalized=normalized,
+                    variant_id=parser_match[0],
+                    skill_code=parser_match[1],
+                    produced=parser_match[2],
+                )
+                steps.append(step)
+                last_formula_by_produced[parser_match[2]] = line_no
+                continue
+
             matches = self._match_formula(normalized)
 
             if len(matches) == 1:
-                # Exactly one match — confident formula
                 pattern = matches[0]
-                step = RecognizedStep(
+                step = self._make_matched_formula_step(
                     line_no=line_no,
                     raw_text=stripped,
-                    normalized_text=normalized,
-                    kind=LINE_KIND_FORMULA,
-                    status=STATUS_MATCHED,
+                    normalized=normalized,
                     variant_id=pattern.variant_id,
                     skill_code=pattern.skill_code,
                     produced=pattern.produced,
@@ -157,36 +159,34 @@ class SkillRecognizer:
                 last_formula_by_produced[pattern.produced] = line_no
 
             elif len(matches) > 1:
-                # Multiple matches — ambiguous
                 variant_ids = [m.variant_id for m in matches]
-                step = RecognizedStep(
-                    line_no=line_no,
-                    raw_text=stripped,
-                    normalized_text=normalized,
-                    kind=LINE_KIND_FORMULA,
-                    status=STATUS_AMBIGUOUS,
-                    notes=f"ambiguous: {variant_ids}",
+                steps.append(
+                    RecognizedStep(
+                        line_no=line_no,
+                        raw_text=stripped,
+                        normalized_text=normalized,
+                        kind=LINE_KIND_FORMULA,
+                        status=STATUS_AMBIGUOUS,
+                        notes=f"ambiguous: {variant_ids}",
+                    )
                 )
-                steps.append(step)
 
             else:
-                # No formula match — try substitution/result linking
-                step = self._classify_non_formula(
-                    line_no, stripped, normalized,
-                    last_formula_by_produced,
+                steps.append(
+                    self._classify_non_formula(
+                        line_no,
+                        stripped,
+                        normalized,
+                        last_formula_by_produced,
+                    )
                 )
-                steps.append(step)
 
-        # Build derived views
         variant_chain = [
-            s.variant_id for s in steps
-            if s.kind == LINE_KIND_FORMULA and s.status == STATUS_MATCHED
-            and s.variant_id is not None
+            s.variant_id
+            for s in steps
+            if s.kind == LINE_KIND_FORMULA and s.status == STATUS_MATCHED and s.variant_id is not None
         ]
-        unknown_lines = [
-            s.line_no for s in steps
-            if s.status == STATUS_UNKNOWN
-        ]
+        unknown_lines = [s.line_no for s in steps if s.status == STATUS_UNKNOWN]
 
         return RecognitionResult(
             steps=steps,
@@ -195,17 +195,62 @@ class SkillRecognizer:
         )
 
     def _match_formula(self, normalized: str) -> list[SkillPattern]:
-        """Try to match a normalized line against all skill patterns.
+        """Try to match a normalized line against all regex skill patterns."""
 
-        Returns list of matching SkillPatterns (0, 1, or more).
-        """
         matches: list[SkillPattern] = []
         for pattern, compiled_list in self._compiled:
             for regex in compiled_list:
                 if regex.match(normalized):
                     matches.append(pattern)
-                    break  # one match per pattern is enough
+                    break
         return matches
+
+    def _match_formula_with_parser(self, normalized: str) -> tuple[str, str, str] | None:
+        """Try parser-assisted matching for supported equation-line variants.
+
+        Family-only, ambiguous, parse-failure, or no-match outcomes fall back to
+        the existing regex formula recognizer.
+        """
+
+        if not is_equation_line(normalized):
+            return None
+
+        parsed = parse_equation_line(normalized)
+        if not parsed.parsed_ok:
+            return None
+
+        match = match_parsed_equation(parsed)
+        if (
+            not match.matched
+            or match.match_level != "variant"
+            or match.variant_id is None
+            or match.skill_code is None
+            or match.produced is None
+        ):
+            return None
+
+        return (match.variant_id, match.skill_code, match.produced)
+
+    def _make_matched_formula_step(
+        self,
+        *,
+        line_no: int,
+        raw_text: str,
+        normalized: str,
+        variant_id: str,
+        skill_code: str,
+        produced: str,
+    ) -> RecognizedStep:
+        return RecognizedStep(
+            line_no=line_no,
+            raw_text=raw_text,
+            normalized_text=normalized,
+            kind=LINE_KIND_FORMULA,
+            status=STATUS_MATCHED,
+            variant_id=variant_id,
+            skill_code=skill_code,
+            produced=produced,
+        )
 
     def _classify_non_formula(
         self,
@@ -214,10 +259,8 @@ class SkillRecognizer:
         normalized: str,
         last_formula_by_produced: dict[str, int],
     ) -> RecognizedStep:
-        """Classify a line that didn't match any formula pattern.
+        """Classify a line that did not match any formula path."""
 
-        Tries substitution and result linking, falls back to unknown.
-        """
         lhs = _extract_lhs_symbol(normalized)
 
         if lhs is not None:
@@ -235,7 +278,8 @@ class SkillRecognizer:
                         produced=canonical,
                         linked_to_line=formula_line,
                     )
-                elif _is_numeric_substitution(normalized):
+
+                if _is_numeric_substitution(normalized):
                     return RecognizedStep(
                         line_no=line_no,
                         raw_text=raw_text,
@@ -246,7 +290,6 @@ class SkillRecognizer:
                         linked_to_line=formula_line,
                     )
 
-        # Nothing recognized
         return RecognizedStep(
             line_no=line_no,
             raw_text=raw_text,
