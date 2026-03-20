@@ -48,6 +48,26 @@ VALID_SKILL_CODES: frozenset[str] = frozenset({
 
 
 # ---------------------------------------------------------------------------
+# Deterministic unsupported-scope guard for clearly out-of-domain statements
+# ---------------------------------------------------------------------------
+
+_UNSUPPORTED_SCOPE_SIGNAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "pendulum",
+        ("pendulum", "swing", "lowest point", "ekkremes", "εκκρεμές"),
+    ),
+    (
+        "oblique_projectile",
+        ("oblique", "projectile", "angle", "γωνία", "λοξά", "λοξή βολή"),
+    ),
+    (
+        "circular_motion",
+        ("circular motion", "κυκλική τροχιά", "centripetal", "κεντρομόλος"),
+    ),
+)
+
+
+# ---------------------------------------------------------------------------
 # Canonical fallback result
 # ---------------------------------------------------------------------------
 
@@ -61,6 +81,32 @@ def _make_fallback(reason: str) -> StatementContext:
         confidence=0.0,
         notes=(reason,),
     )
+
+
+def _detect_unsupported_scope_signals(statement: str) -> tuple[str, ...]:
+    """Return a tuple of matched out-of-scope signal group names."""
+    lower = statement.lower()
+    matches: list[str] = []
+    for signal_name, keywords in _UNSUPPORTED_SCOPE_SIGNAL_GROUPS:
+        if any(keyword.lower() in lower for keyword in keywords):
+            matches.append(signal_name)
+
+    # Multi-phase / checkpoint-style wording should stay out of scope until
+    # explicit checkpoint-aware modeling exists. Keep the guard narrow so it
+    # does not catch ordinary rough-surface + motion follow-up cases.
+    if any(
+        phrase in lower
+        for phrase in (
+            "δεύτερο τμήμα",
+            "second segment",
+            "second phase",
+            "μετά σε λείο",
+            "then on a smooth surface",
+        )
+    ):
+        matches.append("multi_phase_motion")
+
+    return tuple(matches)
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +403,13 @@ class OpenAIStatementContextExtractor:
         """
         if not statement or not statement.strip():
             raise ValueError("Statement must be a non-empty string.")
+
+        unsupported_signals = _detect_unsupported_scope_signals(statement)
+        if unsupported_signals:
+            return _make_fallback(
+                "Unsupported current-scope signal(s): "
+                + ", ".join(unsupported_signals)
+            )
 
         system_prompt = build_system_prompt() + "\n\n" + describe_output_schema()
 

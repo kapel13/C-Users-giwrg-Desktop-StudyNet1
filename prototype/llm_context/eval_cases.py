@@ -221,6 +221,191 @@ EVAL_CASES: tuple[EvalCase, ...] = (
 )
 
 
+CORE_EVAL_CASES: tuple[EvalCase, ...] = EVAL_CASES
+
+
+CHALLENGE_EVAL_CASES: tuple[EvalCase, ...] = (
+    # ------------------------------------------------------------------
+    # Noisy / more natural wording / reverse / unsupported challenge set
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="challenge_kin_en_noisy_extra_given",
+        statement="A car starts with v0=0 m/s, accelerates at a=2 m/s^2 for t=10 s on a road where g=9.8 m/s^2. Find v.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 0.0, "a": 2.0, "t": 10.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="challenge_kin_gr_wordy_goal",
+        statement="Σώμα κινείται με αρχική ταχύτητα v0=5 m/s και σταθερή επιτάχυνση a=3 m/s^2 για t=4 s. Να βρεθεί η τελική ταχύτητα.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 5.0, "a": 3.0, "t": 4.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="challenge_vert_en_highest_point_phrase",
+        statement="A stone is thrown vertically upward with v0=18 m/s and eventually reaches its highest point. Find the height s.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"v0": 18.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="challenge_vert_gr_with_redundant_v_zero",
+        statement="Σε κατακόρυφη βολή δίνεται v0=20 m/s και στο ανώτερο σημείο v=0. Να βρεθεί το μέγιστο ύψος s.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"v0": 20.0, "v": 0.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="challenge_rough_en_reverse_force",
+        statement="A 5 kg block moves on a rough horizontal surface with acceleration a=4 m/s^2. Given g=10 m/s^2 and mu=0.2, find the applied force Fapp.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 5.0, "a": 4.0, "g": 10.0, "mu": 0.2},
+        expected_goal="Fapp",
+    ),
+    EvalCase(
+        id="challenge_rough_gr_reverse_mu",
+        statement="Σώμα σε τραχεία οριζόντια επιφάνεια έχει m=8 kg, Fapp=60 N, a=5 m/s^2, g=10 m/s^2. Να βρεθεί ο συντελεστής τριβής mu.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 8.0, "Fapp": 60.0, "a": 5.0, "g": 10.0},
+        expected_goal="mu",
+    ),
+    EvalCase(
+        id="challenge_mixed_en_velocity_followup_wordy",
+        statement="A 10 kg block on a rough horizontal surface experiences friction f=20 N and applied force Fapp=50 N. It starts from rest with v0=0 and moves for t=3 s. Find its velocity v.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 10.0, "f": 20.0, "Fapp": 50.0, "v0": 0.0, "t": 3.0},
+        expected_goal="v",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="challenge_mixed_gr_displacement_followup_wordy",
+        statement="Σώμα m=10 kg σε τραχεία οριζόντια επιφάνεια δέχεται Fapp=80 N και τριβή f=40 N. Ξεκινά από ηρεμία με v0=0 και κινείται για t=5 s. Να βρεθεί η μετατόπιση s.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 10.0, "Fapp": 80.0, "f": 40.0, "v0": 0.0, "t": 5.0},
+        expected_goal="s",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="challenge_unsupported_en_pendulum_energy",
+        statement="A pendulum swings from one point to another. Use conservation of energy to find its speed at the lowest point.",
+        expected_scenario_id="",
+        expected_givens={},
+        expected_goal="",
+        expected_allowed_skill_codes=(),
+    ),
+    EvalCase(
+        id="challenge_unsupported_gr_oblique_projectile",
+        statement="Σώμα εκτοξεύεται λοξά με αρχική ταχύτητα 20 m/s υπό γωνία 30 μοιρών. Να βρεθεί το μέγιστο ύψος.",
+        expected_scenario_id="",
+        expected_givens={},
+        expected_goal="",
+        expected_allowed_skill_codes=(),
+    ),
+)
+
+
+ADVERSARIAL_EVAL_CASES: tuple[EvalCase, ...] = (
+    # ------------------------------------------------------------------
+    # Adversarial boundary cases for wrong-family enablement pressure
+    # ------------------------------------------------------------------
+    EvalCase(
+        id="adversarial_rough_gr_find_a_no_motion",
+        statement="Σώμα σε τραχεία οριζόντια επιφάνεια με m=10 kg, mu=0.2, g=10 m/s^2, Fapp=30 N. Να βρεθεί η επιτάχυνση a.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 10.0, "mu": 0.2, "g": 10.0, "Fapp": 30.0},
+        expected_goal="a",
+    ),
+    EvalCase(
+        id="adversarial_mixed_gr_find_v_full_pack",
+        statement="Σώμα σε τραχεία οριζόντια επιφάνεια με m=10 kg, f=20 N, Fapp=50 N, v0=0 m/s και t=3 s. Να βρεθεί η ταχύτητα v.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 10.0, "f": 20.0, "Fapp": 50.0, "v0": 0.0, "t": 3.0},
+        expected_goal="v",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="adversarial_mixed_en_find_s_full_pack",
+        statement="A block on a rough horizontal surface has m=10 kg, f=40 N, Fapp=80 N, v0=0 m/s, and t=5 s. Find displacement s.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 10.0, "f": 40.0, "Fapp": 80.0, "v0": 0.0, "t": 5.0},
+        expected_goal="s",
+        expected_allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS,
+    ),
+    EvalCase(
+        id="adversarial_vertical_with_energy_wording",
+        statement="A ball is thrown vertically upward with v0=20 m/s. Using energy ideas if helpful, find the maximum height s.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"v0": 20.0},
+        expected_goal="s",
+    ),
+    EvalCase(
+        id="adversarial_kinematics_with_gravity_mention",
+        statement="A car has v0=0 m/s, a=2 m/s^2, t=10 s, and assume g=9.8 m/s^2. Find v.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"v0": 0.0, "a": 2.0, "t": 10.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="adversarial_force_word_but_still_kinematics",
+        statement="A force causes a particle to move in a straight line with constant acceleration a=3 m/s^2 from v0=2 m/s for t=4 s. Find v.",
+        expected_scenario_id="kinematics_1d_const_accel",
+        expected_givens={"a": 3.0, "v0": 2.0, "t": 4.0},
+        expected_goal="v",
+    ),
+    EvalCase(
+        id="adversarial_horizontal_with_height_word_but_dynamics_only",
+        statement="A block on a rough horizontal surface has m=5 kg, mu=0.2, g=10 m/s^2, and Fapp=25 N. Ignore any height changes and find a.",
+        expected_scenario_id="horizontal_rough_surface",
+        expected_givens={"m": 5.0, "mu": 0.2, "g": 10.0, "Fapp": 25.0},
+        expected_goal="a",
+    ),
+    EvalCase(
+        id="adversarial_unsupported_circular_motion",
+        statement="Σώμα κινείται σε κυκλική τροχιά ακτίνας R με ταχύτητα v. Να βρεθεί η κεντρομόλος επιτάχυνση.",
+        expected_scenario_id="",
+        expected_givens={},
+        expected_goal="",
+        expected_allowed_skill_codes=(),
+    ),
+    EvalCase(
+        id="adversarial_unsupported_two_phase_motion",
+        statement="Σώμα κινείται πρώτα σε τραχεία επιφάνεια και μετά σε λείο επίπεδο. Να βρεθεί η ταχύτητα στο δεύτερο τμήμα.",
+        expected_scenario_id="",
+        expected_givens={},
+        expected_goal="",
+        expected_allowed_skill_codes=(),
+    ),
+    EvalCase(
+        id="adversarial_vertical_reverse_v0",
+        statement="Σε κατακόρυφη βολή το μέγιστο ύψος είναι s=20 m και g=10 m/s^2. Να βρεθεί v0.",
+        expected_scenario_id="vertical_throw_to_top",
+        expected_givens={"s": 20.0, "g": 10.0},
+        expected_goal="v0",
+    ),
+)
+
+
 def get_eval_cases() -> list[EvalCase]:
-    """Return a copy of the curated eval cases."""
-    return list(EVAL_CASES)
+    """Return a copy of the stable core regression eval cases."""
+    return list(CORE_EVAL_CASES)
+
+
+def get_core_eval_cases() -> list[EvalCase]:
+    """Return a copy of the stable core regression eval cases."""
+    return list(CORE_EVAL_CASES)
+
+
+def get_challenge_eval_cases() -> list[EvalCase]:
+    """Return a copy of the separate challenge eval cases."""
+    return list(CHALLENGE_EVAL_CASES)
+
+
+def get_adversarial_eval_cases() -> list[EvalCase]:
+    """Return a copy of the separate adversarial eval cases."""
+    return list(ADVERSARIAL_EVAL_CASES)
+
+
+def get_all_eval_cases() -> list[EvalCase]:
+    """Return a combined copy of core + challenge + adversarial eval cases."""
+    return list(CORE_EVAL_CASES + CHALLENGE_EVAL_CASES + ADVERSARIAL_EVAL_CASES)

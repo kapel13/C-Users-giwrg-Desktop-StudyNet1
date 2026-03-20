@@ -5,6 +5,11 @@ from __future__ import annotations
 import io
 import sys
 
+from prototype.llm_context.eval_cases import (
+    get_adversarial_eval_cases,
+    get_challenge_eval_cases,
+    get_core_eval_cases,
+)
 from prototype.llm_context.eval_runner import StatementContextEvalRunner
 from prototype.llm_context.extractor import OpenAIStatementContextExtractor
 
@@ -32,8 +37,40 @@ def format_failed_result(result: object) -> str:
     ])
 
 
+def format_summary_block(title: str, summary: object) -> str:
+    """Return a compact printable summary block for one eval slice."""
+    return "\n".join([
+        title,
+        "=" * 72,
+        "Semantic priority: scenario_id + allowed_skill_codes stay strict.",
+        "Givens policy: supported cases allow extra explicit facts.",
+        f"Total cases: {summary.total_cases}",
+        f"Passed cases: {summary.passed_cases}",
+        f"Failed cases: {summary.failed_cases}",
+        f"Scenario matches: {summary.scenario_matches}/{summary.total_cases}",
+        f"Givens matches: {summary.givens_matches}/{summary.total_cases}",
+        f"Goal matches: {summary.goal_matches}/{summary.total_cases}",
+        (
+            "Allowed skill code matches: "
+            f"{summary.allowed_skill_codes_matches}/{summary.total_cases}"
+        ),
+    ])
+
+
+def _print_failed_group(title: str, failed_results: list[object]) -> None:
+    """Print one grouped failed-results block if there are failures."""
+    if not failed_results:
+        return
+
+    print(f"\n{title}")
+    print("=" * 72)
+    for result in failed_results:
+        print(format_failed_result(result))
+        print("-" * 72)
+
+
 def main() -> int:
-    """Run the live eval set and print a compact terminal summary."""
+    """Run the live core + challenge + adversarial eval sets and print grouped summaries."""
     if hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(  # type: ignore[assignment]
             sys.stdout.buffer,
@@ -44,29 +81,40 @@ def main() -> int:
     extractor = OpenAIStatementContextExtractor()
     runner = StatementContextEvalRunner(extractor)
 
-    results = runner.run_all()
-    summary = runner.summarize_results(results)
+    core_results = runner.run_all(get_core_eval_cases())
+    challenge_results = runner.run_all(get_challenge_eval_cases())
+    adversarial_results = runner.run_all(get_adversarial_eval_cases())
+    combined_results = core_results + challenge_results + adversarial_results
 
-    print("LLM Context Eval Summary")
-    print("=" * 72)
-    print(f"Total cases: {summary.total_cases}")
-    print(f"Passed cases: {summary.passed_cases}")
-    print(f"Failed cases: {summary.failed_cases}")
-    print(f"Scenario matches: {summary.scenario_matches}/{summary.total_cases}")
-    print(f"Givens matches: {summary.givens_matches}/{summary.total_cases}")
-    print(f"Goal matches: {summary.goal_matches}/{summary.total_cases}")
-    print(
-        "Allowed skill code matches: "
-        f"{summary.allowed_skill_codes_matches}/{summary.total_cases}"
+    print(format_summary_block("LLM Context Core Eval Summary", runner.summarize_results(core_results)))
+    print()
+    print(format_summary_block(
+        "LLM Context Challenge Eval Summary",
+        runner.summarize_results(challenge_results),
+    ))
+    print()
+    print(format_summary_block(
+        "LLM Context Adversarial Eval Summary",
+        runner.summarize_results(adversarial_results),
+    ))
+    print()
+    print(format_summary_block(
+        "LLM Context Combined Eval Summary",
+        runner.summarize_results(combined_results),
+    ))
+
+    _print_failed_group(
+        "Core failed cases",
+        [result for result in core_results if not result.passed],
     )
-
-    failed_results = [result for result in results if not result.passed]
-    if failed_results:
-        print("\nFailed cases")
-        print("=" * 72)
-        for result in failed_results:
-            print(format_failed_result(result))
-            print("-" * 72)
+    _print_failed_group(
+        "Challenge failed cases",
+        [result for result in challenge_results if not result.passed],
+    )
+    _print_failed_group(
+        "Adversarial failed cases",
+        [result for result in adversarial_results if not result.passed],
+    )
 
     return 0
 

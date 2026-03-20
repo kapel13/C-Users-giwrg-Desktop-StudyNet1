@@ -30,6 +30,7 @@ from prototype.llm_context.extractor import (
     OpenAIStatementContextExtractor,
     StatementContextExtractor,
     StubStatementContextExtractor,
+    _detect_unsupported_scope_signals,
     _make_fallback,
 )
 from prototype.path_discovery.scenarios import SCENARIO_CATALOG
@@ -551,6 +552,123 @@ class TestOpenAIExtractorEmptyInput:
         with pytest.raises(ValueError, match="non-empty"):
             ext.extract("   \t\n  ")
         mock_client.chat.completions.create.assert_not_called()
+
+
+class TestOpenAIUnsupportedSignalGuard:
+    """Clearly unsupported scope signals should short-circuit safely."""
+
+    def test_pendulum_statement_returns_fallback_before_api_call(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+
+        ctx = ext.extract(
+            "A pendulum swings from one point to another. Find its speed at the lowest point."
+        )
+
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.confidence == 0.0
+        assert any("pendulum" in note for note in ctx.notes)
+        mock_client.chat.completions.create.assert_not_called()
+
+    def test_oblique_projectile_statement_returns_fallback_before_api_call(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+
+        ctx = ext.extract(
+            "Σώμα εκτοξεύεται λοξά με αρχική ταχύτητα 20 m/s υπό γωνία 30 μοιρών."
+        )
+
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.confidence == 0.0
+        assert any("oblique_projectile" in note for note in ctx.notes)
+        mock_client.chat.completions.create.assert_not_called()
+
+    def test_circular_motion_statement_returns_fallback_before_api_call(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+
+        ctx = ext.extract(
+            "Σώμα κινείται σε κυκλική τροχιά ακτίνας R με ταχύτητα v. Να βρεθεί η κεντρομόλος επιτάχυνση."
+        )
+
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.confidence == 0.0
+        assert any("circular_motion" in note for note in ctx.notes)
+        mock_client.chat.completions.create.assert_not_called()
+
+    def test_multi_phase_statement_returns_fallback_before_api_call(self):
+        mock_client = MagicMock()
+        ext = OpenAIStatementContextExtractor(client=mock_client)
+
+        ctx = ext.extract(
+            "Σώμα κινείται πρώτα σε τραχεία επιφάνεια και μετά σε λείο επίπεδο. Να βρεθεί η ταχύτητα στο δεύτερο τμήμα."
+        )
+
+        assert ctx.scenario_id == ""
+        assert ctx.givens == {}
+        assert ctx.goal == ""
+        assert ctx.allowed_skill_codes == ()
+        assert ctx.confidence == 0.0
+        assert any("multi_phase_motion" in note for note in ctx.notes)
+        mock_client.chat.completions.create.assert_not_called()
+
+    def test_supported_vertical_throw_is_not_blocked_by_guard(self):
+        response = _mock_openai_response({
+            "scenario_id": "vertical_throw_to_top",
+            "givens": {"v0": 20.0},
+            "goal": "s",
+            "confidence": 0.9,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+
+        ctx = ext.extract(
+            "A body is thrown vertically upward with v0=20 m/s. Find maximum height s."
+        )
+
+        assert ctx.scenario_id == "vertical_throw_to_top"
+        client.chat.completions.create.assert_called_once()
+
+    def test_supported_rough_surface_motion_case_is_not_blocked_by_guard(self):
+        response = _mock_openai_response({
+            "scenario_id": "horizontal_rough_surface",
+            "givens": {"m": 10.0, "f": 20.0, "Fapp": 50.0, "v0": 0.0, "t": 3.0},
+            "goal": "v",
+            "allowed_skill_codes": ["kinematics.velocity"],
+            "confidence": 0.8,
+        })
+        client = _make_mock_client(response)
+        ext = OpenAIStatementContextExtractor(client=client)
+
+        ctx = ext.extract(
+            "Σώμα σε τραχεία οριζόντια επιφάνεια με m=10 kg, f=20 N, Fapp=50 N, v0=0 και t=3 s. Να βρεθεί η ταχύτητα v."
+        )
+
+        assert ctx.scenario_id == "horizontal_rough_surface"
+        client.chat.completions.create.assert_called_once()
+
+    def test_signal_helper_detects_known_out_of_scope_markers(self):
+        assert _detect_unsupported_scope_signals(
+            "A pendulum swings to the lowest point."
+        ) == ("pendulum",)
+        assert _detect_unsupported_scope_signals(
+            "Σώμα εκτοξεύεται λοξά υπό γωνία 30 μοιρών."
+        ) == ("oblique_projectile",)
+        assert _detect_unsupported_scope_signals(
+            "Σώμα κινείται σε κυκλική τροχιά και έχει κεντρομόλο επιτάχυνση."
+        ) == ("circular_motion",)
+        assert _detect_unsupported_scope_signals(
+            "Σώμα κινείται πρώτα σε τραχεία επιφάνεια και μετά σε λείο επίπεδο. Να βρεθεί η ταχύτητα στο δεύτερο τμήμα."
+        ) == ("multi_phase_motion",)
 
 
 class TestOpenAIExtractorValidResponse:

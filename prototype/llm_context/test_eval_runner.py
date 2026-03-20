@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
-from prototype.llm_context.eval_cases import EvalCase, EvalResult, get_eval_cases
+from prototype.llm_context.eval_cases import (
+    get_adversarial_eval_cases,
+    EvalCase,
+    EvalResult,
+    get_all_eval_cases,
+    get_challenge_eval_cases,
+    get_core_eval_cases,
+    get_eval_cases,
+)
 from prototype.llm_context.eval_runner import StatementContextEvalRunner
 from prototype.llm_context.models import StatementContext
-from prototype.llm_context.run_eval import format_failed_result
+from prototype.llm_context.run_eval import format_failed_result, format_summary_block
+from prototype.path_discovery.scenarios import PACK_CONST_ACCEL_KINEMATICS, SCENARIO_CATALOG
 
 
 class FakeExtractor:
@@ -106,7 +115,7 @@ class TestEvalRunnerCaseComparison:
         result = StatementContextEvalRunner(extractor).run_case(case)
         assert result.givens.passed is False
 
-    def test_run_case_givens_mismatch_extra_key(self):
+    def test_run_case_givens_allows_extra_key_for_supported_case(self):
         case = _make_case()
         extractor = FakeExtractor({
             case.statement: _make_context(
@@ -114,7 +123,30 @@ class TestEvalRunnerCaseComparison:
             )
         })
         result = StatementContextEvalRunner(extractor).run_case(case)
+        assert result.givens.passed is True
+
+    def test_run_case_givens_fallback_case_remains_strict(self):
+        case = EvalCase(
+            id="fallback_case",
+            statement="Unsupported statement",
+            expected_scenario_id="",
+            expected_givens={},
+            expected_goal="",
+            expected_allowed_skill_codes=(),
+        )
+        extractor = FakeExtractor({
+            case.statement: _make_context(
+                scenario_id="",
+                givens={"g": 10.0},
+                goal="",
+                allowed_skill_codes=(),
+                confidence=0.0,
+                notes=("fallback",),
+            )
+        })
+        result = StatementContextEvalRunner(extractor).run_case(case)
         assert result.givens.passed is False
+        assert result.passed is False
 
     def test_run_case_allowed_skill_codes_match(self):
         case = _make_case(
@@ -208,13 +240,126 @@ class TestEvalDataset:
         cases = get_eval_cases()
         assert 15 <= len(cases) <= 25
 
+    def test_core_set_still_exists_and_is_non_empty(self):
+        assert get_core_eval_cases()
+
+    def test_challenge_set_exists_and_is_non_empty(self):
+        challenge_cases = get_challenge_eval_cases()
+        assert challenge_cases
+        assert 8 <= len(challenge_cases) <= 10
+
+    def test_adversarial_set_exists_and_is_non_empty(self):
+        adversarial_cases = get_adversarial_eval_cases()
+        assert adversarial_cases
+        assert 8 <= len(adversarial_cases) <= 12
+
+    def test_combined_set_helper_contains_core_plus_challenge(self):
+        core_cases = get_core_eval_cases()
+        challenge_cases = get_challenge_eval_cases()
+        adversarial_cases = get_adversarial_eval_cases()
+        combined_cases = get_all_eval_cases()
+
+        assert len(combined_cases) == (
+            len(core_cases) + len(challenge_cases) + len(adversarial_cases)
+        )
+        assert combined_cases[: len(core_cases)] == core_cases
+        assert combined_cases[
+            len(core_cases): len(core_cases) + len(challenge_cases)
+        ] == challenge_cases
+        assert combined_cases[len(core_cases) + len(challenge_cases):] == adversarial_cases
+
+    def test_default_eval_cases_preserve_core_regression_set(self):
+        assert get_eval_cases() == get_core_eval_cases()
+
     def test_eval_case_ids_are_unique(self):
         cases = get_eval_cases()
         ids = [case.id for case in cases]
         assert len(ids) == len(set(ids))
 
+    def test_challenge_case_ids_are_unique(self):
+        cases = get_challenge_eval_cases()
+        ids = [case.id for case in cases]
+        assert len(ids) == len(set(ids))
+
+    def test_adversarial_case_ids_are_unique(self):
+        cases = get_adversarial_eval_cases()
+        ids = [case.id for case in cases]
+        assert len(ids) == len(set(ids))
+
+    def test_challenge_cases_use_valid_scenarios_or_canonical_fallback(self):
+        valid_ids = set(SCENARIO_CATALOG)
+        for case in get_challenge_eval_cases():
+            if case.expected_scenario_id == "":
+                assert case.expected_givens == {}
+                assert case.expected_goal == ""
+                assert case.expected_allowed_skill_codes == ()
+            else:
+                assert case.expected_scenario_id in valid_ids
+
+    def test_adversarial_cases_use_valid_scenarios_or_canonical_fallback(self):
+        valid_ids = set(SCENARIO_CATALOG)
+        for case in get_adversarial_eval_cases():
+            if case.expected_scenario_id == "":
+                assert case.expected_givens == {}
+                assert case.expected_goal == ""
+                assert case.expected_allowed_skill_codes == ()
+            else:
+                assert case.expected_scenario_id in valid_ids
+
+    def test_mixed_challenge_cases_expect_full_kinematics_pack_exactly(self):
+        mixed_cases = [
+            case
+            for case in get_challenge_eval_cases()
+            if case.id.startswith("challenge_mixed_")
+        ]
+        assert mixed_cases
+        for case in mixed_cases:
+            assert case.expected_allowed_skill_codes == PACK_CONST_ACCEL_KINEMATICS
+
+    def test_mixed_adversarial_cases_expect_full_kinematics_pack_exactly(self):
+        mixed_cases = [
+            case
+            for case in get_adversarial_eval_cases()
+            if case.id.startswith("adversarial_mixed_")
+        ]
+        assert mixed_cases
+        for case in mixed_cases:
+            assert case.expected_allowed_skill_codes == PACK_CONST_ACCEL_KINEMATICS
+
+    def test_default_runner_behavior_still_targets_core_set_only(self):
+        core_cases = get_core_eval_cases()
+        responses = {
+            case.statement: _make_context(
+                scenario_id=case.expected_scenario_id,
+                givens=case.expected_givens,
+                goal=case.expected_goal,
+                allowed_skill_codes=case.expected_allowed_skill_codes,
+            )
+            for case in core_cases
+        }
+        results = StatementContextEvalRunner(FakeExtractor(responses)).run_all()
+        assert len(results) == len(core_cases)
+        assert all(result.passed for result in results)
+
 
 class TestRunEvalFormatting:
+    def test_summary_block_includes_totals(self):
+        cases = [_make_case(statement="stmt1"), _make_case(statement="stmt2", expected_goal="a")]
+        extractor = FakeExtractor({
+            "stmt1": _make_context(),
+            "stmt2": _make_context(goal="v"),
+        })
+        runner = StatementContextEvalRunner(extractor)
+        summary = runner.summarize_results(runner.run_all(cases))
+
+        output = format_summary_block("Core Summary", summary)
+        assert "Core Summary" in output
+        assert "Semantic priority: scenario_id + allowed_skill_codes stay strict." in output
+        assert "Givens policy: supported cases allow extra explicit facts." in output
+        assert "Total cases: 2" in output
+        assert "Passed cases: 1" in output
+        assert "Failed cases: 1" in output
+
     def test_failed_case_report_includes_expected_differences(self):
         case = _make_case(expected_goal="a")
         extractor = FakeExtractor({case.statement: _make_context(goal="v")})

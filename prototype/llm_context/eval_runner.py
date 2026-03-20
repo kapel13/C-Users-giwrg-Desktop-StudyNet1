@@ -36,8 +36,10 @@ class StatementContextEvalRunner:
             field_name="givens",
             expected=self._normalize_givens(case.expected_givens),
             actual=self._normalize_givens(actual_context.givens),
-            passed=self._normalize_givens(case.expected_givens)
-            == self._normalize_givens(actual_context.givens),
+            passed=self._givens_match(
+                case=case,
+                actual_givens=actual_context.givens,
+            ),
         )
 
         goal_cmp = FieldComparison(
@@ -91,6 +93,43 @@ class StatementContextEvalRunner:
     def _normalize_givens(raw: dict[str, float]) -> dict[str, float]:
         """Normalize givens to plain float values for deterministic equality."""
         return {key: float(value) for key, value in raw.items()}
+
+    @classmethod
+    def _givens_match(
+        cls,
+        *,
+        case: EvalCase,
+        actual_givens: dict[str, float],
+    ) -> bool:
+        """Compare givens using current eval semantics.
+
+        Supported cases use minimum-required subset semantics:
+        every expected given must be present with the same numeric value,
+        but extra explicit givens are allowed.
+
+        Canonical unsupported fallback cases remain strict and must match
+        the empty fallback shape exactly.
+        """
+        expected = cls._normalize_givens(case.expected_givens)
+        actual = cls._normalize_givens(actual_givens)
+
+        if cls._expects_canonical_fallback(case):
+            return expected == actual
+
+        for key, value in expected.items():
+            if key not in actual or actual[key] != value:
+                return False
+        return True
+
+    @staticmethod
+    def _expects_canonical_fallback(case: EvalCase) -> bool:
+        """Return True when the eval case expects the strict fallback shape."""
+        return (
+            case.expected_scenario_id == ""
+            and case.expected_givens == {}
+            and case.expected_goal == ""
+            and case.expected_allowed_skill_codes == ()
+        )
 
     @staticmethod
     def _normalize_skill_codes(raw: tuple[str, ...] | list[str]) -> tuple[str, ...]:
