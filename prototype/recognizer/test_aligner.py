@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from prototype.recognizer.aligner import (
     align_student_trace_to_teacher_paths,
@@ -72,7 +72,7 @@ def test_align_student_trace_missing_final_step():
 
 def test_align_student_trace_extra_final_step():
     result = align_student_trace_to_teacher_paths(
-        ("kin_vel_solve_t", "kin_avg_solve_s", "energy_kp_solve_s"),
+        ("kin_vel_solve_t", "kin_avg_solve_s", "energy_kp_solve_h"),
         TEACHER_PATHS,
     )
 
@@ -81,8 +81,8 @@ def test_align_student_trace_extra_final_step():
     assert result.matched_prefix_len == 2
     assert result.first_mismatch_index == 2
     assert result.expected_variant_id is None
-    assert result.actual_variant_id == "energy_kp_solve_s"
-    assert result.extra_variant_ids == ("energy_kp_solve_s",)
+    assert result.actual_variant_id == "energy_kp_solve_h"
+    assert result.extra_variant_ids == ("energy_kp_solve_h",)
 
 
 def test_align_student_trace_wrong_middle_step():
@@ -134,11 +134,12 @@ def test_align_student_trace_tie_breaking_is_deterministic():
     )
 
     result = align_student_trace_to_teacher_paths(
-        ("kin_vel_solve_t", "energy_kp_solve_s"),
+        ("kin_vel_solve_t", "energy_kp_solve_h"),
         teacher_paths,
     )
 
     assert result.status == "wrong_step"
     assert result.best_teacher_path_index == 0
     assert result.expected_variant_id == "kin_avg_solve_s"
-    assert result.actual_variant_id == "energy_kp_solve_s"
+    assert result.actual_variant_id == "energy_kp_solve_h"
+

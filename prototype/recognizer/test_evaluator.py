@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from prototype.path_discovery.exercises import (
     ex_find_acceleration,
@@ -63,7 +63,7 @@ def test_missing_step_is_not_fully_correct_but_valid():
 
 def test_extra_step_is_not_fully_correct_but_valid():
     alignment = align_student_trace_to_teacher_paths(
-        ("kin_vel_solve_t", "kin_avg_solve_s", "energy_kp_solve_s"),
+        ("kin_vel_solve_t", "kin_avg_solve_s", "energy_kp_solve_h"),
         (
             ("kin_vel_solve_t", "kin_avg_solve_s"),
         ),
@@ -74,7 +74,7 @@ def test_extra_step_is_not_fully_correct_but_valid():
     assert summary.status == "extra_step"
     assert summary.is_fully_correct is False
     assert summary.is_valid_method is True
-    assert summary.extra_variant_ids == ("energy_kp_solve_s",)
+    assert summary.extra_variant_ids == ("energy_kp_solve_h",)
 
 
 def test_wrong_step_is_not_fully_correct_and_invalid():
@@ -136,8 +136,8 @@ def test_status_distinction_between_exact_and_valid_alternative_is_preserved():
 def test_summarize_alignment_bundle_preserves_policy_and_carries_trace_notes():
     bundle = align_student_text_to_exercise(
         "\n".join((
-            "s = v0^2 / (2*g)",
-            "s = 20",
+            "h = v0^2 / (2*g)",
+            "h = 20",
         )),
         ex_vertical_throw_with_g,
         variants=get_all_skill_variants(),
@@ -145,11 +145,11 @@ def test_summarize_alignment_bundle_preserves_policy_and_carries_trace_notes():
 
     summary = summarize_alignment_bundle(bundle)
 
-    assert summary.status == "valid_alternative"
+    assert summary.status == "exact_match"
     assert summary.is_fully_correct is True
     assert summary.is_valid_method is True
-    assert summary.student_variant_ids == ("energy_kp_solve_s",)
-    assert summary.teacher_variant_ids == ("energy_kp_solve_s",)
+    assert summary.student_variant_ids == ("energy_kp_solve_h",)
+    assert summary.teacher_variant_ids == ("energy_kp_solve_h",)
 
 
 def test_summarize_alignment_bundle_valid_alternative_mixed_path_is_fully_correct():
@@ -199,3 +199,4 @@ def test_summarize_alignment_bundle_extra_step_after_valid_path_is_not_fully_cor
     assert summary.is_fully_correct is False
     assert summary.is_valid_method is True
     assert summary.extra_variant_ids == ("kin_vsq_solve_v",)
+

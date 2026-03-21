@@ -2,7 +2,10 @@ from dataclasses import dataclass
 
 from prototype.app import (
     _build_path_diagnostic_rows,
+    _build_teacher_path_detail_payload,
+    _build_teacher_path_expander_label,
     _build_teacher_path_rows,
+    _build_teacher_path_step_rows,
     _format_path_result,
     best_teacher_path,
     dataclass_to_jsonable,
@@ -96,3 +99,66 @@ def test_teacher_path_rows_include_result_column() -> None:
     assert rows
     assert "result" in rows[0]
     assert rows[0]["result"] == "v = 20"
+
+
+def test_teacher_path_expander_label_includes_quality_length_and_result() -> None:
+    exercise = next(
+        exercise
+        for exercise in load_exercise_options().values()
+        if exercise.id == "simple_velocity"
+    )
+    analysis = analyze_attempt(exercise, "v = v0 + a*t\n20 = 0 + 2*10\nv = 20")
+
+    label = _build_teacher_path_expander_label(
+        analysis.teacher_path_tree.goal,
+        0,
+        analysis.teacher_path_tree.paths[0],
+    )
+
+    assert label == "Path 1 | optimal | length 1 | v = 20"
+
+
+def test_teacher_path_step_rows_preserve_original_path_steps() -> None:
+    exercise = next(
+        exercise
+        for exercise in load_exercise_options().values()
+        if exercise.id == "simple_velocity"
+    )
+    analysis = analyze_attempt(exercise, "v = v0 + a*t\n20 = 0 + 2*10\nv = 20")
+
+    path = analysis.teacher_path_tree.paths[0]
+    rows = _build_teacher_path_step_rows(path)
+
+    assert rows == [
+        {
+            "step_index": 1,
+            "variant_id": path.steps[0].variant_id,
+            "skill_code": path.steps[0].skill_code,
+            "variant_name": path.steps[0].variant_name,
+            "formula_text": path.steps[0].formula_text,
+            "used_inputs": "a=2, t=10, v0=0",
+            "produced": path.steps[0].produced,
+            "produced_value": path.steps[0].produced_value,
+        }
+    ]
+
+
+def test_teacher_path_detail_payload_includes_signature_and_variant_chain() -> None:
+    exercise = next(
+        exercise
+        for exercise in load_exercise_options().values()
+        if exercise.id == "simple_velocity"
+    )
+    analysis = analyze_attempt(exercise, "v = v0 + a*t\n20 = 0 + 2*10\nv = 20")
+
+    payload = _build_teacher_path_detail_payload(
+        analysis.teacher_path_tree.goal,
+        0,
+        analysis.teacher_path_tree.paths[0],
+    )
+
+    assert payload["display_index"] == 1
+    assert payload["quality"] == "optimal"
+    assert payload["signature"] == "kin_vel_solve_v"
+    assert payload["variant_chain"] == ("kin_vel_solve_v",)
+    assert payload["result"] == "v = 20"

@@ -133,6 +133,62 @@ def _format_path_result(goal: str, goal_value: float | None) -> str | None:
         return f"{goal} = {int(goal_value)}"
     return f"{goal} = {goal_value:.6g}"
 
+def _teacher_path_quality_label(path: Any) -> str:
+    if path.optimal_candidate:
+        return "optimal"
+    if path.valid_suboptimal:
+        return "suboptimal"
+    return "unclassified"
+
+
+def _build_teacher_path_expander_label(goal: str, path_index: int, path: Any) -> str:
+    quality = _teacher_path_quality_label(path)
+    result = _format_path_result(goal, path.goal_value) or "no result"
+    return f"Path {path_index + 1} | {quality} | length {path.length} | {result}"
+
+
+def _format_used_inputs(used_inputs: dict[str, Any]) -> str:
+    if not used_inputs:
+        return ""
+    parts: list[str] = []
+    for key, value in used_inputs.items():
+        if isinstance(value, float) and float(value).is_integer():
+            parts.append(f"{key}={int(value)}")
+        else:
+            parts.append(f"{key}={value:.6g}" if isinstance(value, float) else f"{key}={value}")
+    return ", ".join(parts)
+
+
+def _build_teacher_path_step_rows(path: Any) -> list[dict[str, Any]]:
+    return [
+        {
+            "step_index": index,
+            "variant_id": step.variant_id,
+            "skill_code": step.skill_code,
+            "variant_name": step.variant_name or None,
+            "formula_text": step.formula_text or None,
+            "used_inputs": _format_used_inputs(step.used_inputs),
+            "produced": step.produced,
+            "produced_value": step.produced_value,
+        }
+        for index, step in enumerate(path.steps, start=1)
+    ]
+
+
+def _build_teacher_path_detail_payload(goal: str, path_index: int, path: Any) -> dict[str, Any]:
+    return {
+        "path_index": path_index,
+        "display_index": path_index + 1,
+        "quality": _teacher_path_quality_label(path),
+        "optimal": path.optimal_candidate,
+        "suboptimal": path.valid_suboptimal,
+        "length": path.length,
+        "signature": path.signature,
+        "variant_chain": tuple(path.variant_chain),
+        "result": _format_path_result(goal, path.goal_value),
+        "label": path.label or None,
+    }
+
 
 def _build_recognized_line_rows(analysis: AttemptAnalysisResult) -> list[dict[str, Any]]:
     return [
@@ -217,6 +273,24 @@ def render_teacher_panel(analysis: AttemptAnalysisResult) -> None:
 
     st.write("Teacher variant paths")
     st.table(_build_teacher_path_rows(analysis))
+
+    st.write("Detailed teacher paths")
+    st.caption(
+        f"Showing {analysis.teacher_path_tree.path_count} teacher paths in discovered order"
+    )
+
+    if not analysis.teacher_path_tree.paths:
+        st.info("No teacher paths available.")
+    else:
+        goal = analysis.teacher_path_tree.goal
+        for path_index, path in enumerate(analysis.teacher_path_tree.paths):
+            with st.expander(
+                _build_teacher_path_expander_label(goal, path_index, path),
+                expanded=False,
+            ):
+                st.write(_build_teacher_path_detail_payload(goal, path_index, path))
+                st.write("Path steps")
+                st.table(_build_teacher_path_step_rows(path))
 
 
 def render_llm_panel(app_result: AppAnalysisResult) -> None:

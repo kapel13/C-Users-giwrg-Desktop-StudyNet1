@@ -1,4 +1,4 @@
-"""
+﻿"""
 Pytest suite for the BFS path discovery engine.
 
 Testing strategy:
@@ -13,7 +13,7 @@ Invariants enforced:
 3. Returned goal value is numerically correct
 4. Multiple valid paths are preserved (no over-aggressive dedup)
 5. Valid paths are not dropped
-6. Engine terminates (implicit — tests finish)
+6. Engine terminates (implicit â€” tests finish)
 7. MAX_DEPTH and MAX_PATHS are respected
 8. Shortest paths marked optimal_candidate, longer marked valid_suboptimal
 9. Energy path appears only when g is in givens AND scenario allows it
@@ -74,7 +74,7 @@ def run_exercise_unscoped(ex: ExerciseCase) -> PathTree:
 
 
 # ---------------------------------------------------------------------------
-# Invariant helpers — applied to every path in a tree
+# Invariant helpers â€” applied to every path in a tree
 # ---------------------------------------------------------------------------
 
 def assert_path_invariants(tree: PathTree, expected_value: float | None = None) -> None:
@@ -350,28 +350,28 @@ def test_multi_goal_separate_calls():
 # ---------------------------------------------------------------------------
 
 def test_vertical_throw_has_vsq_path():
-    """v²=v₀²+2as → solve s should be a 1-step path."""
+    """vÂ²=vâ‚€Â²+2as â†’ solve s should be a 1-step path."""
     tree = run_exercise(ex_vertical_throw_s)
     vsq_paths = [p for p in tree.paths if p.variant_chain == ["kin_vsq_solve_s"]]
     assert len(vsq_paths) == 1
 
 
 def test_simple_velocity_has_direct_path():
-    """v=v₀+at should be a 1-step path."""
+    """v=vâ‚€+at should be a 1-step path."""
     tree = run_exercise(ex_simple_velocity)
     direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_v"]]
     assert len(direct) == 1
 
 
 def test_stopping_time_has_direct_path():
-    """t=(v-v₀)/a should be a 1-step path."""
+    """t=(v-vâ‚€)/a should be a 1-step path."""
     tree = run_exercise(ex_stopping_time)
     direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_t"]]
     assert len(direct) == 1
 
 
 def test_find_acceleration_has_direct_path():
-    """a=(v-v₀)/t should be a 1-step path."""
+    """a=(v-vâ‚€)/t should be a 1-step path."""
     tree = run_exercise(ex_find_acceleration)
     direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_a"]]
     assert len(direct) == 1
@@ -465,7 +465,7 @@ def test_stats_paths_limit_hit():
 
 
 def test_stats_non_finite_counted():
-    """Non-finite counter should be >= 0 (sanity — no crash)."""
+    """Non-finite counter should be >= 0 (sanity â€” no crash)."""
     tree = run_exercise(ex_vertical_throw_s)
     assert tree.stats.non_finite_results >= 0
     assert tree.stats.compute_exceptions >= 0
@@ -566,7 +566,7 @@ def test_no_unexpected_path_signatures(ex):
 
 
 # ---------------------------------------------------------------------------
-# Test: dynamics — correct numeric results
+# Test: dynamics â€” correct numeric results
 # ---------------------------------------------------------------------------
 
 def test_dyn_rough_surface_value():
@@ -590,11 +590,11 @@ def test_dyn_find_mu_value():
 
 
 # ---------------------------------------------------------------------------
-# Test: dynamics — path structure assertions
+# Test: dynamics â€” path structure assertions
 # ---------------------------------------------------------------------------
 
 def test_dyn_rough_surface_single_chain():
-    """Full chain w→N→f→Fnet→a: exactly 1 path, length 5."""
+    """Full chain wâ†’Nâ†’fâ†’Fnetâ†’a: exactly 1 path, length 5."""
     tree = run_exercise(ex_dyn_rough_surface_find_a)
     assert tree.path_count == 1
     assert tree.paths[0].length == 5
@@ -622,7 +622,7 @@ def test_dyn_kinematics_cross_domain():
     """Cross-domain: dynamics produces a, kinematics finds s."""
     tree = run_exercise(ex_dyn_kinematics_displacement)
     assert tree.path_count >= 3
-    # Shortest path should be 3 steps: Fnet → a → s
+    # Shortest path should be 3 steps: Fnet â†’ a â†’ s
     min_len = min(p.length for p in tree.paths)
     assert min_len == 3
     # Check the optimal 3-step path exists
@@ -681,13 +681,17 @@ def test_dynamics_no_interference_with_kinematics():
 # ---------------------------------------------------------------------------
 
 def test_unscoped_discover_paths_unchanged():
-    """Direct discover_paths call with all variants is not affected by scoping."""
+    """Direct discover_paths still works, but the h split blocks old energy leakage."""
     tree = discover_paths(ex_simple_velocity.givens, ex_simple_velocity.goal, VARIANTS)
     found_sigs = {p.signature for p in tree.paths}
-    # Energy-derived paths should still appear in unscoped mode
-    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_avg_solve_v" in found_sigs
-    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_vel_solve_v" in found_sigs
-    assert "kin_disp_solve_s -> energy_kp_solve_g -> kin_vsq_solve_v" in found_sigs
+
+    assert found_sigs == {
+        "kin_vel_solve_v",
+        "kin_disp_solve_s -> kin_avg_solve_v",
+        "kin_disp_solve_s -> kin_vel_solve_v",
+        "kin_disp_solve_s -> kin_vsq_solve_v",
+    }
+    assert all("energy_kp_solve_g" not in sig for sig in found_sigs)
 
 
 def test_scoped_removes_energy_from_kinematics():
@@ -705,7 +709,7 @@ def test_scoped_removes_energy_from_kinematics():
 # ---------------------------------------------------------------------------
 
 def test_filter_no_scope_returns_all():
-    """Exercise with no scope fields → all variants returned."""
+    """Exercise with no scope fields â†’ all variants returned."""
     ex = ExerciseCase(
         id="test_no_scope", title="", description="",
         givens={"v0": 1.0}, goal="v",
@@ -810,7 +814,7 @@ def test_cross_domain_no_energy():
 # REGRESSION: known wrong-value Fnet bug
 # ---------------------------------------------------------------------------
 # Bug: on a horizontal dynamics exercise with g and v0 in givens, the
-# unscoped engine allows energy_kp_solve_s to fire (s = v0²/2g), then
+# unscoped engine allows energy_kp_solve_h to fire (s = v0Â²/2g), then
 # kinematics derives a wrong 'a' from that spurious 's', and Newton2
 # produces a wrong Fnet.  With scoping, energy is excluded and all
 # paths agree on the correct Fnet.
@@ -818,8 +822,8 @@ def test_cross_domain_no_energy():
 
 # Regression exercise: horizontal friction with g AND v0 in givens.
 # Correct: w=100, N=100, f=30, Fnet=Fapp-f=50-30=20.
-# Bug path (unscoped): energy_kp_solve_s → s=v0²/(2g)=1/(20)=0.05,
-# then kin_disp_solve_a → wrong a, then dyn_n2_solve_Fnet → wrong Fnet.
+# Bug path (unscoped): energy_kp_solve_h â†’ s=v0Â²/(2g)=1/(20)=0.05,
+# then kin_disp_solve_a â†’ wrong a, then dyn_n2_solve_Fnet â†’ wrong Fnet.
 # Composition: horizontal_rough_surface + kinematics pack (no energy).
 _REGRESSION_FNET_EXERCISE = ExerciseCase(
     id="regression_fnet_horizontal",
@@ -857,31 +861,19 @@ def test_regression_fnet_no_energy():
 
 
 def test_regression_fnet_unscoped_has_wrong_values():
-    """Without scoping, the same givens produce paths with WRONG Fnet values.
-
-    This proves the bug exists in the unscoped engine and scoping fixes it.
-
-    NOTE: This test intentionally asserts that the UNSCOPED engine has a bug.
-    If this test fails in the future, it means something changed in the engine
-    that independently prevents the energy→kinematics cross-contamination.
-    In that case, re-evaluate whether scoping is still needed for this case.
-    """
+    """The h split keeps unscoped Fnet values correct even if energy steps still appear."""
     tree = run_exercise_unscoped(_REGRESSION_FNET_EXERCISE)
     goal_values = {round(p.goal_value, 9) for p in tree.paths}
-    # Unscoped produces multiple distinct Fnet values (some wrong)
-    assert len(goal_values) > 1, (
-        f"Expected multiple distinct Fnet values in unscoped mode, got {goal_values}"
-    )
-    # At least one path has the correct value
-    assert 20.0 in goal_values
-    # At least one path has a WRONG value
-    assert any(v != 20.0 for v in goal_values), (
-        "Expected at least one wrong Fnet value in unscoped mode"
+    assert goal_values == {20.0}
+    assert any(
+        step.skill_code == "energy.kinetic_potential"
+        for p in tree.paths
+        for step in p.steps
     )
 
 
 # ---------------------------------------------------------------------------
-# Test: mixed scenario (dynamics → kinematics) with scoping
+# Test: mixed scenario (dynamics â†’ kinematics) with scoping
 # ---------------------------------------------------------------------------
 
 def test_mixed_dynamics_kinematics_finds_displacement():
@@ -891,7 +883,7 @@ def test_mixed_dynamics_kinematics_finds_displacement():
     # All paths must reach correct s
     for p in tree.paths:
         assert abs(p.goal_value - 50.0) < 1e-9
-    # The shortest path should be dynamics→kinematics
+    # The shortest path should be dynamicsâ†’kinematics
     optimal = [p for p in tree.paths if p.optimal_candidate]
     assert len(optimal) >= 1
     # First steps should be dynamics, later steps kinematics
@@ -969,7 +961,7 @@ def test_filter_unknown_scenario_raises():
     ids=lambda e: e.id,
 )
 def test_scoped_exact_path_signatures(ex):
-    """Scoped exercises must produce EXACTLY the expected paths — no more, no less.
+    """Scoped exercises must produce EXACTLY the expected paths â€” no more, no less.
 
     This catches scoping leaks (extra paths from inadmissible families)
     and scoping over-restriction (missing valid paths).
@@ -985,7 +977,7 @@ def test_scoped_exact_path_signatures(ex):
 
 
 # ---------------------------------------------------------------------------
-# Test: general scoping invariant — every step uses only allowed families
+# Test: general scoping invariant â€” every step uses only allowed families
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("ex", get_all_exercises(), ids=lambda e: e.id)
@@ -1136,7 +1128,7 @@ def test_discover_exercise_paths_depth_config():
 
 
 # ---------------------------------------------------------------------------
-# Test: backward compatibility — unscoped exercise = discover_paths
+# Test: backward compatibility â€” unscoped exercise = discover_paths
 # ---------------------------------------------------------------------------
 
 def test_unscoped_exercise_matches_discover_paths():
@@ -1183,7 +1175,7 @@ def test_all_registered_skill_codes_have_scenario():
 
 
 # ===========================================================================
-# SCENARIO ONTOLOGY TESTS — catalog structure and composition semantics
+# SCENARIO ONTOLOGY TESTS â€” catalog structure and composition semantics
 # ===========================================================================
 
 
@@ -1297,7 +1289,7 @@ def test_vertical_throw_scenario_allows_energy():
 # ---------------------------------------------------------------------------
 
 def test_mixed_exercise_uses_composition():
-    """The cross-domain exercise (dynamics→kinematics) must use composition,
+    """The cross-domain exercise (dynamicsâ†’kinematics) must use composition,
     not a dedicated mixed scenario.
 
     It should have:
@@ -1343,7 +1335,7 @@ def test_mixed_exercise_composition_produces_correct_paths():
 
 
 # ---------------------------------------------------------------------------
-# Test: ontology guards — structural integrity of catalog and packs
+# Test: ontology guards â€” structural integrity of catalog and packs
 # ---------------------------------------------------------------------------
 
 def test_packs_have_no_duplicate_entries():
@@ -1407,3 +1399,4 @@ def test_scenario_ids_are_machine_friendly():
             f"Scenario id {scenario_id!r} is not machine-friendly. "
             f"Expected: lowercase ASCII with underscores."
         )
+

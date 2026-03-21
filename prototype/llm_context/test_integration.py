@@ -80,12 +80,12 @@ def test_supported_kinematics_statement_discovers_paths():
 
 
 def test_supported_vertical_throw_statement_discovers_paths():
-    statement = "A body is thrown vertically upward with v0=20 m/s and g=10 m/s^2. Find s."
+    statement = "A body is thrown vertically upward with v0=20 m/s and g=10 m/s^2. Find h."
     extractor = FakeExtractor({
         statement: StatementContext(
             scenario_id="vertical_throw_to_top",
             givens={"v0": 20.0, "g": 10.0},
-            goal="s",
+            goal="h",
         ),
     })
 

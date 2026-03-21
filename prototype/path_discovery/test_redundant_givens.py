@@ -1,4 +1,4 @@
-"""Focused tests for redundant/extra givens unlocking alternate valid methods.
+﻿"""Focused tests for redundant/extra givens unlocking alternate valid methods.
 
 These tests answer a specific design question:
 if a statement contains more givens than the minimum needed, can the scoped
@@ -28,7 +28,7 @@ def run_exercise(exercise: ExerciseCase):
 
 
 def test_vertical_throw_extra_g_unlocks_energy_shortcut():
-    """Adding g unlocks energy paths that do not exist in the lean version."""
+    """Adding g unlocks h-based energy detours that do not exist in the lean version."""
     lean = ExerciseCase(
         id="lean_vertical_s",
         title="",
@@ -52,9 +52,9 @@ def test_vertical_throw_extra_g_unlocks_energy_shortcut():
     lean_signatures = {path.signature for path in lean_tree.paths}
     enriched_signatures = {path.signature for path in enriched_tree.paths}
 
-    assert "energy_kp_solve_s" not in lean_signatures
-    assert "energy_kp_solve_s" in enriched_signatures
-    assert "kin_vel_solve_t -> energy_kp_solve_s" in enriched_signatures
+    assert not any("energy_kp_solve_h" in signature for signature in lean_signatures)
+    assert any("energy_kp_solve_h" in signature for signature in enriched_signatures)
+    assert "kin_vel_solve_t -> energy_kp_solve_h -> kin_disp_solve_s" in enriched_signatures
     assert enriched_tree.path_count > lean_tree.path_count
 
 
@@ -164,13 +164,13 @@ def test_mixed_displacement_extra_acceleration_unlocks_pure_kinematics_methods()
     assert enriched_tree.path_count > lean_tree.path_count
 
 
-def test_vertical_reverse_extra_a_and_v_unlocks_kinematics_besides_energy():
-    """Adding a and v=0 creates a second valid family beyond the energy shortcut."""
+def test_vertical_reverse_h_input_stays_energy_only():
+    """Adding kinematics givens should not bridge h back into s-based reverse methods."""
     lean = ExerciseCase(
         id="lean_vertical_v0",
         title="",
         description="",
-        givens={"s": 20.0, "g": 10.0},
+        givens={"h": 20.0, "g": 10.0},
         goal="v0",
         scenario_id="vertical_throw_to_top",
     )
@@ -178,7 +178,7 @@ def test_vertical_reverse_extra_a_and_v_unlocks_kinematics_besides_energy():
         id="enriched_vertical_v0",
         title="",
         description="",
-        givens={"s": 20.0, "g": 10.0, "a": -10.0, "v": 0.0},
+        givens={"h": 20.0, "g": 10.0, "a": -10.0, "v": 0.0},
         goal="v0",
         scenario_id="vertical_throw_to_top",
     )
@@ -190,6 +190,6 @@ def test_vertical_reverse_extra_a_and_v_unlocks_kinematics_besides_energy():
     enriched_signatures = {path.signature for path in enriched_tree.paths}
 
     assert lean_signatures == {"energy_kp_solve_v0"}
-    assert "energy_kp_solve_v0" in enriched_signatures
-    assert "kin_vsq_solve_v0" in enriched_signatures
-    assert enriched_tree.path_count > lean_tree.path_count
+    assert enriched_signatures == {"energy_kp_solve_v0"}
+    assert enriched_tree.path_count == lean_tree.path_count
+

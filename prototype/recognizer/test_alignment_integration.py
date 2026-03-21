@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from prototype.path_discovery.engine import discover_exercise_paths
 from prototype.path_discovery.exercises import (
@@ -26,8 +26,8 @@ def test_extract_teacher_variant_paths_preserves_tree_order():
     teacher_variant_paths = extract_teacher_variant_paths(tree)
 
     assert teacher_variant_paths
-    assert teacher_variant_paths[0] == ("kin_vsq_solve_s",)
-    assert ("energy_kp_solve_s",) in teacher_variant_paths
+    assert teacher_variant_paths[0] == ("energy_kp_solve_h",)
+    assert ("energy_kp_solve_h",) in teacher_variant_paths
 
 
 def test_align_student_text_to_exercise_exact_primary_path():
@@ -50,8 +50,8 @@ def test_align_student_text_to_exercise_exact_primary_path():
 
 def test_align_student_text_to_exercise_valid_alternative_path():
     text = "\n".join((
-        "s = v0^2 / (2*g)",
-        "s = 20",
+        "h = v0^2 / (2*g)",
+        "h = 20",
     ))
 
     bundle = align_student_text_to_exercise(
@@ -60,10 +60,10 @@ def test_align_student_text_to_exercise_valid_alternative_path():
         variants=VARIANTS,
     )
 
-    assert bundle.student_trace.variant_ids == ("energy_kp_solve_s",)
-    assert bundle.alignment.status == "valid_alternative"
-    assert bundle.alignment.best_teacher_variant_ids == ("energy_kp_solve_s",)
-    assert bundle.alignment.best_teacher_path_index == 1
+    assert bundle.student_trace.variant_ids == ("energy_kp_solve_h",)
+    assert bundle.alignment.status == "exact_match"
+    assert bundle.alignment.best_teacher_variant_ids == ("energy_kp_solve_h",)
+    assert bundle.alignment.best_teacher_path_index == 0
 
 
 def test_align_student_text_to_exercise_missing_step():
@@ -89,8 +89,8 @@ def test_align_student_text_to_exercise_wrong_step():
     text = "\n".join((
         "t = (v - v0) / a",
         "t = 3",
-        "s = v0^2 / (2*g)",
-        "s = 45",
+        "h = v0^2 / (2*g)",
+        "h = 45",
     ))
 
     bundle = align_student_text_to_exercise(
@@ -101,12 +101,12 @@ def test_align_student_text_to_exercise_wrong_step():
 
     assert bundle.student_trace.variant_ids == (
         "kin_vel_solve_t",
-        "energy_kp_solve_s",
+        "energy_kp_solve_h",
     )
     assert bundle.alignment.status == "wrong_step"
     assert bundle.alignment.best_teacher_path_index == 1
     assert bundle.alignment.expected_variant_id == "kin_disp_solve_s"
-    assert bundle.alignment.actual_variant_id == "energy_kp_solve_s"
+    assert bundle.alignment.actual_variant_id == "energy_kp_solve_h"
 
 
 def test_align_student_text_to_path_tree_uses_existing_teacher_tree():
@@ -217,3 +217,4 @@ def test_align_student_text_to_exercise_extra_step_after_valid_alternative_path(
         "kin_disp_solve_a",
     )
     assert bundle.alignment.extra_variant_ids == ("kin_vsq_solve_v",)
+

@@ -1,4 +1,4 @@
-"""
+﻿"""
 Central registry of quantity synonyms and skill patterns.
 
 Design:
@@ -10,8 +10,8 @@ Design:
 
 IMPORTANT notation rule:
 - `u` is a synonym of `v0` (initial velocity), NOT of `v` (final velocity)
-- `v0`, `v_0`, `v₀`, `v_i`, `v_αρχ`, `u` → canonical `v0`
-- `v`, `v_f`, `v_τελ` → canonical `v`
+- `v0`, `v_0`, `vâ‚€`, `v_i`, `v_Î±ÏÏ‡`, `u` â†’ canonical `v0`
+- `v`, `v_f`, `v_Ï„ÎµÎ»` â†’ canonical `v`
 """
 
 from __future__ import annotations
@@ -28,12 +28,12 @@ from prototype.recognizer.models import QuantitySynonym, SkillPattern
 QUANTITY_SYNONYMS: list[QuantitySynonym] = [
     QuantitySynonym(
         canonical="v",
-        synonyms=("v", "v_f", "v_τελ"),
+        synonyms=("v", "v_f", "v_Ï„ÎµÎ»"),
     ),
     QuantitySynonym(
         canonical="v0",
         # CRITICAL: `u` maps to v0 (initial velocity), NOT to v
-        synonyms=("v0", "v_0", "v₀", "v_i", "v_αρχ", "u"),
+        synonyms=("v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"),
     ),
     QuantitySynonym(
         canonical="a",
@@ -45,7 +45,11 @@ QUANTITY_SYNONYMS: list[QuantitySynonym] = [
     ),
     QuantitySynonym(
         canonical="s",
-        synonyms=("s", "x", "d", "h", "Δx", "Δs"),
+        synonyms=("s", "x", "d", "Δx", "Δs"),
+    ),
+    QuantitySynonym(
+        canonical="h",
+        synonyms=("h",),
     ),
     QuantitySynonym(
         canonical="g",
@@ -66,7 +70,7 @@ _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
 def _build_placeholder_regex(canonical: str) -> str:
     """Build a regex alternation for a canonical quantity's synonyms.
 
-    Returns a non-capturing group like (?:v0|v_0|v₀|v_i|v_αρχ|u)
+    Returns a non-capturing group like (?:v0|v_0|vâ‚€|v_i|v_Î±ÏÏ‡|u)
     Synonyms are sorted longest-first to ensure greedy matching.
     """
     syns = _SYNONYM_MAP.get(canonical)
@@ -85,7 +89,7 @@ def expand_pattern(template: str) -> str:
 
     Example:
         r"{v0}\\s*=\\s*{v}\\s*-\\s*{a}\\s*\\*\\s*{t}"
-        → "(?:v_αρχ|v_0|v₀|v_i|v0|u)\\s*=\\s*(?:v_τελ|v_f|v)\\s*..."
+        â†’ "(?:v_Î±ÏÏ‡|v_0|vâ‚€|v_i|v0|u)\\s*=\\s*(?:v_Ï„ÎµÎ»|v_f|v)\\s*..."
     """
     parts = re.split(r"\{(\w+)\}", template)
     result_parts: list[str] = []
@@ -125,8 +129,8 @@ def _compile_patterns(pattern: SkillPattern) -> list[re.Pattern]:
 # Patterns are written as regex. Use W between tokens for optional whitespace.
 W = r"\s*"
 
-# Helper: half coefficient ½ or 0.5 or 1/2, with optional surrounding parens
-HALF = r"(?:\(?\s*(?:1/2|0\.5|½)\s*\)?)"
+# Helper: half coefficient Â½ or 0.5 or 1/2, with optional surrounding parens
+HALF = r"(?:\(?\s*(?:1/2|0\.5|Â½)\s*\)?)"
 
 
 # ---------------------------------------------------------------------------
@@ -139,7 +143,7 @@ HALF = r"(?:\(?\s*(?:1/2|0\.5|½)\s*\)?)"
 
 SKILL_PATTERNS: list[SkillPattern] = [
     # -----------------------------------------------------------------------
-    # Family 1: kinematics.velocity — v = v₀ + a·t
+    # Family 1: kinematics.velocity â€” v = vâ‚€ + aÂ·t
     # -----------------------------------------------------------------------
     SkillPattern(
         variant_id="kin_vel_solve_v",
@@ -183,7 +187,7 @@ SKILL_PATTERNS: list[SkillPattern] = [
     ),
 
     # -----------------------------------------------------------------------
-    # Family 2: kinematics.displacement — s = v₀·t + ½·a·t²
+    # Family 2: kinematics.displacement â€” s = vâ‚€Â·t + Â½Â·aÂ·tÂ²
     # -----------------------------------------------------------------------
     SkillPattern(
         variant_id="kin_disp_solve_s",
@@ -216,7 +220,7 @@ SKILL_PATTERNS: list[SkillPattern] = [
     ),
 
     # -----------------------------------------------------------------------
-    # Family 3: kinematics.v_squared — v² = v₀² + 2·a·s
+    # Family 3: kinematics.v_squared â€” vÂ² = vâ‚€Â² + 2Â·aÂ·s
     # -----------------------------------------------------------------------
     SkillPattern(
         variant_id="kin_vsq_solve_v",
@@ -258,7 +262,7 @@ SKILL_PATTERNS: list[SkillPattern] = [
     ),
 
     # -----------------------------------------------------------------------
-    # Family 4: kinematics.avg_velocity — s = ((v₀ + v) / 2) · t
+    # Family 4: kinematics.avg_velocity â€” s = ((vâ‚€ + v) / 2) Â· t
     # -----------------------------------------------------------------------
     SkillPattern(
         variant_id="kin_avg_solve_s",
@@ -302,34 +306,34 @@ SKILL_PATTERNS: list[SkillPattern] = [
     ),
 
     # -----------------------------------------------------------------------
-    # Family 5: energy.kinetic_potential — ½·v₀² = g·s  (m cancels)
+    # Family 5: energy.kinetic_potential â€” Â½Â·vâ‚€Â² = gÂ·s  (m cancels)
     # -----------------------------------------------------------------------
     SkillPattern(
-        variant_id="energy_kp_solve_s",
+        variant_id="energy_kp_solve_h",
         skill_code="energy.kinetic_potential",
-        produced="s",
-        canonical_form="s = v0^2 / (2*g)",
+        produced="h",
+        canonical_form="h = v0^2 / (2*g)",
         patterns=(
-            rf"{{s}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{g}}{W}\)",
+            rf"{{h}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{g}}{W}\)",
         ),
     ),
     SkillPattern(
         variant_id="energy_kp_solve_v0",
         skill_code="energy.kinetic_potential",
         produced="v0",
-        canonical_form="v0 = sqrt(2*g*s)",
+        canonical_form="v0 = sqrt(2*g*h)",
         patterns=(
-            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{g}}{W}\*{W}{{s}}{W}\)",
-            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{s}}{W}\*{W}{{g}}{W}\)",
+            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{g}}{W}\*{W}{{h}}{W}\)",
+            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{h}}{W}\*{W}{{g}}{W}\)",
         ),
     ),
     SkillPattern(
         variant_id="energy_kp_solve_g",
         skill_code="energy.kinetic_potential",
         produced="g",
-        canonical_form="g = v0^2 / (2*s)",
+        canonical_form="g = v0^2 / (2*h)",
         patterns=(
-            rf"{{g}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{s}}{W}\)",
+            rf"{{g}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{h}}{W}\)",
         ),
     ),
 ]
@@ -354,7 +358,7 @@ def get_compiled_patterns() -> list[tuple[SkillPattern, list[re.Pattern]]]:
 
 
 def get_synonym_map() -> dict[str, tuple[str, ...]]:
-    """Return the canonical → synonyms mapping."""
+    """Return the canonical â†’ synonyms mapping."""
     return dict(_SYNONYM_MAP)
 
 

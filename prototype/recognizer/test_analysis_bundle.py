@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from prototype.path_discovery.exercises import (
     ex_find_acceleration,
@@ -43,8 +43,8 @@ def test_analyze_attempt_valid_alternative_exercise_bundle():
     analysis = analyze_attempt(
         ex_vertical_throw_with_g,
         "\n".join((
-            "s = v0^2 / (2*g)",
-            "s = 20",
+            "h = v0^2 / (2*g)",
+            "h = 20",
         )),
         variants=VARIANTS,
     )
@@ -52,11 +52,11 @@ def test_analyze_attempt_valid_alternative_exercise_bundle():
     assert analysis.teacher_variant_paths == tuple(
         tuple(path.variant_chain) for path in analysis.teacher_path_tree.paths
     )
-    assert analysis.recognition_result.variant_chain == ["energy_kp_solve_s"]
+    assert analysis.recognition_result.variant_chain == ["energy_kp_solve_h"]
     assert len(analysis.formula_blocks) == 1
-    assert analysis.student_trace.variant_ids == ("energy_kp_solve_s",)
-    assert analysis.alignment_result.status == "valid_alternative"
-    assert analysis.evaluation_summary.status == "valid_alternative"
+    assert analysis.student_trace.variant_ids == ("energy_kp_solve_h",)
+    assert analysis.alignment_result.status == "exact_match"
+    assert analysis.evaluation_summary.status == "exact_match"
     assert analysis.evaluation_summary.is_fully_correct is True
     assert analysis.evaluation_summary.student_variant_ids == analysis.student_trace.variant_ids
 
@@ -195,3 +195,4 @@ def test_analyze_attempt_extra_step_after_valid_path_bundle():
     assert analysis.evaluation_summary.is_fully_correct is False
     assert analysis.evaluation_summary.is_valid_method is True
     assert analysis.evaluation_summary.extra_variant_ids == ("kin_vsq_solve_v",)
+

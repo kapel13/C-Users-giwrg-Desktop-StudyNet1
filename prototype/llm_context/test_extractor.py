@@ -110,7 +110,7 @@ class TestStatementContextSchema:
         ctx = StatementContext(
             scenario_id="vertical_throw_to_top",
             givens={"v0": 20.0, "a": -10.0, "v": 0.0},
-            goal="s",
+            goal="h",
             allowed_skill_codes=("energy.kinetic_potential",),
             notes=("test note",),
             confidence=0.9,
@@ -125,7 +125,7 @@ class TestStatementContextSchema:
         )
         assert ctx.scenario_id == "vertical_throw_to_top"
         assert ctx.givens == {"v0": 20.0, "a": -10.0, "v": 0.0}
-        assert ctx.goal == "s"
+        assert ctx.goal == "h"
         assert ctx.allowed_skill_codes == ("energy.kinetic_potential",)
         assert ctx.confidence == 0.9
         assert len(ctx.states) == 1
@@ -334,14 +334,14 @@ class TestCombinedExtraction:
     def test_vertical_throw_full(self, extractor: StubStatementContextExtractor):
         stmt = (
             "A ball is thrown vertically upward with v₀=20 m/s, a=-10 m/s², "
-            "v=0. Find the maximum height s."
+            "v=0. Find the maximum height h."
         )
         ctx = extractor.extract(stmt)
         assert ctx.scenario_id == "vertical_throw_to_top"
         assert ctx.givens["v0"] == 20.0
         assert ctx.givens["a"] == -10.0
         assert ctx.givens["v"] == 0.0
-        assert ctx.goal == "s"
+        assert ctx.goal == "h"
 
     def test_kinematics_full(self, extractor: StubStatementContextExtractor):
         stmt = (
@@ -663,14 +663,14 @@ class TestOpenAIUnsupportedSignalGuard:
         response = _mock_openai_response({
             "scenario_id": "vertical_throw_to_top",
             "givens": {"v0": 20.0},
-            "goal": "s",
+            "goal": "h",
             "confidence": 0.9,
         })
         client = _make_mock_client(response)
         ext = OpenAIStatementContextExtractor(client=client)
 
         ctx = ext.extract(
-            "A body is thrown vertically upward with v0=20 m/s. Find maximum height s."
+            "A body is thrown vertically upward with v0=20 m/s. Find maximum height h."
         )
 
         assert ctx.scenario_id == "vertical_throw_to_top"
@@ -787,14 +787,14 @@ class TestOpenAIExtractorValidResponse:
         ext = _openai_extractor_with_response({
             "scenario_id": "vertical_throw_to_top",
             "givens": {"v0": 20.0, "a": -10.0, "v": 0.0},
-            "goal": "s",
+            "goal": "h",
             "allowed_skill_codes": ["energy.kinetic_potential"],
             "notes": [],
             "confidence": 0.85,
         })
         ctx = ext.extract("Ball thrown up with v0=20. Find max height.")
         assert ctx.scenario_id == "vertical_throw_to_top"
-        assert ctx.goal == "s"
+        assert ctx.goal == "h"
         assert ctx.allowed_skill_codes == ("energy.kinetic_potential",)
 
     def test_valid_allowed_skill_codes_are_preserved(self):
@@ -1252,7 +1252,7 @@ class TestValidQuantityKeys:
     """Ensure the quantity key set is consistent with prompt templates."""
 
     def test_keys_match_prompt_symbols(self):
-        expected = {"v0", "v", "a", "t", "s", "m", "g", "mu", "Fapp", "f", "w", "N", "Fnet"}
+        expected = {"v0", "v", "a", "t", "s", "h", "m", "g", "mu", "Fapp", "f", "w", "N", "Fnet"}
         assert VALID_QUANTITY_KEYS == expected
 
     def test_all_keys_are_strings(self):

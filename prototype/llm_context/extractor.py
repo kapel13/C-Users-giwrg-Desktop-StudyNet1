@@ -38,7 +38,7 @@ from prototype.path_discovery.scenarios import SCENARIO_CATALOG
 # ---------------------------------------------------------------------------
 
 VALID_QUANTITY_KEYS: frozenset[str] = frozenset({
-    "v0", "v", "a", "t", "s", "m", "g", "mu",
+    "v0", "v", "a", "t", "s", "h", "m", "g", "mu",
     "Fapp", "f", "w", "N", "Fnet",
 })
 
@@ -278,7 +278,7 @@ _VERTICAL_THROW_KEYWORDS = (
 # ---------------------------------------------------------------------------
 
 _SYMBOL_MAP: dict[str, str] = {
-    "v₀": "v0", "v0": "v0", "v": "v", "a": "a", "t": "t", "s": "s",
+    "v₀": "v0", "v0": "v0", "v": "v", "a": "a", "t": "t", "s": "s", "h": "h",
     "m": "m", "g": "g", "mu": "mu", "μ": "mu", "Fapp": "Fapp",
     "F_app": "Fapp", "f": "f", "w": "w", "N": "N", "Fnet": "Fnet",
     "F_net": "Fnet",
@@ -286,7 +286,7 @@ _SYMBOL_MAP: dict[str, str] = {
 
 _GIVENS_PATTERN = re.compile(
     r"(?<![a-zA-Z])"
-    r"(v₀|v0|Fapp|F_app|Fnet|F_net|mu|μ|v|a|t|s|m|g|f|w|N)"
+    r"(v₀|v0|Fapp|F_app|Fnet|F_net|mu|μ|v|a|t|s|h|m|g|f|w|N)"
     r"\s*[=:]\s*"
     r"(-?\d+(?:\.\d+)?)"
     r"(?:\s*(?:m/s²|m/s|kg|N|m|s))?",
@@ -299,11 +299,12 @@ _GIVENS_PATTERN = re.compile(
 _GOAL_QUANTITY_WORDS: dict[str, str] = {
     "velocity": "v", "speed": "v", "final velocity": "v",
     "acceleration": "a", "displacement": "s", "distance": "s",
-    "height": "s", "time": "t", "mass": "m", "friction": "f",
+    "height": "h", "max height": "h", "maximum height": "h",
+    "vertical height": "h", "time": "t", "mass": "m", "friction": "f",
     "coefficient of friction": "mu", "friction coefficient": "mu",
     "applied force": "Fapp", "net force": "Fnet",
     "ταχύτητα": "v", "τελική ταχύτητα": "v", "επιτάχυνση": "a",
-    "μετατόπιση": "s", "απόσταση": "s", "ύψος": "s",
+    "μετατόπιση": "s", "απόσταση": "s", "ύψος": "h", "μέγιστο ύψος": "h",
     "χρόνο": "t", "χρόνος": "t", "συντελεστή τριβής": "mu",
     "δύναμη": "Fapp",
 }
@@ -311,7 +312,7 @@ _GOAL_QUANTITY_WORDS: dict[str, str] = {
 _GOAL_SYMBOL_PATTERN = re.compile(
     r"(?:find|βρες|βρείτε|calculate|determine|goal[:\s]+|να\s+βρεθ(?:εί|ει)|να\s+υπολογιστ(?:εί|ει))\s*"
     r"(?:the\s+|τη[νς]?\s+|το[νς]?\s+|τον?\s+)?"
-    r"(v0|v₀|Fapp|Fnet|mu|μ|[vastmgfwN])\b",
+    r"(v0|v₀|Fapp|Fnet|mu|μ|[vasthmgfwN])\b",
     re.IGNORECASE,
 )
 
