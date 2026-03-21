@@ -19,7 +19,7 @@ from prototype.recognizer.alignment_integration import (
     align_student_trace_to_path_tree,
     extract_teacher_variant_paths,
 )
-from prototype.recognizer.analysis_models import AttemptAnalysisResult
+from prototype.recognizer.analysis_models import AttemptAnalysisResult, DiscoveryConfigUsed
 from prototype.recognizer.block_builder import build_formula_blocks
 from prototype.recognizer.evaluator import summarize_alignment_bundle
 from prototype.recognizer.recognizer import SkillRecognizer
@@ -38,8 +38,13 @@ def analyze_attempt(
 
     active_recognizer = recognizer or SkillRecognizer()
     active_variants = list(variants) if variants is not None else get_all_skill_variants()
+    active_config = config or DiscoveryConfig()
 
-    teacher_path_tree = discover_exercise_paths(exercise, active_variants, config=config)
+    teacher_path_tree = discover_exercise_paths(
+        exercise,
+        active_variants,
+        config=active_config,
+    )
     teacher_variant_paths = extract_teacher_variant_paths(teacher_path_tree)
 
     recognition_result = active_recognizer.recognize_text(student_text)
@@ -53,8 +58,13 @@ def analyze_attempt(
         exercise_id=exercise.id,
         exercise_title=exercise.title,
         student_text=student_text,
+        expected_value=exercise.expected_value,
         teacher_path_tree=teacher_path_tree,
         teacher_variant_paths=teacher_variant_paths,
+        discovery_config_used=DiscoveryConfigUsed(
+            max_depth=active_config.max_depth,
+            max_paths=active_config.max_paths,
+        ),
         recognition_result=recognition_result,
         formula_blocks=formula_blocks,
         student_trace=student_trace,

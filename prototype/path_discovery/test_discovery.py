@@ -45,7 +45,7 @@ from prototype.path_discovery.exercises import (
     ex_vertical_throw_with_g,
     get_all_exercises,
 )
-from prototype.path_discovery.models import ExerciseCase, PathTree
+from prototype.path_discovery.models import ExerciseCase, PathTree, SkillVariant
 from prototype.path_discovery.scenarios import (
     HORIZONTAL_ROUGH_SURFACE,
     KINEMATICS_1D_CONST_ACCEL,
@@ -476,6 +476,59 @@ def test_stats_impossible_goal():
     tree = discover_paths({"v0": 10.0}, "impossible_qty", VARIANTS)
     assert tree.path_count == 0
     assert tree.stats.nodes_expanded >= 0
+
+
+def test_stats_successful_paths_found_matches_path_count():
+    """Path-oriented success count should match the discovered path count."""
+    tree = run_exercise(ex_vertical_throw_s)
+
+    assert tree.stats.successful_paths_found == tree.path_count
+
+
+def test_stats_depth_pruned_paths():
+    """max_depth=1 should also populate the path-oriented depth-pruned counter."""
+    tree = discover_paths(
+        ex_vertical_throw_s.givens,
+        ex_vertical_throw_s.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_depth=1),
+    )
+
+    assert tree.stats.depth_pruned_paths > 0
+
+
+def test_stats_pending_paths_when_stopped():
+    """max_paths=1 should leave pending frontier work for rich path diagnostics."""
+    tree = discover_paths(
+        ex_vertical_throw_with_g.givens,
+        ex_vertical_throw_with_g.goal,
+        VARIANTS,
+        config=DiscoveryConfig(max_paths=1),
+    )
+
+    assert tree.stats.paths_limit_hit is True
+    assert tree.stats.pending_paths_when_stopped > 0
+
+
+def test_stats_dead_end_paths_on_controlled_case():
+    """A deterministic dead-end branch should be counted once."""
+    dead_end_variants = [
+        SkillVariant(
+            id="test_make_x",
+            skill_code="test.dead_end",
+            name="make x",
+            formula_text="x = a + 1",
+            needs=("a",),
+            produces="x",
+            compute_fn=lambda *, a: a + 1,
+        )
+    ]
+
+    tree = discover_paths({"a": 1.0}, "goal", dead_end_variants)
+
+    assert tree.path_count == 0
+    assert tree.stats.dead_end_paths == 1
+    assert tree.stats.successful_paths_found == 0
 
 
 # ---------------------------------------------------------------------------

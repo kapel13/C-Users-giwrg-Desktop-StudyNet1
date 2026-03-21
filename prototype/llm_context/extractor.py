@@ -212,6 +212,45 @@ def _validate_notes(raw: object) -> tuple[str, ...]:
     return tuple(str(n) for n in raw if isinstance(n, str))
 
 
+_STARTS_FROM_REST_MARKERS: tuple[str, ...] = (
+    "starts from rest",
+    "starting from rest",
+    "starts at rest",
+    "initially at rest",
+    "from rest",
+    "ξεκινά από την ηρεμία",
+    "ξεκινά από ηρεμία",
+    "ξεκινάει από την ηρεμία",
+    "ξεκινάει από ηρεμία",
+    "ξεκινα από την ηρεμία",
+    "ξεκινα από ηρεμία",
+    "ξεκιναει από την ηρεμία",
+    "ξεκιναει από ηρεμία",
+)
+
+
+def _augment_givens_from_statement_phrases(
+    statement: str,
+    givens: dict[str, float],
+    *,
+    notes: tuple[str, ...] = (),
+) -> tuple[dict[str, float], tuple[str, ...]]:
+    """Add conservative inferred givens from strong statement wording."""
+    if "v0" in givens:
+        return givens, notes
+
+    lower = statement.lower()
+    if any(marker in lower for marker in _STARTS_FROM_REST_MARKERS):
+        augmented = dict(givens)
+        augmented["v0"] = 0.0
+        return (
+            augmented,
+            notes + ("inferred v0=0 from starts-from-rest wording",),
+        )
+
+    return givens, notes
+
+
 # ---------------------------------------------------------------------------
 # Keyword sets for stub scenario detection (preserved from original)
 # ---------------------------------------------------------------------------
@@ -270,7 +309,7 @@ _GOAL_QUANTITY_WORDS: dict[str, str] = {
 }
 
 _GOAL_SYMBOL_PATTERN = re.compile(
-    r"(?:find|βρες|βρείτε|calculate|determine|goal[:\s]+)\s*"
+    r"(?:find|βρες|βρείτε|calculate|determine|goal[:\s]+|να\s+βρεθ(?:εί|ει)|να\s+υπολογιστ(?:εί|ει))\s*"
     r"(?:the\s+|τη[νς]?\s+|το[νς]?\s+|τον?\s+)?"
     r"(v0|v₀|Fapp|Fnet|mu|μ|[vastmgfwN])\b",
     re.IGNORECASE,
@@ -295,6 +334,7 @@ class StubStatementContextExtractor:
         scenario_id = self._detect_scenario(statement)
         givens = self._extract_givens(statement)
         goal = self._extract_goal(statement)
+        givens, notes = _augment_givens_from_statement_phrases(statement, givens)
 
         if scenario_id is None:
             return _make_fallback_outcome(
@@ -309,6 +349,7 @@ class StubStatementContextExtractor:
                 scenario_id=scenario_id,
                 givens=givens,
                 goal=goal,
+                notes=notes,
                 confidence=confidence,
             ),
             status=EXTRACTION_STATUS_OK,
@@ -360,7 +401,7 @@ class StubStatementContextExtractor:
             _GOAL_QUANTITY_WORDS.items(), key=lambda x: -len(x[0]),
         ):
             if re.search(
-                rf"(?:find|βρες|βρείτε|calculate|determine)\s+"
+                rf"(?:find|βρες|βρείτε|calculate|determine|να\s+βρεθ(?:εί|ει)|να\s+υπολογιστ(?:εί|ει))\s+"
                 rf"(?:(?:the|τη[νς]?|το[νς]?|τον?)\s+)?"
                 rf"(?:\w+\s+){{0,3}}"
                 rf"{re.escape(phrase)}",
@@ -471,12 +512,12 @@ class OpenAIStatementContextExtractor:
                 status=EXTRACTION_STATUS_PROVIDER_FAILURE,
             )
 
-        return self._parse_response(response)
+        return self._parse_response(response, statement)
 
     def extract(self, statement: str) -> StatementContext:
         return self.extract_outcome(statement).context
 
-    def _parse_response(self, response: object) -> ExtractionOutcome:
+    def _parse_response(self, response: object, statement: str) -> ExtractionOutcome:
         """Parse and validate the OpenAI API response."""
         try:
             content = response.choices[0].message.content
@@ -545,6 +586,11 @@ class OpenAIStatementContextExtractor:
                 f"Invalid confidence from model: {raw_confidence!r}",
                 status=EXTRACTION_STATUS_INVALID_MODEL_OUTPUT,
             )
+        givens, notes = _augment_givens_from_statement_phrases(
+            statement,
+            givens,
+            notes=notes,
+        )
 
         return ExtractionOutcome(
             context=StatementContext(

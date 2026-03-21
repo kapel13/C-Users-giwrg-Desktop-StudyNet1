@@ -18,13 +18,21 @@ from prototype.recognizer.trace_builder import StudentLinearTrace
 
 
 @dataclass(frozen=True)
+class DiscoveryConfigUsed:
+    max_depth: int
+    max_paths: int
+
+
+@dataclass(frozen=True)
 class AttemptAnalysisResult:
     exercise_id: str
     exercise_title: str
     student_text: str
+    expected_value: float | None
 
     teacher_path_tree: PathTree
     teacher_variant_paths: tuple[tuple[str, ...], ...]
+    discovery_config_used: DiscoveryConfigUsed
 
     recognition_result: RecognitionResult
     formula_blocks: tuple[FormulaBlock, ...]

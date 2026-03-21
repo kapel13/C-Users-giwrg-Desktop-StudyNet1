@@ -9,3 +9,4 @@
 openai>=2,<3
 pytest>=9,<10
 sympy>=1.14,<2
+streamlit>=1.40,<2

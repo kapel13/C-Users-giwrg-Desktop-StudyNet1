@@ -131,6 +131,7 @@ def discover_paths(
     # Edge case: goal already in givens
     if initial_state.has(goal):
         tree.paths.append(Path(steps=[], label="goal_in_givens"))
+        tree.stats.successful_paths_found = tree.path_count
         return tree
 
     queue: deque[_QueueItem] = deque()
@@ -139,6 +140,7 @@ def discover_paths(
     stats = tree.stats
 
     _hit_path_limit = False
+    _pending_unprocessed_current_options = 0
 
     while queue and len(tree.paths) < cfg.max_paths:
         state, steps = queue.popleft()
@@ -148,9 +150,13 @@ def discover_paths(
         if len(steps) >= cfg.max_depth:
             tree.truncated_by_depth = True
             stats.depth_pruned += 1
+            stats.depth_pruned_paths += 1
             continue
 
-        for variant in applicable_variants(state, variants):
+        applicable = applicable_variants(state, variants)
+        yielded_child_continuation = False
+
+        for index, variant in enumerate(applicable):
             result = apply_variant(state, variant, stats=stats)
             if result is None:
                 continue
@@ -162,18 +168,27 @@ def discover_paths(
             if new_state.has(goal):
                 # Goal reached — store path, do NOT expand further
                 tree.paths.append(Path(steps=new_steps))
+                yielded_child_continuation = True
                 if len(tree.paths) >= cfg.max_paths:
                     _hit_path_limit = True
+                    _pending_unprocessed_current_options = len(applicable) - (index + 1)
                     break
             else:
                 # Continue expanding this branch
                 queue.append((new_state, new_steps))
+                yielded_child_continuation = True
+
+        if not _hit_path_limit and not yielded_child_continuation:
+            stats.dead_end_paths += 1
 
     # Hitting the path limit means the search was incomplete, even if the
     # queue is empty because we broke out mid-iteration on the current state.
     if _hit_path_limit:
         tree.truncated_by_paths = True
         stats.paths_limit_hit = True
+        stats.pending_paths_when_stopped = len(queue) + _pending_unprocessed_current_options
+
+    stats.successful_paths_found = tree.path_count
 
     # Classify paths
     classify_paths(tree)

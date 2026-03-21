@@ -242,6 +242,10 @@ class DiscoveryStats:
     compute_exceptions: int = 0
     non_finite_results: int = 0
     depth_pruned: int = 0
+    successful_paths_found: int = 0
+    dead_end_paths: int = 0
+    depth_pruned_paths: int = 0
+    pending_paths_when_stopped: int = 0
     paths_limit_hit: bool = False
     variants_applied: int = 0
     nodes_expanded: int = 0

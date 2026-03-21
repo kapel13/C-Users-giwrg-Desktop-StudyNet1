@@ -353,6 +353,19 @@ class TestCombinedExtraction:
         assert ctx.givens == {"v0": 0.0, "a": 2.0, "t": 10.0}
         assert ctx.goal == "v"
 
+    def test_kinematics_infers_v0_from_greek_starts_from_rest(
+        self, extractor: StubStatementContextExtractor
+    ):
+        stmt = (
+            "Σώμα ξεκινά από την ηρεμία με επιτάχυνση a=2 m/s² "
+            "για t=10 s. Να βρεθεί η τελική ταχύτητα v."
+        )
+        ctx = extractor.extract(stmt)
+        assert ctx.scenario_id == "kinematics_1d_const_accel"
+        assert ctx.givens == {"v0": 0.0, "a": 2.0, "t": 10.0}
+        assert ctx.goal == "v"
+        assert "inferred v0=0 from starts-from-rest wording" in ctx.notes
+
 
 # ---------------------------------------------------------------------------
 # Stub: fallback and error tests (preserved)
@@ -737,6 +750,24 @@ class TestOpenAIExtractorValidResponse:
         assert ctx.confidence == 0.95
         assert ctx.allowed_skill_codes == ()
         assert "kinematics problem" in ctx.notes
+
+    def test_valid_response_infers_v0_from_greek_starts_from_rest_phrase(self):
+        ext = _openai_extractor_with_response({
+            "scenario_id": "kinematics_1d_const_accel",
+            "givens": {"a": 2.0, "t": 10.0},
+            "goal": "v",
+            "allowed_skill_codes": [],
+            "notes": ["kinematics problem"],
+            "confidence": 0.95,
+        })
+        ctx = ext.extract(
+            "Σώμα ξεκινά από την ηρεμία με επιτάχυνση a=2 m/s² για t=10 s. Να βρεθεί η τελική ταχύτητα v."
+        )
+        assert ctx.scenario_id == "kinematics_1d_const_accel"
+        assert ctx.givens == {"v0": 0.0, "a": 2.0, "t": 10.0}
+        assert ctx.goal == "v"
+        assert "kinematics problem" in ctx.notes
+        assert "inferred v0=0 from starts-from-rest wording" in ctx.notes
 
     def test_valid_dynamics_response(self):
         ext = _openai_extractor_with_response({
