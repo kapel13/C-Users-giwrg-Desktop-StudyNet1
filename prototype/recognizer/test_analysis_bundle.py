@@ -26,17 +26,20 @@ def test_analyze_attempt_exact_match_exercise_bundle():
 
     assert analysis.exercise_id == ex_simple_velocity.id
     assert analysis.exercise_title == ex_simple_velocity.title
-    assert analysis.teacher_path_tree.goal == ex_simple_velocity.goal
+    assert analysis.teacher_path_tree.goal == "vx"
     assert analysis.teacher_variant_paths == tuple(
         tuple(path.variant_chain) for path in analysis.teacher_path_tree.paths
     )
-    assert analysis.recognition_result.variant_chain == ["kin_vel_solve_v"]
+    assert analysis.recognition_result.variant_chain == ["kin_vel_solve_vx"]
     assert len(analysis.formula_blocks) == 1
-    assert analysis.student_trace.variant_ids == ("kin_vel_solve_v",)
+    assert analysis.student_trace.variant_ids == ("kin_vel_solve_vx",)
     assert analysis.alignment_result.status == "exact_match"
     assert analysis.evaluation_summary.status == "exact_match"
-    assert analysis.evaluation_summary.status == analysis.alignment_result.status
+    assert analysis.evaluation_summary.alignment_status == analysis.alignment_result.status
     assert analysis.evaluation_summary.student_variant_ids == analysis.student_trace.variant_ids
+    assert analysis.evaluation_summary.student_goal_value == 20.0
+    assert analysis.evaluation_summary.teacher_goal_value == 20.0
+    assert analysis.evaluation_summary.numeric_result_matches_expected is True
 
 
 def test_analyze_attempt_valid_alternative_exercise_bundle():
@@ -57,6 +60,7 @@ def test_analyze_attempt_valid_alternative_exercise_bundle():
     assert analysis.student_trace.variant_ids == ("energy_kp_solve_h",)
     assert analysis.alignment_result.status == "exact_match"
     assert analysis.evaluation_summary.status == "exact_match"
+    assert analysis.evaluation_summary.alignment_status == "exact_match"
     assert analysis.evaluation_summary.is_fully_correct is True
     assert analysis.evaluation_summary.student_variant_ids == analysis.student_trace.variant_ids
 
@@ -65,7 +69,7 @@ def test_analyze_attempt_missing_step_exercise_bundle():
     analysis = analyze_attempt(
         ex_multi_goal_s,
         "\n".join((
-            "t = (v - v0) / a",
+            "t = (vy0 - vy) / g",
             "t = 3",
         )),
         variants=VARIANTS,
@@ -74,11 +78,12 @@ def test_analyze_attempt_missing_step_exercise_bundle():
     assert analysis.teacher_variant_paths == tuple(
         tuple(path.variant_chain) for path in analysis.teacher_path_tree.paths
     )
-    assert analysis.recognition_result.variant_chain == ["kin_vel_solve_t"]
+    assert analysis.recognition_result.variant_chain == ["kin_vel_y_solve_t"]
     assert len(analysis.formula_blocks) == 1
-    assert analysis.student_trace.variant_ids == ("kin_vel_solve_t",)
+    assert analysis.student_trace.variant_ids == ("kin_vel_y_solve_t",)
     assert analysis.alignment_result.status == "missing_step"
     assert analysis.evaluation_summary.status == "missing_step"
+    assert analysis.evaluation_summary.alignment_status == "missing_step"
     assert analysis.evaluation_summary.student_variant_ids == analysis.student_trace.variant_ids
     assert analysis.evaluation_summary.missing_variant_ids
 
@@ -93,11 +98,12 @@ def test_analyze_attempt_exact_match_parser_assisted_swapped_formula_bundle():
         variants=VARIANTS,
     )
 
-    assert analysis.recognition_result.variant_chain == ["kin_vel_solve_v"]
+    assert analysis.recognition_result.variant_chain == ["kin_vel_solve_vx"]
     assert len(analysis.formula_blocks) == 1
-    assert analysis.student_trace.variant_ids == ("kin_vel_solve_v",)
+    assert analysis.student_trace.variant_ids == ("kin_vel_solve_vx",)
     assert analysis.alignment_result.status == "exact_match"
     assert analysis.evaluation_summary.status == "exact_match"
+    assert analysis.evaluation_summary.alignment_status == "exact_match"
     assert analysis.evaluation_summary.is_fully_correct is True
 
 
@@ -114,7 +120,7 @@ def test_analyze_attempt_same_family_rewrite_collapses_to_one_exact_step():
     )
 
     assert analysis.recognition_result.variant_chain == [
-        "kin_vel_solve_v",
+        "kin_vel_solve_vx",
         "kin_vel_solve_a",
     ]
     assert len(analysis.formula_blocks) == 1
@@ -122,6 +128,7 @@ def test_analyze_attempt_same_family_rewrite_collapses_to_one_exact_step():
     assert analysis.student_trace.variant_ids == ("kin_vel_solve_a",)
     assert analysis.alignment_result.status == "exact_match"
     assert analysis.evaluation_summary.status == "exact_match"
+    assert analysis.evaluation_summary.alignment_status == "exact_match"
 
 
 def test_analyze_attempt_valid_alternative_two_step_bundle():
@@ -137,11 +144,12 @@ def test_analyze_attempt_valid_alternative_two_step_bundle():
     )
 
     assert analysis.student_trace.variant_ids == (
-        "kin_vsq_solve_s",
+        "kin_vsq_solve_x",
         "kin_avg_solve_t",
     )
     assert analysis.alignment_result.status == "valid_alternative"
     assert analysis.evaluation_summary.status == "valid_alternative"
+    assert analysis.evaluation_summary.alignment_status == "valid_alternative"
     assert analysis.evaluation_summary.is_fully_correct is True
 
 
@@ -160,12 +168,13 @@ def test_analyze_attempt_valid_alternative_mixed_regex_and_parser_bundle():
     )
 
     assert analysis.student_trace.variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
     )
     assert len(analysis.formula_blocks) == 2
     assert analysis.alignment_result.status == "valid_alternative"
     assert analysis.evaluation_summary.status == "valid_alternative"
+    assert analysis.evaluation_summary.alignment_status == "valid_alternative"
     assert analysis.evaluation_summary.is_fully_correct is True
 
 
@@ -186,13 +195,55 @@ def test_analyze_attempt_extra_step_after_valid_path_bundle():
     )
 
     assert analysis.student_trace.variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
-        "kin_vsq_solve_v",
+        "kin_vsq_solve_vx",
     )
     assert analysis.alignment_result.status == "extra_step"
     assert analysis.evaluation_summary.status == "extra_step"
+    assert analysis.evaluation_summary.alignment_status == "extra_step"
     assert analysis.evaluation_summary.is_fully_correct is False
     assert analysis.evaluation_summary.is_valid_method is True
-    assert analysis.evaluation_summary.extra_variant_ids == ("kin_vsq_solve_v",)
+    assert analysis.evaluation_summary.extra_variant_ids == ("kin_vsq_solve_vx",)
+
+
+def test_analyze_attempt_exact_method_wrong_numeric_result_is_not_fully_correct():
+    analysis = analyze_attempt(
+        ex_simple_velocity,
+        "\n".join((
+            "v = v0 + a*t",
+            "v = 14",
+        )),
+        variants=VARIANTS,
+    )
+
+    assert analysis.alignment_result.status == "exact_match"
+    assert analysis.evaluation_summary.status == "exact_match"
+    assert analysis.evaluation_summary.alignment_status == "exact_match"
+    assert analysis.evaluation_summary.is_valid_method is True
+    assert analysis.evaluation_summary.is_fully_correct is False
+    assert analysis.evaluation_summary.student_goal_value == 14.0
+    assert analysis.evaluation_summary.teacher_goal_value == 20.0
+    assert analysis.evaluation_summary.numeric_result_matches_expected is False
+
+
+def test_analyze_attempt_substantive_unknown_lines_degrade_exact_match():
+    analysis = analyze_attempt(
+        ex_simple_velocity,
+        "\n".join((
+            "f = m*a",
+            "f = 2*2",
+            "f = 4",
+            "v = v0 + a*t",
+            "v = 20",
+        )),
+        variants=VARIANTS,
+    )
+
+    assert analysis.alignment_result.status == "exact_match"
+    assert analysis.evaluation_summary.alignment_status == "exact_match"
+    assert analysis.evaluation_summary.status == "extra_step"
+    assert analysis.evaluation_summary.is_valid_method is True
+    assert analysis.evaluation_summary.is_fully_correct is False
+    assert analysis.evaluation_summary.substantive_unknown_line_nos == (1, 2, 3)
 

@@ -21,11 +21,14 @@ def test_single_block_trace_contains_one_step():
     trace = build_student_linear_trace(blocks)
 
     assert len(trace.steps) == 1
-    assert trace.variant_ids == ("kin_vel_solve_v",)
+    assert trace.variant_ids == ("kin_vel_solve_vx",)
     assert trace.skill_codes == ("kinematics.velocity",)
     assert trace.steps[0].step_index == 1
     assert trace.steps[0].source_line_nos == (1, 2, 3)
-    assert trace.steps[0].produced == "v"
+    assert trace.steps[0].produced == "vx"
+    assert trace.steps[0].produced_value == 8.0
+    assert trace.unknown_line_nos == ()
+    assert trace.substantive_unknown_line_nos == ()
     assert trace.notes == ()
 
 
@@ -39,11 +42,12 @@ def test_trace_uses_effective_variant_when_block_target_was_inferred():
 
     trace = build_student_linear_trace_from_recognition(recognizer.recognize_text(text))
 
-    assert trace.variant_ids == ("kin_vel_solve_v0",)
+    assert trace.variant_ids == ("kin_vel_solve_vx0",)
     assert trace.skill_codes == ("kinematics.velocity",)
     assert trace.steps[0].source_line_nos == (1, 2, 3)
-    assert trace.steps[0].notes == ("effective variant inferred from block target 'v0'",)
-    assert trace.notes == ("effective variant inferred from block target 'v0'",)
+    assert trace.steps[0].produced_value == 2.0
+    assert trace.steps[0].notes == ("effective variant inferred from block target 'vx0'",)
+    assert trace.notes == ("effective variant inferred from block target 'vx0'",)
 
 
 def test_multi_block_attempt_builds_ordered_trace():
@@ -59,10 +63,12 @@ def test_multi_block_attempt_builds_ordered_trace():
 
     trace = build_student_linear_trace_from_recognition(recognizer.recognize_text(text))
 
-    assert trace.variant_ids == ("kin_vel_solve_t", "kin_avg_solve_s")
+    assert trace.variant_ids == ("kin_vel_solve_t", "kin_avg_solve_x")
     assert trace.skill_codes == ("kinematics.velocity", "kinematics.avg_velocity")
     assert trace.steps[0].source_line_nos == (1, 2, 3)
     assert trace.steps[1].source_line_nos == (4, 5, 6)
+    assert trace.steps[0].produced_value == 2.0
+    assert trace.steps[1].produced_value == 20.0
     assert trace.steps[0].step_index == 1
     assert trace.steps[1].step_index == 2
 
@@ -81,6 +87,7 @@ def test_trace_preserves_block_order_and_full_spans_after_same_family_rewrite_me
     assert trace.variant_ids == ("kin_vel_solve_a",)
     assert trace.skill_codes == ("kinematics.velocity",)
     assert trace.steps[0].source_line_nos == (1, 2, 3, 4)
+    assert trace.steps[0].produced_value == 3.0
 
 
 def test_parser_assisted_formula_recognition_still_feeds_trace_builder():
@@ -95,3 +102,21 @@ def test_parser_assisted_formula_recognition_still_feeds_trace_builder():
     assert trace.variant_ids == ("dyn_n2_solve_Fnet",)
     assert trace.skill_codes == ("dynamics.newton2",)
     assert trace.steps[0].source_line_nos == (1, 2)
+    assert trace.steps[0].produced_value == 12.0
+
+
+def test_trace_carries_substantive_unknown_line_numbers_from_recognition():
+    recognizer = SkillRecognizer()
+    text = "\n".join((
+        "f = m*a",
+        "f = 2*2",
+        "f = 4",
+        "v = v0 + a*t",
+        "v = 20",
+    ))
+
+    trace = build_student_linear_trace_from_recognition(recognizer.recognize_text(text))
+
+    assert trace.variant_ids == ("kin_vel_solve_vx",)
+    assert trace.unknown_line_nos == (1, 2, 3)
+    assert trace.substantive_unknown_line_nos == (1, 2, 3)

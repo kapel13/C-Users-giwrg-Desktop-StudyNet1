@@ -98,7 +98,7 @@ def test_teacher_path_rows_include_result_column() -> None:
 
     assert rows
     assert "result" in rows[0]
-    assert rows[0]["result"] == "v = 20"
+    assert rows[0]["result"] == "vx = 20"
 
 
 def test_teacher_path_expander_label_includes_quality_length_and_result() -> None:
@@ -115,7 +115,7 @@ def test_teacher_path_expander_label_includes_quality_length_and_result() -> Non
         analysis.teacher_path_tree.paths[0],
     )
 
-    assert label == "Path 1 | optimal | length 1 | v = 20"
+    assert label == "Path 1 | optimal | length 1 | vx = 20"
 
 
 def test_teacher_path_step_rows_preserve_original_path_steps() -> None:
@@ -136,7 +136,7 @@ def test_teacher_path_step_rows_preserve_original_path_steps() -> None:
             "skill_code": path.steps[0].skill_code,
             "variant_name": path.steps[0].variant_name,
             "formula_text": path.steps[0].formula_text,
-            "used_inputs": "a=2, t=10, v0=0",
+            "used_inputs": "a=2, t=10, vx0=0",
             "produced": path.steps[0].produced,
             "produced_value": path.steps[0].produced_value,
         }
@@ -159,6 +159,6 @@ def test_teacher_path_detail_payload_includes_signature_and_variant_chain() -> N
 
     assert payload["display_index"] == 1
     assert payload["quality"] == "optimal"
-    assert payload["signature"] == "kin_vel_solve_v"
-    assert payload["variant_chain"] == ("kin_vel_solve_v",)
-    assert payload["result"] == "v = 20"
+    assert payload["signature"] == "kin_vel_solve_vx"
+    assert payload["variant_chain"] == ("kin_vel_solve_vx",)
+    assert payload["result"] == "vx = 20"

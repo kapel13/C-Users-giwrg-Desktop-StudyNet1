@@ -2,6 +2,7 @@
 
 from prototype.path_discovery.engine import discover_exercise_paths
 from prototype.path_discovery.exercises import (
+    ex_dyn_rough_surface_find_a,
     ex_find_acceleration,
     ex_multi_goal_s,
     ex_simple_velocity,
@@ -42,9 +43,9 @@ def test_align_student_text_to_exercise_exact_primary_path():
         variants=VARIANTS,
     )
 
-    assert bundle.student_trace.variant_ids == ("kin_vel_solve_v",)
+    assert bundle.student_trace.variant_ids == ("kin_vel_solve_vx",)
     assert bundle.alignment.status == "exact_match"
-    assert bundle.alignment.best_teacher_variant_ids == ("kin_vel_solve_v",)
+    assert bundle.alignment.best_teacher_variant_ids == ("kin_vel_solve_vx",)
     assert bundle.alignment.best_teacher_path_index == 0
 
 
@@ -68,7 +69,7 @@ def test_align_student_text_to_exercise_valid_alternative_path():
 
 def test_align_student_text_to_exercise_missing_step():
     text = "\n".join((
-        "t = (v - v0) / a",
+        "t = (vy0 - vy) / g",
         "t = 3",
     ))
 
@@ -78,19 +79,19 @@ def test_align_student_text_to_exercise_missing_step():
         variants=VARIANTS,
     )
 
-    assert bundle.student_trace.variant_ids == ("kin_vel_solve_t",)
+    assert bundle.student_trace.variant_ids == ("kin_vel_y_solve_t",)
     assert bundle.alignment.status == "missing_step"
-    assert bundle.alignment.best_teacher_path_index == 1
-    assert bundle.alignment.expected_variant_id == "kin_disp_solve_s"
-    assert bundle.alignment.missing_variant_ids == ("kin_disp_solve_s",)
+    assert bundle.alignment.best_teacher_path_index == 2
+    assert bundle.alignment.expected_variant_id == "kin_disp_y_solve_h"
+    assert bundle.alignment.missing_variant_ids == ("kin_disp_y_solve_h",)
 
 
 def test_align_student_text_to_exercise_wrong_step():
     text = "\n".join((
-        "t = (v - v0) / a",
+        "t = (vy0 - vy) / g",
         "t = 3",
-        "h = v0^2 / (2*g)",
-        "h = 45",
+        "g = (v0 - v) / t",
+        "g = 10",
     ))
 
     bundle = align_student_text_to_exercise(
@@ -100,13 +101,13 @@ def test_align_student_text_to_exercise_wrong_step():
     )
 
     assert bundle.student_trace.variant_ids == (
-        "kin_vel_solve_t",
-        "energy_kp_solve_h",
+        "kin_vel_y_solve_t",
+        "kin_vel_y_solve_g",
     )
     assert bundle.alignment.status == "wrong_step"
-    assert bundle.alignment.best_teacher_path_index == 1
-    assert bundle.alignment.expected_variant_id == "kin_disp_solve_s"
-    assert bundle.alignment.actual_variant_id == "energy_kp_solve_h"
+    assert bundle.alignment.best_teacher_path_index == 2
+    assert bundle.alignment.expected_variant_id == "kin_disp_y_solve_h"
+    assert bundle.alignment.actual_variant_id == "kin_vel_y_solve_g"
 
 
 def test_align_student_text_to_path_tree_uses_existing_teacher_tree():
@@ -126,13 +127,13 @@ def test_align_student_text_to_path_tree_uses_existing_teacher_tree():
     )
 
     assert bundle.student_trace.variant_ids == (
-        "kin_disp_solve_s",
-        "kin_avg_solve_v",
+        "kin_disp_solve_x",
+        "kin_avg_solve_vx",
     )
     assert bundle.alignment.status == "valid_alternative"
     assert bundle.alignment.best_teacher_variant_ids == (
-        "kin_disp_solve_s",
-        "kin_avg_solve_v",
+        "kin_disp_solve_x",
+        "kin_avg_solve_vx",
     )
 
 
@@ -151,12 +152,12 @@ def test_align_student_text_to_exercise_valid_alternative_two_step_stopping_time
     )
 
     assert bundle.student_trace.variant_ids == (
-        "kin_vsq_solve_s",
+        "kin_vsq_solve_x",
         "kin_avg_solve_t",
     )
     assert bundle.alignment.status == "valid_alternative"
     assert bundle.alignment.best_teacher_variant_ids == (
-        "kin_vsq_solve_s",
+        "kin_vsq_solve_x",
         "kin_avg_solve_t",
     )
 
@@ -178,12 +179,12 @@ def test_align_student_text_to_exercise_valid_alternative_mixed_regex_and_parser
     )
 
     assert bundle.student_trace.variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
     )
     assert bundle.alignment.status == "valid_alternative"
     assert bundle.alignment.best_teacher_variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
     )
 
@@ -207,14 +208,55 @@ def test_align_student_text_to_exercise_extra_step_after_valid_alternative_path(
     )
 
     assert bundle.student_trace.variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
-        "kin_vsq_solve_v",
+        "kin_vsq_solve_vx",
     )
     assert bundle.alignment.status == "extra_step"
     assert bundle.alignment.best_teacher_variant_ids == (
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
         "kin_disp_solve_a",
     )
-    assert bundle.alignment.extra_variant_ids == ("kin_vsq_solve_v",)
+    assert bundle.alignment.extra_variant_ids == ("kin_vsq_solve_vx",)
+
+
+def test_align_student_text_to_exercise_full_dynamics_chain_exact_match():
+    text = "\n".join((
+        "W = mg",
+        "W = 10*10",
+        "W = 100",
+        "N = W",
+        "N = 100",
+        "f = μN",
+        "f = 0.3*100",
+        "f = 30",
+        "F_net = F_app - f",
+        "F_net = 50 - 30",
+        "F_net = 20",
+        "a = F_net / m",
+        "a = 20 / 10",
+        "a = 2",
+    ))
+
+    bundle = align_student_text_to_exercise(
+        text,
+        ex_dyn_rough_surface_find_a,
+        variants=VARIANTS,
+    )
+
+    assert bundle.student_trace.variant_ids == (
+        "dyn_weight_solve_w",
+        "dyn_normal_solve_N",
+        "dyn_friction_solve_f",
+        "dyn_netf_solve_Fnet",
+        "dyn_n2_solve_a",
+    )
+    assert bundle.alignment.status == "exact_match"
+    assert bundle.alignment.best_teacher_variant_ids == (
+        "dyn_weight_solve_w",
+        "dyn_normal_solve_N",
+        "dyn_friction_solve_f",
+        "dyn_netf_solve_Fnet",
+        "dyn_n2_solve_a",
+    )
 

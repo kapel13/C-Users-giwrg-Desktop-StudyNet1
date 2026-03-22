@@ -9,15 +9,28 @@ Design:
 - Compiled patterns are cached for reuse
 
 IMPORTANT notation rule:
-- `u` is a synonym of `v0` (initial velocity), NOT of `v` (final velocity)
-- `v0`, `v_0`, `vâ‚€`, `v_i`, `v_Î±ÏÏ‡`, `u` â†’ canonical `v0`
-- `v`, `v_f`, `v_Ï„ÎµÎ»` â†’ canonical `v`
+- `u` is a synonym of initial velocity, never of final velocity
+- student-written scalar `v`, `v0`, `s` are interpreted primarily as the
+  horizontal canonical quantities `vx`, `vx0`, `x`
+- vertical / gravity rules keep their own legacy symbols for now
+
+Compatibility note:
+- Horizontal kinematics formula matching now uses canonical
+  `vx` / `vx0` / `x` variant identities internally
+- Dedicated vertical throw/top-height formula matching now uses canonical
+  `vy` / `vy0` / `h` / `g` variant identities internally
+- Ordinary school scalar surface notation remains accepted for compatibility
+- Scalar dynamics families now have recognizer coverage on their current
+  canonical symbols (`w`, `N`, `f`, `Fnet_x`, `Fapp`, `mu`)
+- Magnitude-oriented canonical symbols such as `v_mag` and `theta`
+  remain registered for later steps
 """
 
 from __future__ import annotations
 
 import re
 
+from prototype.physics_quantities import CANONICAL_QUANTITY_KEYS
 from prototype.recognizer.models import QuantitySynonym, SkillPattern
 
 
@@ -27,13 +40,21 @@ from prototype.recognizer.models import QuantitySynonym, SkillPattern
 
 QUANTITY_SYNONYMS: list[QuantitySynonym] = [
     QuantitySynonym(
-        canonical="v",
-        synonyms=("v", "v_f", "v_Ï„ÎµÎ»"),
+        canonical="vx",
+        synonyms=("vx", "v", "v_f", "v_Ï„ÎµÎ»"),
     ),
     QuantitySynonym(
-        canonical="v0",
-        # CRITICAL: `u` maps to v0 (initial velocity), NOT to v
-        synonyms=("v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"),
+        canonical="vx0",
+        # CRITICAL: `u` maps to the initial-velocity group, never to final velocity
+        synonyms=("vx0", "v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"),
+    ),
+    QuantitySynonym(
+        canonical="vy",
+        synonyms=("vy", "v", "v_f", "v_Ï„ÎµÎ»"),
+    ),
+    QuantitySynonym(
+        canonical="vy0",
+        synonyms=("vy0", "v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"),
     ),
     QuantitySynonym(
         canonical="a",
@@ -44,22 +65,91 @@ QUANTITY_SYNONYMS: list[QuantitySynonym] = [
         synonyms=("t",),
     ),
     QuantitySynonym(
+        canonical="x",
+        synonyms=("x", "s", "d", "Δx", "Δs"),
+    ),
+    QuantitySynonym(
+        canonical="v",
+        synonyms=("v", "v_f", "v_Ï„ÎµÎ»"),
+    ),
+    QuantitySynonym(
+        canonical="v0",
+        synonyms=("v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"),
+    ),
+    QuantitySynonym(
         canonical="s",
-        synonyms=("s", "x", "d", "Δx", "Δs"),
+        synonyms=("s", "d", "Δs"),
     ),
     QuantitySynonym(
         canonical="h",
-        synonyms=("h",),
+        synonyms=("h", "s", "Î”h", "Î”s"),
     ),
     QuantitySynonym(
         canonical="g",
         synonyms=("g",),
     ),
+    QuantitySynonym(
+        canonical="m",
+        synonyms=("m",),
+    ),
+    QuantitySynonym(
+        canonical="mu",
+        synonyms=("mu", "μ"),
+    ),
+    QuantitySynonym(
+        canonical="Fapp",
+        synonyms=("Fapp", "F_app"),
+    ),
+    QuantitySynonym(
+        canonical="Fnet_x",
+        synonyms=("Fnet_x", "Fnet", "F_net"),
+    ),
+    QuantitySynonym(
+        canonical="f",
+        synonyms=("f",),
+    ),
+    QuantitySynonym(
+        canonical="w",
+        synonyms=("w",),
+    ),
+    QuantitySynonym(
+        canonical="N",
+        synonyms=("N",),
+    ),
 ]
+
+# Additional canonical registrations exposed for parser/policy groundwork.
+FUTURE_CANONICAL_SYNONYMS: tuple[QuantitySynonym, ...] = (
+    QuantitySynonym(canonical="vx", synonyms=("vx",)),
+    QuantitySynonym(canonical="vx0", synonyms=("vx0",)),
+    QuantitySynonym(canonical="vy", synonyms=("vy", "v")),
+    QuantitySynonym(canonical="vy0", synonyms=("vy0", "v0", "u")),
+    QuantitySynonym(canonical="v_mag", synonyms=("v_mag",)),
+    QuantitySynonym(canonical="x", synonyms=("x",)),
+    QuantitySynonym(canonical="Fnet_x", synonyms=("Fnet_x", "Fnet", "F_net")),
+    QuantitySynonym(canonical="theta", synonyms=("theta", "θ")),
+)
+
+REGISTERED_CANONICAL_SYMBOLS: frozenset[str] = frozenset(CANONICAL_QUANTITY_KEYS)
 
 # Build lookup: canonical -> synonym list
 _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
     qs.canonical: qs.synonyms for qs in QUANTITY_SYNONYMS
+}
+_CANONICAL_CANDIDATES_BY_SYNONYM_LOWER: dict[str, tuple[str, ...]] = {}
+for quantity_synonym in QUANTITY_SYNONYMS:
+    for synonym in quantity_synonym.synonyms:
+        key = synonym.lower()
+        existing = _CANONICAL_CANDIDATES_BY_SYNONYM_LOWER.get(key, ())
+        if quantity_synonym.canonical not in existing:
+            _CANONICAL_CANDIDATES_BY_SYNONYM_LOWER[key] = (
+                *existing,
+                quantity_synonym.canonical,
+            )
+
+_CANONICAL_BY_SYNONYM_LOWER: dict[str, str] = {
+    synonym: candidates[0]
+    for synonym, candidates in _CANONICAL_CANDIDATES_BY_SYNONYM_LOWER.items()
 }
 
 
@@ -143,197 +233,464 @@ HALF = r"(?:\(?\s*(?:1/2|0\.5|Â½)\s*\)?)"
 
 SKILL_PATTERNS: list[SkillPattern] = [
     # -----------------------------------------------------------------------
-    # Family 1: kinematics.velocity â€” v = vâ‚€ + aÂ·t
+    # Family 1: kinematics.velocity â€” vx = vx0 + aÂ·t
     # -----------------------------------------------------------------------
     SkillPattern(
-        variant_id="kin_vel_solve_v",
+        variant_id="kin_vel_solve_vx",
         skill_code="kinematics.velocity",
-        produced="v",
-        canonical_form="v = v0 + a*t",
+        produced="vx",
+        canonical_form="vx = vx0 + a*t",
         patterns=(
-            rf"{{v}}{W}={W}{{v0}}{W}\+{W}{{a}}{W}\*{W}{{t}}",
-            rf"{{v}}{W}={W}{{v0}}{W}\+{W}{{t}}{W}\*{W}{{a}}",
-            rf"{{v}}{W}={W}{{a}}{W}\*{W}{{t}}{W}\+{W}{{v0}}",
-            rf"{{v}}{W}={W}{{t}}{W}\*{W}{{a}}{W}\+{W}{{v0}}",
+            rf"{{vx}}{W}={W}{{vx0}}{W}\+{W}{{a}}{W}\*{W}{{t}}",
+            rf"{{vx}}{W}={W}{{vx0}}{W}\+{W}{{t}}{W}\*{W}{{a}}",
+            rf"{{vx}}{W}={W}{{a}}{W}\*{W}{{t}}{W}\+{W}{{vx0}}",
+            rf"{{vx}}{W}={W}{{t}}{W}\*{W}{{a}}{W}\+{W}{{vx0}}",
         ),
     ),
     SkillPattern(
-        variant_id="kin_vel_solve_v0",
+        variant_id="kin_vel_solve_vx0",
         skill_code="kinematics.velocity",
-        produced="v0",
-        canonical_form="v0 = v - a*t",
+        produced="vx0",
+        canonical_form="vx0 = vx - a*t",
         patterns=(
-            rf"{{v0}}{W}={W}{{v}}{W}-{W}{{a}}{W}\*{W}{{t}}",
-            rf"{{v0}}{W}={W}{{v}}{W}-{W}{{t}}{W}\*{W}{{a}}",
+            rf"{{vx0}}{W}={W}{{vx}}{W}-{W}{{a}}{W}\*{W}{{t}}",
+            rf"{{vx0}}{W}={W}{{vx}}{W}-{W}{{t}}{W}\*{W}{{a}}",
         ),
     ),
     SkillPattern(
         variant_id="kin_vel_solve_a",
         skill_code="kinematics.velocity",
         produced="a",
-        canonical_form="a = (v - v0) / t",
+        canonical_form="a = (vx - vx0) / t",
         patterns=(
-            rf"{{a}}{W}={W}\({W}{{v}}{W}-{W}{{v0}}{W}\){W}/{W}{{t}}",
+            rf"{{a}}{W}={W}\({W}{{vx}}{W}-{W}{{vx0}}{W}\){W}/{W}{{t}}",
         ),
     ),
     SkillPattern(
         variant_id="kin_vel_solve_t",
         skill_code="kinematics.velocity",
         produced="t",
-        canonical_form="t = (v - v0) / a",
+        canonical_form="t = (vx - vx0) / a",
         patterns=(
-            rf"{{t}}{W}={W}\({W}{{v}}{W}-{W}{{v0}}{W}\){W}/{W}{{a}}",
+            rf"{{t}}{W}={W}\({W}{{vx}}{W}-{W}{{vx0}}{W}\){W}/{W}{{a}}",
         ),
     ),
 
     # -----------------------------------------------------------------------
-    # Family 2: kinematics.displacement â€” s = vâ‚€Â·t + Â½Â·aÂ·tÂ²
+    # Family 2: kinematics.displacement â€” x = vx0Â·t + Â½Â·aÂ·tÂ²
     # -----------------------------------------------------------------------
     SkillPattern(
-        variant_id="kin_disp_solve_s",
+        variant_id="kin_disp_solve_x",
         skill_code="kinematics.displacement",
-        produced="s",
-        canonical_form="s = v0*t + (1/2)*a*t^2",
+        produced="x",
+        canonical_form="x = vx0*t + (1/2)*a*t^2",
         patterns=(
-            rf"{{s}}{W}={W}{{v0}}{W}\*{W}{{t}}{W}\+{W}{HALF}{W}\*{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2",
-            rf"{{s}}{W}={W}{{v0}}{W}\*{W}{{t}}{W}\+{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}/{W}2",
-            rf"{{s}}{W}={W}{{v0}}{W}\*{W}{{t}}{W}\+{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}\*{W}{HALF}",
+            rf"{{x}}{W}={W}{{vx0}}{W}\*{W}{{t}}{W}\+{W}{HALF}{W}\*{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2",
+            rf"{{x}}{W}={W}{{vx0}}{W}\*{W}{{t}}{W}\+{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}/{W}2",
+            rf"{{x}}{W}={W}{{vx0}}{W}\*{W}{{t}}{W}\+{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}\*{W}{HALF}",
         ),
     ),
     SkillPattern(
-        variant_id="kin_disp_solve_v0",
+        variant_id="kin_disp_solve_vx0",
         skill_code="kinematics.displacement",
-        produced="v0",
-        canonical_form="v0 = (s - (1/2)*a*t^2) / t",
+        produced="vx0",
+        canonical_form="vx0 = (x - (1/2)*a*t^2) / t",
         patterns=(
-            rf"{{v0}}{W}={W}\({W}{{s}}{W}-{W}{HALF}{W}\*{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}\){W}/{W}{{t}}",
+            rf"{{vx0}}{W}={W}\({W}{{x}}{W}-{W}{HALF}{W}\*{W}{{a}}{W}\*{W}{{t}}{W}\^{W}2{W}\){W}/{W}{{t}}",
         ),
     ),
     SkillPattern(
         variant_id="kin_disp_solve_a",
         skill_code="kinematics.displacement",
         produced="a",
-        canonical_form="a = 2*(s - v0*t) / t^2",
+        canonical_form="a = 2*(x - vx0*t) / t^2",
         patterns=(
-            rf"{{a}}{W}={W}2{W}\*{W}\({W}{{s}}{W}-{W}{{v0}}{W}\*{W}{{t}}{W}\){W}/{W}{{t}}{W}\^{W}2",
+            rf"{{a}}{W}={W}2{W}\*{W}\({W}{{x}}{W}-{W}{{vx0}}{W}\*{W}{{t}}{W}\){W}/{W}{{t}}{W}\^{W}2",
         ),
     ),
 
     # -----------------------------------------------------------------------
-    # Family 3: kinematics.v_squared â€” vÂ² = vâ‚€Â² + 2Â·aÂ·s
+    # Family 3: kinematics.v_squared â€” vxÂ² = vx0Â² + 2Â·aÂ·x
     # -----------------------------------------------------------------------
     SkillPattern(
-        variant_id="kin_vsq_solve_v",
+        variant_id="kin_vsq_solve_vx",
         skill_code="kinematics.v_squared",
-        produced="v",
-        canonical_form="v = sqrt(v0^2 + 2*a*s)",
+        produced="vx",
+        canonical_form="vx = sqrt(vx0^2 + 2*a*x)",
         patterns=(
-            rf"{{v}}{W}={W}sqrt{W}\({W}{{v0}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{a}}{W}\*{W}{{s}}{W}\)",
-            rf"{{v}}{W}={W}sqrt{W}\({W}{{v0}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{s}}{W}\*{W}{{a}}{W}\)",
+            rf"{{vx}}{W}={W}sqrt{W}\({W}{{vx0}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{a}}{W}\*{W}{{x}}{W}\)",
+            rf"{{vx}}{W}={W}sqrt{W}\({W}{{vx0}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{x}}{W}\*{W}{{a}}{W}\)",
         ),
     ),
     SkillPattern(
-        variant_id="kin_vsq_solve_v0",
+        variant_id="kin_vsq_solve_vx0",
         skill_code="kinematics.v_squared",
-        produced="v0",
-        canonical_form="v0 = sqrt(v^2 - 2*a*s)",
+        produced="vx0",
+        canonical_form="vx0 = sqrt(vx^2 - 2*a*x)",
         patterns=(
-            rf"{{v0}}{W}={W}sqrt{W}\({W}{{v}}{W}\^{W}2{W}-{W}2{W}\*{W}{{a}}{W}\*{W}{{s}}{W}\)",
-            rf"{{v0}}{W}={W}sqrt{W}\({W}{{v}}{W}\^{W}2{W}-{W}2{W}\*{W}{{s}}{W}\*{W}{{a}}{W}\)",
+            rf"{{vx0}}{W}={W}sqrt{W}\({W}{{vx}}{W}\^{W}2{W}-{W}2{W}\*{W}{{a}}{W}\*{W}{{x}}{W}\)",
+            rf"{{vx0}}{W}={W}sqrt{W}\({W}{{vx}}{W}\^{W}2{W}-{W}2{W}\*{W}{{x}}{W}\*{W}{{a}}{W}\)",
         ),
     ),
     SkillPattern(
         variant_id="kin_vsq_solve_a",
         skill_code="kinematics.v_squared",
         produced="a",
-        canonical_form="a = (v^2 - v0^2) / (2*s)",
+        canonical_form="a = (vx^2 - vx0^2) / (2*x)",
         patterns=(
-            rf"{{a}}{W}={W}\({W}{{v}}{W}\^{W}2{W}-{W}{{v0}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{s}}{W}\)",
+            rf"{{a}}{W}={W}\({W}{{vx}}{W}\^{W}2{W}-{W}{{vx0}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{x}}{W}\)",
         ),
     ),
     SkillPattern(
-        variant_id="kin_vsq_solve_s",
+        variant_id="kin_vsq_solve_x",
         skill_code="kinematics.v_squared",
-        produced="s",
-        canonical_form="s = (v^2 - v0^2) / (2*a)",
+        produced="x",
+        canonical_form="x = (vx^2 - vx0^2) / (2*a)",
         patterns=(
-            rf"{{s}}{W}={W}\({W}{{v}}{W}\^{W}2{W}-{W}{{v0}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{a}}{W}\)",
+            rf"{{x}}{W}={W}\({W}{{vx}}{W}\^{W}2{W}-{W}{{vx0}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{a}}{W}\)",
         ),
     ),
 
     # -----------------------------------------------------------------------
-    # Family 4: kinematics.avg_velocity â€” s = ((vâ‚€ + v) / 2) Â· t
+    # Family 4: kinematics.avg_velocity â€” x = ((vx0 + vx) / 2) Â· t
     # -----------------------------------------------------------------------
     SkillPattern(
-        variant_id="kin_avg_solve_s",
+        variant_id="kin_avg_solve_x",
         skill_code="kinematics.avg_velocity",
-        produced="s",
-        canonical_form="s = ((v0 + v) / 2) * t",
+        produced="x",
+        canonical_form="x = ((vx0 + vx) / 2) * t",
         patterns=(
-            rf"{{s}}{W}={W}\({W}\({W}{{v0}}{W}\+{W}{{v}}{W}\){W}/{W}2{W}\){W}\*{W}{{t}}",
-            rf"{{s}}{W}={W}\({W}{{v0}}{W}\+{W}{{v}}{W}\){W}\*{W}{{t}}{W}/{W}2",
-            rf"{{s}}{W}={W}\({W}\({W}{{v}}{W}\+{W}{{v0}}{W}\){W}/{W}2{W}\){W}\*{W}{{t}}",
-            rf"{{s}}{W}={W}\({W}{{v}}{W}\+{W}{{v0}}{W}\){W}\*{W}{{t}}{W}/{W}2",
+            rf"{{x}}{W}={W}\({W}\({W}{{vx0}}{W}\+{W}{{vx}}{W}\){W}/{W}2{W}\){W}\*{W}{{t}}",
+            rf"{{x}}{W}={W}\({W}{{vx0}}{W}\+{W}{{vx}}{W}\){W}\*{W}{{t}}{W}/{W}2",
+            rf"{{x}}{W}={W}\({W}\({W}{{vx}}{W}\+{W}{{vx0}}{W}\){W}/{W}2{W}\){W}\*{W}{{t}}",
+            rf"{{x}}{W}={W}\({W}{{vx}}{W}\+{W}{{vx0}}{W}\){W}\*{W}{{t}}{W}/{W}2",
         ),
     ),
     SkillPattern(
-        variant_id="kin_avg_solve_v0",
+        variant_id="kin_avg_solve_vx0",
         skill_code="kinematics.avg_velocity",
-        produced="v0",
-        canonical_form="v0 = 2*s/t - v",
+        produced="vx0",
+        canonical_form="vx0 = 2*x/t - vx",
         patterns=(
-            rf"{{v0}}{W}={W}2{W}\*{W}{{s}}{W}/{W}{{t}}{W}-{W}{{v}}",
+            rf"{{vx0}}{W}={W}2{W}\*{W}{{x}}{W}/{W}{{t}}{W}-{W}{{vx}}",
         ),
     ),
     SkillPattern(
-        variant_id="kin_avg_solve_v",
+        variant_id="kin_avg_solve_vx",
         skill_code="kinematics.avg_velocity",
-        produced="v",
-        canonical_form="v = 2*s/t - v0",
+        produced="vx",
+        canonical_form="vx = 2*x/t - vx0",
         patterns=(
-            rf"{{v}}{W}={W}2{W}\*{W}{{s}}{W}/{W}{{t}}{W}-{W}{{v0}}",
+            rf"{{vx}}{W}={W}2{W}\*{W}{{x}}{W}/{W}{{t}}{W}-{W}{{vx0}}",
         ),
     ),
     SkillPattern(
         variant_id="kin_avg_solve_t",
         skill_code="kinematics.avg_velocity",
         produced="t",
-        canonical_form="t = 2*s / (v0 + v)",
+        canonical_form="t = 2*x / (vx0 + vx)",
         patterns=(
-            rf"{{t}}{W}={W}2{W}\*{W}{{s}}{W}/{W}\({W}{{v0}}{W}\+{W}{{v}}{W}\)",
-            rf"{{t}}{W}={W}2{W}\*{W}{{s}}{W}/{W}\({W}{{v}}{W}\+{W}{{v0}}{W}\)",
+            rf"{{t}}{W}={W}2{W}\*{W}{{x}}{W}/{W}\({W}{{vx0}}{W}\+{W}{{vx}}{W}\)",
+            rf"{{t}}{W}={W}2{W}\*{W}{{x}}{W}/{W}\({W}{{vx}}{W}\+{W}{{vx0}}{W}\)",
         ),
     ),
 
     # -----------------------------------------------------------------------
-    # Family 5: energy.kinetic_potential â€” Â½Â·vâ‚€Â² = gÂ·s  (m cancels)
+    # Family 5: kinematics.vertical_velocity â€” vy = vy0 - gÂ·t
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="kin_vel_y_solve_vy",
+        skill_code="kinematics.vertical_velocity",
+        produced="vy",
+        canonical_form="vy = vy0 - g*t",
+        patterns=(
+            rf"{{vy}}{W}={W}{{vy0}}{W}-{W}{{g}}{W}\*{W}{{t}}",
+            rf"{{vy}}{W}={W}{{vy0}}{W}-{W}{{t}}{W}\*{W}{{g}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vel_y_solve_vy0",
+        skill_code="kinematics.vertical_velocity",
+        produced="vy0",
+        canonical_form="vy0 = vy + g*t",
+        patterns=(
+            rf"{{vy0}}{W}={W}{{vy}}{W}\+{W}{{g}}{W}\*{W}{{t}}",
+            rf"{{vy0}}{W}={W}{{vy}}{W}\+{W}{{t}}{W}\*{W}{{g}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vel_y_solve_g",
+        skill_code="kinematics.vertical_velocity",
+        produced="g",
+        canonical_form="g = (vy0 - vy) / t",
+        patterns=(
+            rf"{{g}}{W}={W}\({W}{{vy0}}{W}-{W}{{vy}}{W}\){W}/{W}{{t}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vel_y_solve_t",
+        skill_code="kinematics.vertical_velocity",
+        produced="t",
+        canonical_form="t = (vy0 - vy) / g",
+        patterns=(
+            rf"{{t}}{W}={W}\({W}{{vy0}}{W}-{W}{{vy}}{W}\){W}/{W}{{g}}",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 6: kinematics.vertical_displacement â€” h = vy0Â·t - Â½Â·gÂ·tÂ²
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="kin_disp_y_solve_h",
+        skill_code="kinematics.vertical_displacement",
+        produced="h",
+        canonical_form="h = vy0*t - (1/2)*g*t^2",
+        patterns=(
+            rf"{{h}}{W}={W}{{vy0}}{W}\*{W}{{t}}{W}-{W}{HALF}{W}\*{W}{{g}}{W}\*{W}{{t}}{W}\^{W}2",
+            rf"{{h}}{W}={W}{{vy0}}{W}\*{W}{{t}}{W}-{W}{{g}}{W}\*{W}{{t}}{W}\^{W}2{W}/{W}2",
+            rf"{{h}}{W}={W}{{vy0}}{W}\*{W}{{t}}{W}-{W}{{g}}{W}\*{W}{{t}}{W}\^{W}2{W}\*{W}{HALF}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_disp_y_solve_vy0",
+        skill_code="kinematics.vertical_displacement",
+        produced="vy0",
+        canonical_form="vy0 = (h + (1/2)*g*t^2) / t",
+        patterns=(
+            rf"{{vy0}}{W}={W}\({W}{{h}}{W}\+{W}{HALF}{W}\*{W}{{g}}{W}\*{W}{{t}}{W}\^{W}2{W}\){W}/{W}{{t}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_disp_y_solve_g",
+        skill_code="kinematics.vertical_displacement",
+        produced="g",
+        canonical_form="g = 2*(vy0*t - h) / t^2",
+        patterns=(
+            rf"{{g}}{W}={W}2{W}\*{W}\({W}{{vy0}}{W}\*{W}{{t}}{W}-{W}{{h}}{W}\){W}/{W}{{t}}{W}\^{W}2",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 7: kinematics.vertical_v_squared â€” vyÂ² = vy0Â² - 2Â·gÂ·h
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="kin_vsq_y_solve_vy",
+        skill_code="kinematics.vertical_v_squared",
+        produced="vy",
+        canonical_form="vy = sqrt(vy0^2 - 2*g*h)",
+        patterns=(
+            rf"{{vy}}{W}={W}sqrt{W}\({W}{{vy0}}{W}\^{W}2{W}-{W}2{W}\*{W}{{g}}{W}\*{W}{{h}}{W}\)",
+            rf"{{vy}}{W}={W}sqrt{W}\({W}{{vy0}}{W}\^{W}2{W}-{W}2{W}\*{W}{{h}}{W}\*{W}{{g}}{W}\)",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vsq_y_solve_vy0",
+        skill_code="kinematics.vertical_v_squared",
+        produced="vy0",
+        canonical_form="vy0 = sqrt(vy^2 + 2*g*h)",
+        patterns=(
+            rf"{{vy0}}{W}={W}sqrt{W}\({W}{{vy}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{g}}{W}\*{W}{{h}}{W}\)",
+            rf"{{vy0}}{W}={W}sqrt{W}\({W}{{vy}}{W}\^{W}2{W}\+{W}2{W}\*{W}{{h}}{W}\*{W}{{g}}{W}\)",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vsq_y_solve_g",
+        skill_code="kinematics.vertical_v_squared",
+        produced="g",
+        canonical_form="g = (vy0^2 - vy^2) / (2*h)",
+        patterns=(
+            rf"{{g}}{W}={W}\({W}{{vy0}}{W}\^{W}2{W}-{W}{{vy}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{h}}{W}\)",
+        ),
+    ),
+    SkillPattern(
+        variant_id="kin_vsq_y_solve_h",
+        skill_code="kinematics.vertical_v_squared",
+        produced="h",
+        canonical_form="h = (vy0^2 - vy^2) / (2*g)",
+        patterns=(
+            rf"{{h}}{W}={W}\({W}{{vy0}}{W}\^{W}2{W}-{W}{{vy}}{W}\^{W}2{W}\){W}/{W}\({W}2{W}\*{W}{{g}}{W}\)",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 8: energy.kinetic_potential â€” Â½Â·vy0Â² = gÂ·h  (m cancels)
     # -----------------------------------------------------------------------
     SkillPattern(
         variant_id="energy_kp_solve_h",
         skill_code="energy.kinetic_potential",
         produced="h",
-        canonical_form="h = v0^2 / (2*g)",
+        canonical_form="h = vy0^2 / (2*g)",
         patterns=(
-            rf"{{h}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{g}}{W}\)",
+            rf"{{h}}{W}={W}{{vy0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{g}}{W}\)",
         ),
     ),
     SkillPattern(
         variant_id="energy_kp_solve_v0",
         skill_code="energy.kinetic_potential",
-        produced="v0",
-        canonical_form="v0 = sqrt(2*g*h)",
+        produced="vy0",
+        canonical_form="vy0 = sqrt(2*g*h)",
         patterns=(
-            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{g}}{W}\*{W}{{h}}{W}\)",
-            rf"{{v0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{h}}{W}\*{W}{{g}}{W}\)",
+            rf"{{vy0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{g}}{W}\*{W}{{h}}{W}\)",
+            rf"{{vy0}}{W}={W}sqrt{W}\({W}2{W}\*{W}{{h}}{W}\*{W}{{g}}{W}\)",
         ),
     ),
     SkillPattern(
         variant_id="energy_kp_solve_g",
         skill_code="energy.kinetic_potential",
         produced="g",
-        canonical_form="g = v0^2 / (2*h)",
+        canonical_form="g = vy0^2 / (2*h)",
         patterns=(
-            rf"{{g}}{W}={W}{{v0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{h}}{W}\)",
+            rf"{{g}}{W}={W}{{vy0}}{W}\^{W}2{W}/{W}\({W}2{W}\*{W}{{h}}{W}\)",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 6: dynamics.newton2 -- Fnet_x = m*a
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="dyn_n2_solve_Fnet",
+        skill_code="dynamics.newton2",
+        produced="Fnet_x",
+        canonical_form="Fnet_x = m*a",
+        patterns=(
+            rf"{{Fnet_x}}{W}={W}{{m}}{W}(?:\*{W})?{{a}}",
+            rf"{{Fnet_x}}{W}={W}{{a}}{W}(?:\*{W})?{{m}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_n2_solve_m",
+        skill_code="dynamics.newton2",
+        produced="m",
+        canonical_form="m = Fnet_x / a",
+        patterns=(
+            rf"{{m}}{W}={W}{{Fnet_x}}{W}/{W}{{a}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_n2_solve_a",
+        skill_code="dynamics.newton2",
+        produced="a",
+        canonical_form="a = Fnet_x / m",
+        patterns=(
+            rf"{{a}}{W}={W}{{Fnet_x}}{W}/{W}{{m}}",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 7: dynamics.weight -- w = m*g
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="dyn_weight_solve_w",
+        skill_code="dynamics.weight",
+        produced="w",
+        canonical_form="w = m*g",
+        patterns=(
+            rf"{{w}}{W}={W}{{m}}{W}(?:\*{W})?{{g}}",
+            rf"{{w}}{W}={W}{{g}}{W}(?:\*{W})?{{m}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_weight_solve_m",
+        skill_code="dynamics.weight",
+        produced="m",
+        canonical_form="m = w / g",
+        patterns=(
+            rf"{{m}}{W}={W}{{w}}{W}/{W}{{g}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_weight_solve_g",
+        skill_code="dynamics.weight",
+        produced="g",
+        canonical_form="g = w / m",
+        patterns=(
+            rf"{{g}}{W}={W}{{w}}{W}/{W}{{m}}",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 8: dynamics.normal_horizontal -- N = w
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="dyn_normal_solve_N",
+        skill_code="dynamics.normal_horizontal",
+        produced="N",
+        canonical_form="N = w",
+        patterns=(
+            rf"{{N}}{W}={W}{{w}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_normal_solve_w",
+        skill_code="dynamics.normal_horizontal",
+        produced="w",
+        canonical_form="w = N",
+        patterns=(
+            rf"{{w}}{W}={W}{{N}}",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 9: dynamics.friction -- f = mu*N
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="dyn_friction_solve_f",
+        skill_code="dynamics.friction",
+        produced="f",
+        canonical_form="f = mu*N",
+        patterns=(
+            rf"{{f}}{W}={W}{{mu}}{W}(?:\*{W})?{{N}}",
+            rf"{{f}}{W}={W}{{N}}{W}(?:\*{W})?{{mu}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_friction_solve_mu",
+        skill_code="dynamics.friction",
+        produced="mu",
+        canonical_form="mu = f / N",
+        patterns=(
+            rf"{{mu}}{W}={W}{{f}}{W}/{W}{{N}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_friction_solve_N",
+        skill_code="dynamics.friction",
+        produced="N",
+        canonical_form="N = f / mu",
+        patterns=(
+            rf"{{N}}{W}={W}{{f}}{W}/{W}{{mu}}",
+        ),
+    ),
+
+    # -----------------------------------------------------------------------
+    # Family 10: dynamics.net_force_horizontal -- Fnet_x = Fapp - f
+    # -----------------------------------------------------------------------
+    SkillPattern(
+        variant_id="dyn_netf_solve_Fnet",
+        skill_code="dynamics.net_force_horizontal",
+        produced="Fnet_x",
+        canonical_form="Fnet_x = Fapp - f",
+        patterns=(
+            rf"{{Fnet_x}}{W}={W}{{Fapp}}{W}-{W}{{f}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_netf_solve_Fapp",
+        skill_code="dynamics.net_force_horizontal",
+        produced="Fapp",
+        canonical_form="Fapp = Fnet_x + f",
+        patterns=(
+            rf"{{Fapp}}{W}={W}{{Fnet_x}}{W}\+{W}{{f}}",
+            rf"{{Fapp}}{W}={W}{{f}}{W}\+{W}{{Fnet_x}}",
+        ),
+    ),
+    SkillPattern(
+        variant_id="dyn_netf_solve_f",
+        skill_code="dynamics.net_force_horizontal",
+        produced="f",
+        canonical_form="f = Fapp - Fnet_x",
+        patterns=(
+            rf"{{f}}{W}={W}{{Fapp}}{W}-{W}{{Fnet_x}}",
         ),
     ),
 ]
@@ -358,8 +715,34 @@ def get_compiled_patterns() -> list[tuple[SkillPattern, list[re.Pattern]]]:
 
 
 def get_synonym_map() -> dict[str, tuple[str, ...]]:
-    """Return the canonical â†’ synonyms mapping."""
+    """Return the active matcher canonical â†’ synonyms mapping."""
     return dict(_SYNONYM_MAP)
+
+
+def canonicalize_quantity_symbol(symbol: str) -> str | None:
+    """Map one student-written quantity token to its active canonical symbol."""
+
+    return _CANONICAL_BY_SYNONYM_LOWER.get(symbol.lower())
+
+
+def get_quantity_symbol_candidates(symbol: str) -> tuple[str, ...]:
+    """Return deterministic canonical candidates for one surface quantity token."""
+
+    return _CANONICAL_CANDIDATES_BY_SYNONYM_LOWER.get(symbol.lower(), ())
+
+
+def get_future_canonical_synonym_map() -> dict[str, tuple[str, ...]]:
+    """Return future-facing canonical symbol registrations for later steps."""
+
+    return {
+        qs.canonical: qs.synonyms for qs in FUTURE_CANONICAL_SYNONYMS
+    }
+
+
+def get_registered_canonical_symbols() -> frozenset[str]:
+    """Return the recognizer's policy-level canonical quantity set."""
+
+    return REGISTERED_CANONICAL_SYMBOLS
 
 
 def clear_cache() -> None:

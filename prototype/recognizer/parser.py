@@ -26,27 +26,21 @@ from sympy.parsing.sympy_parser import (
     parse_expr,
     standard_transformations,
 )
+from prototype.physics_quantities import get_supported_quantity_symbols
+from prototype.recognizer.pattern_registry import canonicalize_quantity_symbol
 
 
-ALLOWED_SYMBOL_NAMES: tuple[str, ...] = (
-    "v0",
-    "v",
-    "a",
-    "t",
-    "s",
-    "m",
-    "g",
-    "mu",
-    "Fapp",
-    "f",
-    "w",
-    "N",
-    "Fnet",
-)
+ALLOWED_SYMBOL_NAMES: tuple[str, ...] = get_supported_quantity_symbols()
 
 ALLOWED_FUNCTION_NAMES: tuple[str, ...] = ("sqrt",)
 
+_VERTICAL_FINAL_VELOCITY_ALIASES = frozenset(("v", "v_f", "v_Ï„ÎµÎ»"))
+_VERTICAL_INITIAL_VELOCITY_ALIASES = frozenset(("v0", "v_0", "vâ‚€", "v_i", "v_Î±ÏÏ‡", "u"))
+_VERTICAL_DISPLACEMENT_ALIASES = frozenset(("s", "d", "Î”s"))
+_EXPLICIT_VERTICAL_TOKENS = frozenset(("vy", "vy0", "h", "g"))
+
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_ALIAS_TOKEN_RE = re.compile(r"μ|[A-Za-z_][A-Za-z_0-9]*")
 _TRANSFORMATIONS = standard_transformations + (
     implicit_multiplication_application,
     convert_xor,
@@ -96,6 +90,9 @@ def parse_equation_line(line: str) -> ParsedEquationResult:
         )
 
     lhs_text, rhs_text = (part.strip() for part in line.split("=", 1))
+    context = _infer_symbol_context(line)
+    lhs_text = _canonicalize_alias_tokens(lhs_text, context)
+    rhs_text = _canonicalize_alias_tokens(rhs_text, context)
 
     disallowed = _find_disallowed_identifiers(lhs_text, rhs_text)
     if disallowed:
@@ -189,3 +186,44 @@ def _canonicalize_equation(lhs_expr: object, rhs_expr: object) -> str:
 
 def _parse_expression(text: str):
     return parse_expr(text, local_dict=_LOCAL_DICT, transformations=_TRANSFORMATIONS)
+
+
+def _canonicalize_alias_tokens(text: str, context: str = "default") -> str:
+    """Rewrite recognized surface tokens to parser-safe canonical symbols."""
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token in ALLOWED_FUNCTION_NAMES:
+            return token
+        if context == "vertical":
+            lowered = token.lower()
+            if lowered in _VERTICAL_FINAL_VELOCITY_ALIASES:
+                return "vy"
+            if lowered in _VERTICAL_INITIAL_VELOCITY_ALIASES:
+                return "vy0"
+            if lowered in _VERTICAL_DISPLACEMENT_ALIASES:
+                return "h"
+        canonical = canonicalize_quantity_symbol(token)
+        return canonical if canonical is not None else token
+
+    return _ALIAS_TOKEN_RE.sub(_replace, text)
+
+
+def _infer_symbol_context(text: str) -> str:
+    """Infer whether one equation line should prefer vertical alias mapping."""
+
+    tokens = {match.group(0).lower() for match in _ALIAS_TOKEN_RE.finditer(text)}
+    if not tokens:
+        return "default"
+
+    has_explicit_vertical = bool(tokens & _EXPLICIT_VERTICAL_TOKENS)
+    has_legacy_vertical_velocity = bool(
+        tokens & (_VERTICAL_FINAL_VELOCITY_ALIASES | _VERTICAL_INITIAL_VELOCITY_ALIASES)
+    )
+    has_legacy_vertical_displacement = bool(tokens & _VERTICAL_DISPLACEMENT_ALIASES)
+
+    if has_explicit_vertical:
+        return "vertical"
+    if "g" in tokens and (has_legacy_vertical_velocity or has_legacy_vertical_displacement):
+        return "vertical"
+    return "default"

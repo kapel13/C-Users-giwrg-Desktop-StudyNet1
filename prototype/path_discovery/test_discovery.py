@@ -25,6 +25,12 @@ from __future__ import annotations
 
 import pytest
 
+from prototype.physics_quantities import (
+    canonicalize_horizontal_force_quantity_mapping,
+    canonicalize_horizontal_quantity_mapping,
+    get_horizontal_force_canonical_symbol,
+    get_horizontal_canonical_symbol,
+)
 from prototype.path_discovery.engine import (
     DiscoveryConfig,
     discover_exercise_paths,
@@ -51,6 +57,7 @@ from prototype.path_discovery.scenarios import (
     KINEMATICS_1D_CONST_ACCEL,
     PACK_CONST_ACCEL_KINEMATICS,
     PACK_HORIZONTAL_FRICTION_DYNAMICS,
+    PACK_VERTICAL_THROW_KINEMATICS,
     PACK_VERTICAL_THROW_ENERGY,
     SCENARIO_CATALOG,
 )
@@ -63,6 +70,27 @@ from prototype.path_discovery.skill_rules import get_all_skill_variants
 VARIANTS = get_all_skill_variants()
 
 
+def _known_has_symbol(known: set[str], symbol: str) -> bool:
+    return symbol in known
+
+
+def _horizontal_boundary_inputs(
+    givens: dict[str, float],
+    goal: str,
+) -> tuple[dict[str, float], str]:
+    return canonicalize_horizontal_quantity_mapping(dict(givens)), get_horizontal_canonical_symbol(goal)
+
+
+def _horizontal_dynamics_boundary_inputs(
+    givens: dict[str, float],
+    goal: str,
+) -> tuple[dict[str, float], str]:
+    return (
+        canonicalize_horizontal_force_quantity_mapping(dict(givens)),
+        get_horizontal_force_canonical_symbol(goal),
+    )
+
+
 def run_exercise(ex: ExerciseCase) -> PathTree:
     """Helper: run scoped discovery on an ExerciseCase."""
     return discover_exercise_paths(ex, VARIANTS)
@@ -70,7 +98,17 @@ def run_exercise(ex: ExerciseCase) -> PathTree:
 
 def run_exercise_unscoped(ex: ExerciseCase) -> PathTree:
     """Helper: run discovery WITHOUT scoping (all variants)."""
-    return discover_paths(ex.givens, ex.goal, VARIANTS)
+    givens = dict(ex.givens)
+    goal = ex.goal
+    if ex.scenario_id == "horizontal_rough_surface" or any(
+        code.startswith("dynamics.") for code in ex.allowed_skill_codes
+    ):
+        givens, goal = _horizontal_dynamics_boundary_inputs(givens, goal)
+    if ex.scenario_id == "kinematics_1d_const_accel" or any(
+        code.startswith("kinematics.") for code in ex.allowed_skill_codes
+    ):
+        givens, goal = _horizontal_boundary_inputs(givens, goal)
+    return discover_paths(givens, goal, VARIANTS)
 
 
 # ---------------------------------------------------------------------------
@@ -85,13 +123,13 @@ def assert_path_invariants(tree: PathTree, expected_value: float | None = None) 
         for step in path.steps:
             # Invariant 1: all used inputs were available
             for input_name in step.used_inputs:
-                assert input_name in known, (
+                assert _known_has_symbol(known, input_name), (
                     f"Step {step.variant_id} used '{input_name}' which was not "
                     f"available. Known: {known}"
                 )
 
             # Invariant 2: produced quantity was NOT already known
-            assert step.produced not in known, (
+            assert not _known_has_symbol(known, step.produced), (
                 f"Step {step.variant_id} produced '{step.produced}' which was "
                 f"already known. Known: {known}"
             )
@@ -100,7 +138,7 @@ def assert_path_invariants(tree: PathTree, expected_value: float | None = None) 
             known.add(step.produced)
 
         # Invariant 3: goal was reached
-        assert tree.goal in known, (
+        assert _known_has_symbol(known, tree.goal), (
             f"Path did not reach goal '{tree.goal}'. Known after all steps: {known}"
         )
 
@@ -194,11 +232,21 @@ def test_multi_goal_s_multiple_paths():
 
 def test_energy_path_without_g():
     """Without g in givens, no energy-based path should appear."""
-    tree = run_exercise(ex_vertical_throw_s)  # no g
+    tree = run_exercise(
+        ExerciseCase(
+            id="vertical_without_g",
+            title="",
+            description="",
+            givens={"v0": 20.0, "v": 0.0},
+            goal="h",
+            scenario_id="vertical_throw_to_top",
+        )
+    )
     energy_steps = [
         p for p in tree.paths
         if any(s.skill_code.startswith("energy") for s in p.steps)
     ]
+    assert tree.path_count == 0
     assert len(energy_steps) == 0, "Energy path appeared without g in givens"
 
 
@@ -210,9 +258,22 @@ def test_energy_path_with_g():
         if any(s.skill_code.startswith("energy") for s in p.steps)
     ]
     assert len(energy_paths) >= 1, "Energy path missing when g is provided"
-    # Energy path for s should produce correct value
+    # Energy path for h should produce correct value
     for p in energy_paths:
         assert abs(p.goal_value - 20.0) < 1e-9
+
+
+def test_vertical_throw_with_g_no_longer_produces_horizontalized_teacher_paths():
+    """Vertical teacher paths must not depend on the horizontal vx/x pack yet."""
+    tree = run_exercise(ex_vertical_throw_with_g)
+
+    assert {path.signature for path in tree.paths} == {"energy_kp_solve_h"}
+    assert all(
+        step.produced not in {"vx", "vx0", "x"}
+        and all(input_name not in {"vx", "vx0", "x"} for input_name in step.used_inputs)
+        for path in tree.paths
+        for step in path.steps
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -246,9 +307,10 @@ def test_single_step_is_optimal():
 
 def test_max_depth_limit():
     """No path should exceed MAX_DEPTH."""
+    givens, goal = _horizontal_boundary_inputs(ex_vertical_throw_s.givens, ex_vertical_throw_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_s.givens,
-        ex_vertical_throw_s.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_depth=2),
     )
@@ -258,9 +320,10 @@ def test_max_depth_limit():
 
 def test_max_depth_1_restricts():
     """With max_depth=1, only 1-step paths survive."""
+    givens, goal = _horizontal_boundary_inputs(ex_vertical_throw_s.givens, ex_vertical_throw_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_s.givens,
-        ex_vertical_throw_s.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_depth=1),
     )
@@ -316,7 +379,7 @@ def test_each_step_adds_one_quantity():
         for path in tree.paths:
             known = set(tree.givens.keys())
             for step in path.steps:
-                assert step.produced not in known, (
+                assert not _known_has_symbol(known, step.produced), (
                     f"[{ex.id}] Step {step.variant_id} re-derived "
                     f"'{step.produced}' already in {known}"
                 )
@@ -338,7 +401,7 @@ def test_multi_goal_separate_calls():
 
     # Different goals
     assert tree_t.goal == "t"
-    assert tree_s.goal == "s"
+    assert tree_s.goal == "h"
 
     # Correct values
     assert all(abs(p.goal_value - 3.0) < 1e-9 for p in tree_t.paths)
@@ -350,17 +413,31 @@ def test_multi_goal_separate_calls():
 # ---------------------------------------------------------------------------
 
 def test_vertical_throw_has_vsq_path():
-    """vÂ²=vâ‚€Â²+2as â†’ solve s should be a 1-step path."""
+    """Dedicated vertical v-squared should produce a direct 1-step height path."""
     tree = run_exercise(ex_vertical_throw_s)
-    vsq_paths = [p for p in tree.paths if p.variant_chain == ["kin_vsq_solve_s"]]
+    vsq_paths = [p for p in tree.paths if p.variant_chain == ["kin_vsq_y_solve_h"]]
     assert len(vsq_paths) == 1
 
 
 def test_simple_velocity_has_direct_path():
     """v=vâ‚€+at should be a 1-step path."""
     tree = run_exercise(ex_simple_velocity)
-    direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_v"]]
+    direct = [p for p in tree.paths if p.variant_chain == ["kin_vel_solve_vx"]]
     assert len(direct) == 1
+
+
+def test_direct_discover_paths_requires_exact_horizontal_quantities():
+    """The BFS engine itself should not treat legacy scalar symbols as horizontal aliases."""
+    tree = discover_paths({"v0": 0.0, "a": 2.0, "t": 10.0}, "v", VARIANTS)
+
+    assert tree.path_count == 0
+
+
+def test_horizontal_boundary_compatibility_still_finds_canonical_vx_path():
+    """Exercise-level boundary interpretation should still support legacy scalar notation."""
+    tree = run_exercise(ex_simple_velocity)
+
+    assert any(p.variant_chain == ["kin_vel_solve_vx"] for p in tree.paths)
 
 
 def test_stopping_time_has_direct_path():
@@ -395,9 +472,13 @@ def test_truncated_by_paths_flag():
 
 def test_truncated_by_paths_flag_when_queue_empties_mid_loop():
     """Direct-only path spaces should still record truncation when capped."""
-    tree = discover_paths(
+    givens, goal = _horizontal_boundary_inputs(
         {"v0": 0.0, "a": 2.0, "t": 10.0, "v": 20.0},
         "s",
+    )
+    tree = discover_paths(
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_paths=1),
     )
@@ -409,9 +490,10 @@ def test_truncated_by_paths_flag_when_queue_empties_mid_loop():
 
 def test_truncated_by_depth_flag():
     """max_depth=1 triggers truncated_by_depth flag (deeper branches pruned)."""
+    givens, goal = _horizontal_boundary_inputs(ex_vertical_throw_s.givens, ex_vertical_throw_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_s.givens,
-        ex_vertical_throw_s.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_depth=1),
     )
@@ -444,9 +526,10 @@ def test_stats_populated():
 
 def test_stats_depth_pruned():
     """max_depth=1 should cause depth_pruned > 0."""
+    givens, goal = _horizontal_boundary_inputs(ex_vertical_throw_s.givens, ex_vertical_throw_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_s.givens,
-        ex_vertical_throw_s.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_depth=1),
     )
@@ -487,9 +570,10 @@ def test_stats_successful_paths_found_matches_path_count():
 
 def test_stats_depth_pruned_paths():
     """max_depth=1 should also populate the path-oriented depth-pruned counter."""
+    givens, goal = _horizontal_boundary_inputs(ex_vertical_throw_s.givens, ex_vertical_throw_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_s.givens,
-        ex_vertical_throw_s.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_depth=1),
     )
@@ -499,9 +583,10 @@ def test_stats_depth_pruned_paths():
 
 def test_stats_pending_paths_when_stopped():
     """max_paths=1 should leave pending frontier work for rich path diagnostics."""
+    givens, goal = _horizontal_boundary_inputs(ex_multi_goal_s.givens, ex_multi_goal_s.goal)
     tree = discover_paths(
-        ex_vertical_throw_with_g.givens,
-        ex_vertical_throw_with_g.goal,
+        givens,
+        goal,
         VARIANTS,
         config=DiscoveryConfig(max_paths=1),
     )
@@ -605,6 +690,8 @@ def test_dyn_rough_surface_single_chain():
         "dyn_netf_solve_Fnet",
         "dyn_n2_solve_a",
     ]
+    assert "Fnet_x" in {step.produced for step in tree.paths[0].steps}
+    assert "Fnet" not in {step.produced for step in tree.paths[0].steps}
 
 
 def test_dyn_find_Fapp_branch_merge():
@@ -631,7 +718,7 @@ def test_dyn_kinematics_cross_domain():
     assert optimal[0].variant_chain == [
         "dyn_netf_solve_Fnet",
         "dyn_n2_solve_a",
-        "kin_disp_solve_s",
+        "kin_disp_solve_x",
     ]
 
 
@@ -681,17 +768,28 @@ def test_dynamics_no_interference_with_kinematics():
 # ---------------------------------------------------------------------------
 
 def test_unscoped_discover_paths_unchanged():
-    """Direct discover_paths still works, but the h split blocks old energy leakage."""
-    tree = discover_paths(ex_simple_velocity.givens, ex_simple_velocity.goal, VARIANTS)
+    """Direct discover_paths still works when called with exact canonical inputs."""
+    givens, goal = _horizontal_boundary_inputs(ex_simple_velocity.givens, ex_simple_velocity.goal)
+    tree = discover_paths(givens, goal, VARIANTS)
     found_sigs = {p.signature for p in tree.paths}
 
     assert found_sigs == {
-        "kin_vel_solve_v",
-        "kin_disp_solve_s -> kin_avg_solve_v",
-        "kin_disp_solve_s -> kin_vel_solve_v",
-        "kin_disp_solve_s -> kin_vsq_solve_v",
+        "kin_vel_solve_vx",
+        "kin_disp_solve_x -> kin_avg_solve_vx",
+        "kin_disp_solve_x -> kin_vel_solve_vx",
+        "kin_disp_solve_x -> kin_vsq_solve_vx",
     }
     assert all("energy_kp_solve_g" not in sig for sig in found_sigs)
+
+
+def test_direct_discover_paths_does_not_alias_fnet_surface_symbol():
+    """BFS discovery must not treat Fnet and Fnet_x as interchangeable."""
+    surface_tree = discover_paths({"m": 10.0, "a": 2.0}, "Fnet", VARIANTS)
+    canonical_tree = discover_paths({"m": 10.0, "a": 2.0}, "Fnet_x", VARIANTS)
+
+    assert surface_tree.path_count == 0
+    assert canonical_tree.path_count == 1
+    assert canonical_tree.paths[0].variant_chain == ["dyn_n2_solve_Fnet"]
 
 
 def test_scoped_removes_energy_from_kinematics():
@@ -753,14 +851,14 @@ def test_filter_scenario_plus_extra_variant_id():
         id="test_extra_id", title="", description="",
         givens={"v0": 1.0}, goal="v",
         scenario_id="horizontal_rough_surface",
-        allowed_variant_ids=("kin_vel_solve_v",),
+        allowed_variant_ids=("kin_vel_solve_vx",),
     )
     filtered = filter_variants_for_scope(VARIANTS, ex)
     ids = {v.id for v in filtered}
     # Dynamics from scenario
     assert "dyn_n2_solve_Fnet" in ids
     # Extra individual variant
-    assert "kin_vel_solve_v" in ids
+    assert "kin_vel_solve_vx" in ids
     # Other kinematics variants NOT included (only the specific one)
     assert "kin_vel_solve_a" not in ids
 
@@ -844,6 +942,7 @@ def test_regression_fnet_all_paths_agree():
     """All scoped paths must agree on the same correct Fnet value."""
     tree = run_exercise(_REGRESSION_FNET_EXERCISE)
     assert tree.path_count >= 1
+    assert tree.goal == "Fnet_x"
     for p in tree.paths:
         assert abs(p.goal_value - 20.0) < 1e-9, (
             f"Path {p.signature} produced Fnet={p.goal_value}, expected 20.0"
@@ -861,11 +960,11 @@ def test_regression_fnet_no_energy():
 
 
 def test_regression_fnet_unscoped_has_wrong_values():
-    """The h split keeps unscoped Fnet values correct even if energy steps still appear."""
+    """Unscoped exercise-boundary discovery no longer leaks energy into Fnet paths."""
     tree = run_exercise_unscoped(_REGRESSION_FNET_EXERCISE)
     goal_values = {round(p.goal_value, 9) for p in tree.paths}
     assert goal_values == {20.0}
-    assert any(
+    assert not any(
         step.skill_code == "energy.kinetic_potential"
         for p in tree.paths
         for step in p.steps
@@ -926,7 +1025,7 @@ def test_has_scope_codes():
 def test_has_scope_variant_ids():
     ex = ExerciseCase(
         id="t", title="", description="", givens={}, goal="x",
-        allowed_variant_ids=("kin_vel_solve_v",),
+        allowed_variant_ids=("kin_vel_solve_vx",),
     )
     assert ex.has_scope
 
@@ -1036,7 +1135,7 @@ def test_variant_id_additions_preserve_full_baseline():
         id="test_preserve_ids", title="", description="",
         givens={"v0": 1.0}, goal="v",
         scenario_id="horizontal_rough_surface",
-        allowed_variant_ids=("kin_vel_solve_v",),
+        allowed_variant_ids=("kin_vel_solve_vx",),
     )
     filtered = filter_variants_for_scope(VARIANTS, ex)
     codes = {v.skill_code for v in filtered}
@@ -1048,7 +1147,7 @@ def test_variant_id_additions_preserve_full_baseline():
             f"Scenario baseline code {baseline_code!r} missing after adding variant IDs"
         )
     # Extra variant must be present
-    assert "kin_vel_solve_v" in ids
+    assert "kin_vel_solve_vx" in ids
     # But only that specific variant, not its whole family
     assert "kin_vel_solve_a" not in ids
 
@@ -1229,6 +1328,15 @@ def test_pack_vertical_throw_energy_contents():
     }
 
 
+def test_pack_vertical_throw_kinematics_contents():
+    """Vertical kinematics pack contains only the dedicated vy/h/g families."""
+    assert set(PACK_VERTICAL_THROW_KINEMATICS) == {
+        "kinematics.vertical_velocity",
+        "kinematics.vertical_displacement",
+        "kinematics.vertical_v_squared",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Test: scenarios are composed from packs correctly
 # ---------------------------------------------------------------------------
@@ -1239,10 +1347,10 @@ def test_kinematics_scenario_matches_kinematics_pack():
     assert set(scenario.allowed_skill_codes) == set(PACK_CONST_ACCEL_KINEMATICS)
 
 
-def test_vertical_throw_scenario_is_kinematics_plus_energy():
-    """vertical_throw_to_top is kinematics pack + energy pack."""
+def test_vertical_throw_scenario_uses_dedicated_vertical_pack():
+    """vertical_throw_to_top should use dedicated vertical kinematics plus energy."""
     scenario = SCENARIO_CATALOG["vertical_throw_to_top"]
-    expected = set(PACK_CONST_ACCEL_KINEMATICS) | set(PACK_VERTICAL_THROW_ENERGY)
+    expected = set(PACK_VERTICAL_THROW_KINEMATICS + PACK_VERTICAL_THROW_ENERGY)
     assert set(scenario.allowed_skill_codes) == expected
 
 
@@ -1342,6 +1450,7 @@ def test_packs_have_no_duplicate_entries():
     """No pack should contain duplicate skill_code entries."""
     packs = {
         "PACK_CONST_ACCEL_KINEMATICS": PACK_CONST_ACCEL_KINEMATICS,
+        "PACK_VERTICAL_THROW_KINEMATICS": PACK_VERTICAL_THROW_KINEMATICS,
         "PACK_HORIZONTAL_FRICTION_DYNAMICS": PACK_HORIZONTAL_FRICTION_DYNAMICS,
         "PACK_VERTICAL_THROW_ENERGY": PACK_VERTICAL_THROW_ENERGY,
     }
@@ -1360,6 +1469,7 @@ def test_packs_reference_real_skill_codes():
     real_codes = {v.skill_code for v in VARIANTS}
     all_packs = {
         "PACK_CONST_ACCEL_KINEMATICS": PACK_CONST_ACCEL_KINEMATICS,
+        "PACK_VERTICAL_THROW_KINEMATICS": PACK_VERTICAL_THROW_KINEMATICS,
         "PACK_HORIZONTAL_FRICTION_DYNAMICS": PACK_HORIZONTAL_FRICTION_DYNAMICS,
         "PACK_VERTICAL_THROW_ENERGY": PACK_VERTICAL_THROW_ENERGY,
     }

@@ -18,9 +18,10 @@ def test_single_formula_block_defaults_to_base_variant_when_target_stays_same():
     assert len(blocks) == 1
     block = blocks[0]
     assert block.line_nos == (1, 2, 3)
-    assert block.base_variant_id == "kin_vel_solve_v"
-    assert block.effective_variant_id == "kin_vel_solve_v"
-    assert block.effective_produced == "v"
+    assert block.base_variant_id == "kin_vel_solve_vx"
+    assert block.effective_variant_id == "kin_vel_solve_vx"
+    assert block.effective_produced == "vx"
+    assert block.result_value == 8.0
     assert block.notes == ()
 
 
@@ -38,10 +39,11 @@ def test_formula_block_can_infer_effective_variant_from_later_target_symbol():
     assert len(blocks) == 1
     block = blocks[0]
     assert block.line_nos == (1, 2, 3)
-    assert block.base_variant_id == "kin_vel_solve_v"
-    assert block.effective_variant_id == "kin_vel_solve_v0"
-    assert block.effective_produced == "v0"
-    assert block.notes == ("effective variant inferred from block target 'v0'",)
+    assert block.base_variant_id == "kin_vel_solve_vx"
+    assert block.effective_variant_id == "kin_vel_solve_vx0"
+    assert block.effective_produced == "vx0"
+    assert block.result_value == 2.0
+    assert block.notes == ("effective variant inferred from block target 'vx0'",)
 
 
 def test_restated_given_does_not_hijack_block_target():
@@ -57,9 +59,9 @@ def test_restated_given_does_not_hijack_block_target():
     assert len(blocks) == 1
     block = blocks[0]
     assert block.line_nos == (1, 2)
-    assert block.base_variant_id == "kin_vel_solve_v"
-    assert block.effective_variant_id == "kin_vel_solve_v"
-    assert block.effective_produced == "v"
+    assert block.base_variant_id == "kin_vel_solve_vx"
+    assert block.effective_variant_id == "kin_vel_solve_vx"
+    assert block.effective_produced == "vx"
     assert block.notes == ()
 
 
@@ -80,6 +82,7 @@ def test_same_family_rewrite_collapses_into_one_conceptual_block():
     assert block.line_nos == (1, 2, 3, 4)
     assert block.effective_variant_id == "kin_vel_solve_a"
     assert block.effective_produced == "a"
+    assert block.result_value == 3.0
 
 
 def test_multiple_formula_blocks_split_on_next_formula_line():
@@ -100,12 +103,14 @@ def test_multiple_formula_blocks_split_on_next_formula_line():
 
     first, second = blocks
     assert first.line_nos == (1, 2, 3)
-    assert first.effective_variant_id == "kin_vel_solve_v0"
+    assert first.effective_variant_id == "kin_vel_solve_vx0"
+    assert first.result_value == 2.0
 
     assert second.line_nos == (4, 5, 6)
-    assert second.base_variant_id == "kin_avg_solve_s"
-    assert second.effective_variant_id == "kin_avg_solve_s"
-    assert second.effective_produced == "s"
+    assert second.base_variant_id == "kin_avg_solve_x"
+    assert second.effective_variant_id == "kin_avg_solve_x"
+    assert second.effective_produced == "x"
+    assert second.result_value == 3.5
 
 
 def test_completed_same_family_step_still_starts_new_block_after_completion():
@@ -123,9 +128,11 @@ def test_completed_same_family_step_still_starts_new_block_after_completion():
     assert len(blocks) == 2
     first, second = blocks
     assert first.line_nos == (1, 2)
-    assert first.effective_variant_id == "kin_vel_solve_v"
+    assert first.effective_variant_id == "kin_vel_solve_vx"
+    assert first.result_value == 8.0
     assert second.line_nos == (3, 4)
     assert second.effective_variant_id == "kin_vel_solve_a"
+    assert second.result_value == 3.0
 
 
 def test_unknown_comment_line_stays_inside_current_formula_block():
@@ -143,6 +150,7 @@ def test_unknown_comment_line_stays_inside_current_formula_block():
     assert len(blocks) == 1
     assert blocks[0].line_nos == (1, 2, 3, 4)
     assert blocks[0].effective_variant_id == "kin_vel_solve_t"
+    assert blocks[0].result_value == 2.0
 
 
 def test_non_formula_attempt_produces_no_blocks():

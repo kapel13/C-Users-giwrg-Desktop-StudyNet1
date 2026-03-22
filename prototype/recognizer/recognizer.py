@@ -10,7 +10,7 @@ Takes multiline student text and produces a RecognitionResult with:
 
 V1 limitations:
 - Regex-first, with parser-assisted formula recognition for a narrow subset
-- Only supports 1D kinematics + energy variants from skill_rules.py
+- Supports the current kinematics, energy, and scalar-dynamics variants
 - Substitution/result detection uses simple heuristics
 - No OCR, no LLM fallback, no LaTeX parsing
 """
@@ -36,7 +36,7 @@ from prototype.recognizer.models import (
 )
 from prototype.recognizer.normalizer import normalize_line
 from prototype.recognizer.parser import is_equation_line, parse_equation_line
-from prototype.recognizer.pattern_registry import get_compiled_patterns
+from prototype.recognizer.pattern_registry import get_compiled_patterns, get_quantity_symbol_candidates
 
 
 # ---------------------------------------------------------------------------
@@ -86,17 +86,25 @@ def _is_numeric_substitution(line: str) -> bool:
     return has_operator and has_digit
 
 
-def _normalize_symbol_to_canonical(sym: str) -> Optional[str]:
-    """Map a student-written symbol to its canonical quantity name."""
+def _resolve_linked_symbol(
+    sym: str,
+    last_formula_by_produced: dict[str, int],
+) -> tuple[str, int] | None:
+    """Resolve one surface symbol to the most recent compatible formula target."""
 
-    from prototype.recognizer.pattern_registry import QUANTITY_SYNONYMS
+    candidates = get_quantity_symbol_candidates(sym)
+    if not candidates:
+        return None
 
-    sym_lower = sym.lower()
-    for qs in QUANTITY_SYNONYMS:
-        for s in qs.synonyms:
-            if s.lower() == sym_lower:
-                return qs.canonical
-    return None
+    ranked = [
+        (candidate, last_formula_by_produced[candidate])
+        for candidate in candidates
+        if candidate in last_formula_by_produced
+    ]
+    if not ranked:
+        return None
+
+    return max(ranked, key=lambda item: item[1])
 
 
 # ---------------------------------------------------------------------------
@@ -264,9 +272,9 @@ class SkillRecognizer:
         lhs = _extract_lhs_symbol(normalized)
 
         if lhs is not None:
-            canonical = _normalize_symbol_to_canonical(lhs)
-            if canonical and canonical in last_formula_by_produced:
-                formula_line = last_formula_by_produced[canonical]
+            resolved = _resolve_linked_symbol(lhs, last_formula_by_produced)
+            if resolved is not None:
+                canonical, formula_line = resolved
 
                 if _is_numeric_result(normalized):
                     return RecognizedStep(

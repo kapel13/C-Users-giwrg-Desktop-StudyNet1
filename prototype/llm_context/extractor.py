@@ -9,7 +9,7 @@ This module provides two extractors sharing a common validation layer:
 
 Both extractors enforce the same post-extraction validation:
 - scenario_id must exist in the current scenario catalog
-- goal must be a canonical quantity key
+- goal must be a registry-supported quantity key
 - givens values must be numeric
 - any violation triggers the canonical fallback result
 
@@ -31,16 +31,53 @@ from prototype.llm_context.prompt_templates import (
     describe_output_schema,
 )
 from prototype.path_discovery.scenarios import SCENARIO_CATALOG
+from prototype.physics_quantities import SUPPORTED_QUANTITY_KEYS
+"""
+Legacy shadow regex definitions remain below only as frozen historical text.
+
+The effective stub regexes are redefined later next to the stub extractor and
+should be the only runtime patterns edited going forward.
+# Conservative force-canon support: keep the extractor surface-friendly, but
+# accept explicit Fnet_x when a caller uses it in custom statements.
+_GIVENS_PATTERN = re.compile(
+    r"(?<![a-zA-Z])"
+    r"(vy0|vy|vâ‚€|v0|Fapp|F_app|Fnet_x|Fnet|F_net|mu|Î¼|v|a|t|s|h|m|g|f|w|N)"
+    r"\s*[=:]\s*"
+    r"(-?\d+(?:\.\d+)?)"
+    r"(?:\s*(?:m/sÂ²|m/s|kg|N|m|s))?",
+)
+
+_GOAL_SYMBOL_PATTERN = re.compile(
+    r"(?:find|Î²ÏÎµÏ‚|Î²ÏÎµÎ¯Ï„Îµ|calculate|determine|goal[:\s]+|Î½Î±\s+Î²ÏÎµÎ¸(?:ÎµÎ¯|ÎµÎ¹)|Î½Î±\s+Ï…Ï€Î¿Î»Î¿Î³Î¹ÏƒÏ„(?:ÎµÎ¯|ÎµÎ¹))\s*"
+    r"(?:the\s+|Ï„Î·[Î½Ï‚]?\s+|Ï„Î¿[Î½Ï‚]?\s+|Ï„Î¿Î½?\s+)?"
+    r"(vy0|vy|v0|vâ‚€|Fapp|Fnet_x|Fnet|mu|Î¼|[vasthmgfwN])\b",
+    re.IGNORECASE,
+)
+
+# Conservative force-canon support: keep the extractor surface-friendly, but
+# accept explicit Fnet_x when a caller uses it in custom statements.
+_GIVENS_PATTERN = re.compile(
+    r"(?<![a-zA-Z])"
+    r"(vy0|vy|vâ‚€|v0|Fapp|F_app|Fnet_x|Fnet|F_net|mu|Î¼|v|a|t|s|h|m|g|f|w|N)"
+    r"\s*[=:]\s*"
+    r"(-?\d+(?:\.\d+)?)"
+    r"(?:\s*(?:m/sÂ²|m/s|kg|N|m|s))?",
+)
+
+_GOAL_SYMBOL_PATTERN = re.compile(
+    r"(?:find|Î²ÏÎµÏ‚|Î²ÏÎµÎ¯Ï„Îµ|calculate|determine|goal[:\s]+|Î½Î±\s+Î²ÏÎµÎ¸(?:ÎµÎ¯|ÎµÎ¹)|Î½Î±\s+Ï…Ï€Î¿Î»Î¿Î³Î¹ÏƒÏ„(?:ÎµÎ¯|ÎµÎ¹))\s*"
+    r"(?:the\s+|Ï„Î·[Î½Ï‚]?\s+|Ï„Î¿[Î½Ï‚]?\s+|Ï„Î¿Î½?\s+)?"
+    r"(vy0|vy|v0|vâ‚€|Fapp|Fnet_x|Fnet|mu|Î¼|[vasthmgfwN])\b",
+    re.IGNORECASE,
+)
+"""
 
 
 # ---------------------------------------------------------------------------
-# Canonical quantity keys used by the current prototype
+# Quantity symbols accepted by the current registry
 # ---------------------------------------------------------------------------
 
-VALID_QUANTITY_KEYS: frozenset[str] = frozenset({
-    "v0", "v", "a", "t", "s", "h", "m", "g", "mu",
-    "Fapp", "f", "w", "N", "Fnet",
-})
+VALID_QUANTITY_KEYS: frozenset[str] = SUPPORTED_QUANTITY_KEYS
 
 VALID_SKILL_CODES: frozenset[str] = frozenset({
     code
@@ -150,7 +187,7 @@ def _validate_scenario_id(raw: str) -> str | None:
 
 
 def _validate_goal(raw: str) -> str | None:
-    """Return the goal if it is a valid canonical quantity key, else None."""
+    """Return the goal if it is a valid registry-supported quantity key."""
     if isinstance(raw, str) and raw in VALID_QUANTITY_KEYS:
         return raw
     return None
@@ -277,16 +314,21 @@ _VERTICAL_THROW_KEYWORDS = (
 # Givens extraction patterns (stub)
 # ---------------------------------------------------------------------------
 
+# Keep the stub extractor intentionally legacy-biased for current teacher-facing
+# production/custom-statement behavior. Horizontal simple-1D statements may still
+# emit v / v0 / s here; downstream interpretation can map those into the new
+# internal vx / vx0 / x kinematics canon without changing the teacher surface.
 _SYMBOL_MAP: dict[str, str] = {
+    "vy0": "vy0", "vy": "vy",
     "v₀": "v0", "v0": "v0", "v": "v", "a": "a", "t": "t", "s": "s", "h": "h",
     "m": "m", "g": "g", "mu": "mu", "μ": "mu", "Fapp": "Fapp",
     "F_app": "Fapp", "f": "f", "w": "w", "N": "N", "Fnet": "Fnet",
-    "F_net": "Fnet",
+    "F_net": "Fnet", "Fnet_x": "Fnet_x",
 }
 
 _GIVENS_PATTERN = re.compile(
     r"(?<![a-zA-Z])"
-    r"(v₀|v0|Fapp|F_app|Fnet|F_net|mu|μ|v|a|t|s|h|m|g|f|w|N)"
+    r"(vy0|vy|v₀|v0|Fapp|F_app|Fnet|F_net|mu|μ|v|a|t|s|h|m|g|f|w|N)"
     r"\s*[=:]\s*"
     r"(-?\d+(?:\.\d+)?)"
     r"(?:\s*(?:m/s²|m/s|kg|N|m|s))?",
@@ -298,12 +340,13 @@ _GIVENS_PATTERN = re.compile(
 
 _GOAL_QUANTITY_WORDS: dict[str, str] = {
     "velocity": "v", "speed": "v", "final velocity": "v",
+    "vertical velocity": "vy",
     "acceleration": "a", "displacement": "s", "distance": "s",
     "height": "h", "max height": "h", "maximum height": "h",
     "vertical height": "h", "time": "t", "mass": "m", "friction": "f",
     "coefficient of friction": "mu", "friction coefficient": "mu",
     "applied force": "Fapp", "net force": "Fnet",
-    "ταχύτητα": "v", "τελική ταχύτητα": "v", "επιτάχυνση": "a",
+    "ταχύτητα": "v", "τελική ταχύτητα": "v", "κατακόρυφη ταχύτητα": "vy", "επιτάχυνση": "a",
     "μετατόπιση": "s", "απόσταση": "s", "ύψος": "h", "μέγιστο ύψος": "h",
     "χρόνο": "t", "χρόνος": "t", "συντελεστή τριβής": "mu",
     "δύναμη": "Fapp",
@@ -312,7 +355,7 @@ _GOAL_QUANTITY_WORDS: dict[str, str] = {
 _GOAL_SYMBOL_PATTERN = re.compile(
     r"(?:find|βρες|βρείτε|calculate|determine|goal[:\s]+|να\s+βρεθ(?:εί|ει)|να\s+υπολογιστ(?:εί|ει))\s*"
     r"(?:the\s+|τη[νς]?\s+|το[νς]?\s+|τον?\s+)?"
-    r"(v0|v₀|Fapp|Fnet|mu|μ|[vasthmgfwN])\b",
+    r"(vy0|vy|v0|v₀|Fapp|Fnet|mu|μ|[vasthmgfwN])\b",
     re.IGNORECASE,
 )
 
@@ -320,6 +363,24 @@ _GOAL_SYMBOL_PATTERN = re.compile(
 # ---------------------------------------------------------------------------
 # Stub extractor (preserved original)
 # ---------------------------------------------------------------------------
+
+# Keep the effective runtime stub patterns clean and explicit here. This is the
+# only pattern pair the stub extractor should rely on for current teacher-side
+# custom-statement parsing.
+_GIVENS_PATTERN = re.compile(
+    r"(?<![a-zA-Z])"
+    r"(vy0|vy|v₀|v0|Fapp|F_app|Fnet_x|Fnet|F_net|mu|μ|v|a|t|s|h|m|g|f|w|N)"
+    r"\s*[=:]\s*"
+    r"(-?\d+(?:\.\d+)?)"
+    r"(?:\s*(?:m/s²|m/s|kg|N|m|s))?",
+)
+
+_GOAL_SYMBOL_PATTERN = re.compile(
+    r"(?:find|βρες|βρείτε|calculate|determine|goal[:\s]+|να\s+βρεθ(?:εί|ει)|να\s+υπολογιστ(?:εί|ει))\s*"
+    r"(?:the\s+|τη[νς]?\s+|το[νς]?\s+|τον?\s+)?"
+    r"(vy0|vy|v0|v₀|Fapp|Fnet_x|Fnet|mu|μ|[vasthmgfwN])\b",
+    re.IGNORECASE,
+)
 
 class StubStatementContextExtractor:
     """Deterministic keyword-based extractor for tests and manual fallback.

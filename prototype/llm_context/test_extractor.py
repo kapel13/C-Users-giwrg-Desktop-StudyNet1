@@ -36,8 +36,16 @@ from prototype.llm_context.extractor import (
     StubStatementContextExtractor,
     _detect_unsupported_scope_signals,
     _make_fallback,
+    _validate_givens,
+    _validate_goal,
 )
 from prototype.path_discovery.scenarios import SCENARIO_CATALOG
+from prototype.physics_quantities import (
+    CANONICAL_QUANTITY_KEYS,
+    LEGACY_ALIAS_KEYS,
+    SUPPORTED_QUANTITY_KEYS,
+    get_quantity_policy,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +259,18 @@ class TestGivensExtraction:
         ctx = extractor.extract(stmt)
         assert ctx.givens["Fapp"] == 50.0
 
+    def test_explicit_fnet_x_given_is_extracted(
+        self, extractor: StubStatementContextExtractor
+    ):
+        stmt = (
+            "A block on a rough horizontal surface has Fnet_x=20 N and m=10 kg. "
+            "Find a."
+        )
+        ctx = extractor.extract(stmt)
+        assert ctx.scenario_id == "horizontal_rough_surface"
+        assert ctx.givens["Fnet_x"] == 20.0
+        assert ctx.givens["m"] == 10.0
+
     def test_no_givens_returns_empty_dict(
         self, extractor: StubStatementContextExtractor
     ):
@@ -307,6 +327,17 @@ class TestGoalExtraction:
         )
         ctx = extractor.extract(stmt)
         assert ctx.goal == "Fapp"
+
+    def test_find_explicit_fnet_x_symbol(
+        self, extractor: StubStatementContextExtractor
+    ):
+        stmt = (
+            "A block on a rough horizontal surface has m=10 kg and a=2 m/s^2. "
+            "Find Fnet_x."
+        )
+        ctx = extractor.extract(stmt)
+        assert ctx.scenario_id == "horizontal_rough_surface"
+        assert ctx.goal == "Fnet_x"
 
     def test_no_goal_returns_empty(self, extractor: StubStatementContextExtractor):
         stmt = "Some random text with v0=5, a=3."
@@ -466,6 +497,16 @@ class TestPromptTemplates:
         assert "EXAMPLES:" in prompt
         assert "Example 1:" in prompt
         assert "Example 5:" in prompt
+
+    def test_system_prompt_describes_canonical_direction_and_alias_policy(self):
+        from prototype.llm_context.prompt_templates import build_system_prompt
+        prompt = build_system_prompt()
+        assert "Long-term canonical direction:" in prompt
+        assert "vx, vx0, vy, vy0, v_mag, x, h" in prompt
+        assert "Fnet_x" in prompt
+        assert "Legacy surface/input aliases still supported for compatibility: v, v0, s, Fnet." in prompt
+        assert "For ordinary 1D / backward-compatible cases, keep using v, v0, s." in prompt
+        assert "Do NOT rewrite plain v to vx" in prompt
 
     def test_system_prompt_contains_mixed_case_composition_example(self):
         from prototype.llm_context.prompt_templates import build_system_prompt
@@ -1252,11 +1293,61 @@ class TestValidQuantityKeys:
     """Ensure the quantity key set is consistent with prompt templates."""
 
     def test_keys_match_prompt_symbols(self):
-        expected = {"v0", "v", "a", "t", "s", "h", "m", "g", "mu", "Fapp", "f", "w", "N", "Fnet"}
-        assert VALID_QUANTITY_KEYS == expected
+        assert VALID_QUANTITY_KEYS == SUPPORTED_QUANTITY_KEYS
 
     def test_all_keys_are_strings(self):
         assert all(isinstance(k, str) for k in VALID_QUANTITY_KEYS)
+
+
+class TestQuantityPolicyRegistry:
+    def test_new_direction_symbols_are_canonical(self):
+        expected = {"vx", "vx0", "vy", "vy0", "v_mag", "x", "h", "theta", "Fnet_x"}
+        assert expected <= CANONICAL_QUANTITY_KEYS
+        assert "a" in CANONICAL_QUANTITY_KEYS
+        assert get_quantity_policy("vx") is not None
+        assert get_quantity_policy("vx").classification == "canonical"
+
+    def test_legacy_aliases_remain_supported(self):
+        assert LEGACY_ALIAS_KEYS == {"v", "v0", "s", "Fnet"}
+        assert LEGACY_ALIAS_KEYS <= VALID_QUANTITY_KEYS
+        assert get_quantity_policy("v") is not None
+        assert get_quantity_policy("v").classification == "legacy_alias"
+        assert "Do not silently rewrite" in get_quantity_policy("v").notes
+
+
+class TestQuantityValidationPolicy:
+    def test_validation_accepts_new_canonical_symbols(self):
+        for symbol in ("vx", "vx0", "vy", "vy0", "v_mag", "x", "h", "theta", "Fnet_x"):
+            assert _validate_goal(symbol) == symbol
+
+        givens = _validate_givens({
+            "vx": 10,
+            "vy": -4,
+            "v_mag": 11,
+            "x": 12,
+            "Fnet_x": 15,
+            "h": 3,
+            "theta": 30,
+        })
+        assert givens == {
+            "vx": 10.0,
+            "vy": -4.0,
+            "v_mag": 11.0,
+            "x": 12.0,
+            "Fnet_x": 15.0,
+            "h": 3.0,
+            "theta": 30.0,
+        }
+
+    def test_validation_keeps_legacy_aliases_without_rewrite(self):
+        assert _validate_goal("v") == "v"
+        assert _validate_goal("v0") == "v0"
+        assert _validate_goal("s") == "s"
+        assert _validate_goal("vx") != "v"
+        assert _validate_goal("x") != "s"
+
+        givens = _validate_givens({"v": 20, "v0": 5, "s": 12})
+        assert givens == {"v": 20.0, "v0": 5.0, "s": 12.0}
 
 
 class TestValidSkillCodes:

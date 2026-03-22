@@ -25,6 +25,7 @@ Architecture:
 
 Rule taxonomy reflected here:
 - Core/broadly admissible:  kinematics.* for 1D constant-acceleration motion
+- Vertical throw/top-height: kinematics.vertical_* for direct gravity formulas
 - Subdomain formulas:       dynamics.* for horizontal friction problems
 - Special-case shortcuts:   energy.kinetic_potential (valid only in specific
   vertical contexts; must NOT be globally available on any horizontal exercise)
@@ -64,6 +65,13 @@ PACK_CONST_ACCEL_KINEMATICS: tuple[str, ...] = (
     "kinematics.avg_velocity",
 )
 
+# Dedicated vertical throw / top-height kinematics (direct g formulas, no ay normalization)
+PACK_VERTICAL_THROW_KINEMATICS: tuple[str, ...] = (
+    "kinematics.vertical_velocity",
+    "kinematics.vertical_displacement",
+    "kinematics.vertical_v_squared",
+)
+
 # Horizontal-surface friction dynamics (Newton2, weight, normal, friction, net-force)
 PACK_HORIZONTAL_FRICTION_DYNAMICS: tuple[str, ...] = (
     "dynamics.newton2",
@@ -100,8 +108,8 @@ KINEMATICS_1D_CONST_ACCEL = Scenario(
 # Kinematics + the energy shortcut (KE → PE at max height).
 VERTICAL_THROW_TO_TOP = Scenario(
     id="vertical_throw_to_top",
-    label="Vertical throw to top point (kinematics + energy shortcut)",
-    allowed_skill_codes=PACK_CONST_ACCEL_KINEMATICS + PACK_VERTICAL_THROW_ENERGY,
+    label="Vertical throw to top point (direct g-based vertical kinematics + energy shortcut)",
+    allowed_skill_codes=PACK_VERTICAL_THROW_KINEMATICS + PACK_VERTICAL_THROW_ENERGY,
 )
 
 # Horizontal rough surface — pure dynamics, object at rest or equilibrium.

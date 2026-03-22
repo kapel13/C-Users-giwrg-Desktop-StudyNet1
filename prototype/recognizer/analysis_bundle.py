@@ -49,7 +49,10 @@ def analyze_attempt(
 
     recognition_result = active_recognizer.recognize_text(student_text)
     formula_blocks = build_formula_blocks(recognition_result)
-    student_trace = build_student_linear_trace(formula_blocks)
+    student_trace = build_student_linear_trace(
+        formula_blocks,
+        recognition_result=recognition_result,
+    )
 
     alignment_bundle = align_student_trace_to_path_tree(student_trace, teacher_path_tree)
     evaluation_summary = summarize_alignment_bundle(alignment_bundle)

@@ -32,6 +32,7 @@ from prototype.recognizer.trace_builder import (
 
 @dataclass(frozen=True)
 class TraceAlignmentBundle:
+    teacher_path_tree: PathTree
     teacher_variant_paths: tuple[tuple[str, ...], ...]
     student_trace: StudentLinearTrace
     alignment: AlignmentResult
@@ -55,6 +56,7 @@ def align_student_trace_to_path_tree(
         teacher_variant_paths,
     )
     return TraceAlignmentBundle(
+        teacher_path_tree=path_tree,
         teacher_variant_paths=teacher_variant_paths,
         student_trace=student_trace,
         alignment=alignment,

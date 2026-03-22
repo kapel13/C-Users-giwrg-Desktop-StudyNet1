@@ -14,8 +14,8 @@ Example:
     5 = v0 + 3*1
     2 = v0
 
-The formula line itself looks like kin_vel_solve_v, but the block's final
-isolated target is v0, so the effective variant is kin_vel_solve_v0.
+The formula line itself looks like kin_vel_solve_vx, but the block's final
+isolated target is vx0, so the effective variant is kin_vel_solve_vx0.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from prototype.recognizer.models import (
     RecognitionResult,
     RecognizedStep,
 )
-from prototype.recognizer.pattern_registry import QUANTITY_SYNONYMS
+from prototype.recognizer.pattern_registry import get_quantity_symbol_candidates
 
 
 _ISOLATED_SYMBOL_RE = re.compile(r"^[A-Za-zα-ωΑ-Ω_Δ]+[0-9]*$")
@@ -50,6 +50,7 @@ class FormulaBlock:
     base_produced: str | None
     effective_variant_id: str
     effective_produced: str | None
+    result_value: float | None = None
     notes: tuple[str, ...] = ()
 
 
@@ -91,6 +92,11 @@ def build_formula_blocks(result: RecognitionResult) -> tuple[FormulaBlock, ...]:
                 base_produced=active_formula.produced,
                 effective_variant_id=effective_variant_id,
                 effective_produced=effective_produced,
+                result_value=_extract_block_result_value(
+                    block_steps,
+                    active_formula.line_no,
+                    effective_produced,
+                ),
                 notes=notes,
             )
         )
@@ -164,6 +170,7 @@ def _infer_effective_variant(
     skill_code = active_formula.skill_code or ""
 
     variant_lookup = _variants_by_family_and_target(skill_code)
+    allowed_targets = tuple(variant_lookup.keys())
     active_formula_index = next(
         idx for idx, step in enumerate(block_steps)
         if step.line_no == active_formula.line_no
@@ -172,7 +179,10 @@ def _infer_effective_variant(
 
     for idx in range(len(trailing_steps) - 1, -1, -1):
         step = trailing_steps[idx]
-        isolated_symbol = _extract_isolated_canonical_symbol(step.normalized_text)
+        isolated_symbol = _extract_isolated_canonical_symbol(
+            step.normalized_text,
+            allowed_symbols=allowed_targets,
+        )
         if isolated_symbol is None:
             continue
 
@@ -211,13 +221,17 @@ def _variants_by_family_and_target(skill_code: str) -> dict[str, str]:
     return mapping
 
 
-def _extract_isolated_canonical_symbol(line: str) -> str | None:
+def _extract_isolated_canonical_symbol(
+    line: str,
+    *,
+    allowed_symbols: tuple[str, ...] | None = None,
+) -> str | None:
     if line.count("=") != 1:
         return None
 
     lhs, rhs = (part.strip() for part in line.split("=", 1))
-    lhs_canonical = _canonicalize_isolated_symbol(lhs)
-    rhs_canonical = _canonicalize_isolated_symbol(rhs)
+    lhs_canonical = _select_isolated_symbol_candidate(lhs, allowed_symbols)
+    rhs_canonical = _select_isolated_symbol_candidate(rhs, allowed_symbols)
 
     isolated = tuple(symbol for symbol in (lhs_canonical, rhs_canonical) if symbol is not None)
     if len(isolated) != 1:
@@ -275,10 +289,17 @@ def _looks_like_target_work(line: str, target_symbol: str) -> bool:
     if not any(char.isdigit() for char in line):
         return False
 
-    isolated_symbol = _extract_isolated_canonical_symbol(line)
+    isolated_symbol = _extract_isolated_canonical_symbol(
+        line,
+        allowed_symbols=(target_symbol,),
+    )
     if isolated_symbol == target_symbol:
         lhs, rhs = (part.strip() for part in line.split("=", 1))
-        other_side = rhs if _canonicalize_isolated_symbol(lhs) == target_symbol else lhs
+        other_side = (
+            rhs
+            if _select_isolated_symbol_candidate(lhs, (target_symbol,)) == target_symbol
+            else lhs
+        )
         return any(token in other_side for token in ("+", "-", "*", "/", "(", ")", "^"))
 
     return True
@@ -286,18 +307,68 @@ def _looks_like_target_work(line: str, target_symbol: str) -> bool:
 
 def _line_mentions_canonical_symbol(line: str, target_symbol: str) -> bool:
     for token in _SYMBOL_TOKEN_RE.findall(line):
-        if _canonicalize_isolated_symbol(token) == target_symbol:
+        if target_symbol in get_quantity_symbol_candidates(token):
             return True
     return False
 
 
-def _canonicalize_isolated_symbol(text: str) -> str | None:
+def _select_isolated_symbol_candidate(
+    text: str,
+    allowed_symbols: tuple[str, ...] | None = None,
+) -> str | None:
     if not _ISOLATED_SYMBOL_RE.fullmatch(text):
         return None
 
-    text_lower = text.lower()
-    for synonym_group in QUANTITY_SYNONYMS:
-        for synonym in synonym_group.synonyms:
-            if synonym.lower() == text_lower:
-                return synonym_group.canonical
+    candidates = get_quantity_symbol_candidates(text)
+    if not candidates:
+        return None
+    if allowed_symbols is None:
+        return candidates[0]
+
+    matching = tuple(candidate for candidate in candidates if candidate in allowed_symbols)
+    if len(matching) != 1:
+        return None
+    return matching[0]
+
+
+def _extract_block_result_value(
+    block_steps: tuple[RecognizedStep, ...],
+    active_formula_line_no: int,
+    target_symbol: str | None,
+) -> float | None:
+    if target_symbol is None:
+        return None
+
+    for step in reversed(block_steps):
+        linked_to_formula = (
+            step.status == STATUS_LINKED and step.linked_to_line == active_formula_line_no
+        )
+        if linked_to_formula or step.line_no != active_formula_line_no:
+            value = _parse_target_numeric_value(step.normalized_text, target_symbol)
+            if value is not None:
+                return value
+
     return None
+
+
+def _parse_target_numeric_value(line: str, target_symbol: str) -> float | None:
+    if line.count("=") != 1:
+        return None
+
+    lhs, rhs = (part.strip() for part in line.split("=", 1))
+    lhs_symbol = _select_isolated_symbol_candidate(lhs, (target_symbol,))
+    rhs_symbol = _select_isolated_symbol_candidate(rhs, (target_symbol,))
+
+    if lhs_symbol == target_symbol and rhs_symbol is None:
+        return _parse_numeric_side(rhs)
+    if rhs_symbol == target_symbol and lhs_symbol is None:
+        return _parse_numeric_side(lhs)
+
+    return None
+
+
+def _parse_numeric_side(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None

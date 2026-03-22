@@ -20,6 +20,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
+from prototype.physics_quantities import (
+    canonicalize_horizontal_quantity_mapping,
+    canonicalize_horizontal_force_quantity_mapping,
+    canonicalize_vertical_quantity_mapping,
+    get_horizontal_force_canonical_symbol,
+    get_horizontal_canonical_symbol,
+    get_vertical_canonical_symbol,
+)
 from prototype.path_discovery.models import (
     DiscoveryStats,
     ExerciseCase,
@@ -60,7 +68,7 @@ def applicable_variants(
     quantity does NOT already exist in state (branch-local cycle rule)."""
     result: list[SkillVariant] = []
     for v in variants:
-        if state.has_all(v.needs) and not state.has(v.produces):
+        if _state_has_all(state, v.needs) and not _state_has(state, v.produces):
             result.append(v)
     return result
 
@@ -75,7 +83,7 @@ def apply_variant(
     Failures (division by zero, sqrt negative, NaN, inf) are silently skipped.
     """
     # Gather inputs
-    kwargs = {name: state.get(name) for name in variant.needs}
+    kwargs = {name: _state_get_value(state, name) for name in variant.needs}
 
     # Compute
     try:
@@ -105,6 +113,21 @@ def apply_variant(
     return new_state, step
 
 
+def _state_has(state: State, quantity: str) -> bool:
+    return state.has(quantity)
+
+
+def _state_has_all(
+    state: State,
+    quantities: tuple[str, ...] | list[str],
+) -> bool:
+    return all(_state_has(state, quantity) for quantity in quantities)
+
+
+def _state_get_value(state: State, quantity: str) -> float:
+    return state.get(quantity)
+
+
 # ---------------------------------------------------------------------------
 # BFS discovery
 # ---------------------------------------------------------------------------
@@ -129,7 +152,7 @@ def discover_paths(
     tree = PathTree(goal=goal, givens=dict(givens))
 
     # Edge case: goal already in givens
-    if initial_state.has(goal):
+    if _state_has(initial_state, goal):
         tree.paths.append(Path(steps=[], label="goal_in_givens"))
         tree.stats.successful_paths_found = tree.path_count
         return tree
@@ -165,7 +188,7 @@ def discover_paths(
             new_state, step = result
             new_steps = steps + [step]
 
-            if new_state.has(goal):
+            if _state_has(new_state, goal):
                 # Goal reached — store path, do NOT expand further
                 tree.paths.append(Path(steps=new_steps))
                 yielded_child_continuation = True
@@ -260,6 +283,46 @@ def filter_variants_for_scope(
     ]
 
 
+def _exercise_uses_horizontal_kinematics(exercise: ExerciseCase) -> bool:
+    """Return True when legacy scalar notation should be canonicalized at the boundary.
+
+    This compatibility lives at the exercise/discovery boundary only; the BFS
+    engine itself must use the exact symbols present in state.
+    """
+
+    if exercise.scenario_id == "kinematics_1d_const_accel":
+        return True
+
+    return any(
+        skill_code.startswith("kinematics.") and not skill_code.startswith("kinematics.vertical_")
+        for skill_code in exercise.allowed_skill_codes
+    )
+
+
+def _exercise_uses_vertical_kinematics(exercise: ExerciseCase) -> bool:
+    """Return True when legacy vertical surface notation should be canonicalized."""
+
+    if exercise.scenario_id == "vertical_throw_to_top":
+        return True
+
+    return any(
+        skill_code.startswith("kinematics.vertical_")
+        for skill_code in exercise.allowed_skill_codes
+    )
+
+
+def _exercise_uses_horizontal_dynamics(exercise: ExerciseCase) -> bool:
+    """Return True when horizontal net-force boundary canonicalization should apply."""
+
+    if exercise.scenario_id == "horizontal_rough_surface":
+        return True
+
+    return any(
+        skill_code.startswith("dynamics.")
+        for skill_code in exercise.allowed_skill_codes
+    )
+
+
 def discover_exercise_paths(
     exercise: ExerciseCase,
     variants: list[SkillVariant],
@@ -270,4 +333,18 @@ def discover_exercise_paths(
     Applies filter_variants_for_scope first, then delegates to discover_paths.
     """
     scoped = filter_variants_for_scope(variants, exercise)
-    return discover_paths(exercise.givens, exercise.goal, scoped, config=config)
+    givens = dict(exercise.givens)
+    goal = exercise.goal
+
+    if _exercise_uses_horizontal_dynamics(exercise):
+        givens = canonicalize_horizontal_force_quantity_mapping(givens)
+        goal = get_horizontal_force_canonical_symbol(goal)
+
+    if _exercise_uses_horizontal_kinematics(exercise):
+        givens = canonicalize_horizontal_quantity_mapping(givens)
+        goal = get_horizontal_canonical_symbol(goal)
+    elif _exercise_uses_vertical_kinematics(exercise):
+        givens = canonicalize_vertical_quantity_mapping(givens)
+        goal = get_vertical_canonical_symbol(goal)
+
+    return discover_paths(givens, goal, scoped, config=config)

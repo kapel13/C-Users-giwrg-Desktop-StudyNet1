@@ -14,6 +14,7 @@ It does NOT yet perform:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from prototype.recognizer.canonical_rules import (
     CanonicalRuleFamily,
@@ -113,13 +114,30 @@ def _extract_isolated_target_symbol(parsed: ParsedEquationResult) -> str | None:
     lhs = parsed.lhs_text.strip() if parsed.lhs_text is not None else ""
     rhs = parsed.rhs_text.strip() if parsed.rhs_text is not None else ""
 
-    lhs_isolated = lhs if lhs in ALLOWED_SYMBOL_NAMES else None
-    rhs_isolated = rhs if rhs in ALLOWED_SYMBOL_NAMES else None
+    lhs_isolated = _extract_plain_or_squared_symbol(lhs)
+    rhs_isolated = _extract_plain_or_squared_symbol(rhs)
+
+    # For school-style identity relations like "N = w", both sides are isolated.
+    # In that case prefer the LHS as the student's explicit solved target.
+    if lhs_isolated is not None and rhs_isolated is not None:
+        return lhs_isolated
 
     isolated = tuple(sym for sym in (lhs_isolated, rhs_isolated) if sym is not None)
     if len(isolated) != 1:
         return None
     return isolated[0]
+
+
+def _extract_plain_or_squared_symbol(text: str) -> str | None:
+    if text in ALLOWED_SYMBOL_NAMES:
+        return text
+
+    squared = re.fullmatch(r"([A-Za-z_][A-Za-z_0-9]*)\^2", text)
+    if squared is None:
+        return None
+
+    symbol = squared.group(1)
+    return symbol if symbol in ALLOWED_SYMBOL_NAMES else None
 
 
 def _variant_for_isolated_symbol(

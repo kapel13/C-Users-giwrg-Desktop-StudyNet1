@@ -15,6 +15,10 @@ from __future__ import annotations
 import pytest
 
 from prototype.recognizer.normalizer import normalize_line
+from prototype.recognizer.pattern_registry import (
+    get_future_canonical_synonym_map,
+    get_registered_canonical_symbols,
+)
 from prototype.recognizer.recognizer import SkillRecognizer
 
 
@@ -65,49 +69,49 @@ class TestFormulaRecognition:
         result = recognizer.recognize_text("t = (v - v0) / a")
         assert result.variant_chain == ["kin_vel_solve_t"]
 
-    def test_kin_vel_solve_v(self, recognizer):
+    def test_kin_vel_solve_vx(self, recognizer):
         result = recognizer.recognize_text("v = v0 + a*t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
-    def test_kin_vel_solve_v_swapped_side_parser_assisted(self, recognizer):
+    def test_kin_vel_solve_vx_swapped_side_parser_assisted(self, recognizer):
         result = recognizer.recognize_text("v0 + a*t = v")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
-    def test_kin_vel_solve_v0(self, recognizer):
+    def test_kin_vel_solve_vx0(self, recognizer):
         result = recognizer.recognize_text("v0 = v - a*t")
-        assert result.variant_chain == ["kin_vel_solve_v0"]
+        assert result.variant_chain == ["kin_vel_solve_vx0"]
 
     def test_kin_vel_solve_a(self, recognizer):
         result = recognizer.recognize_text("a = (v - v0) / t")
         assert result.variant_chain == ["kin_vel_solve_a"]
 
-    def test_kin_vsq_solve_s(self, recognizer):
+    def test_kin_vsq_solve_x(self, recognizer):
         result = recognizer.recognize_text("s = (v^2 - v0^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
-    def test_kin_vsq_solve_v(self, recognizer):
+    def test_kin_vsq_solve_vx(self, recognizer):
         result = recognizer.recognize_text("v = sqrt(v0^2 + 2*a*s)")
-        assert result.variant_chain == ["kin_vsq_solve_v"]
+        assert result.variant_chain == ["kin_vsq_solve_vx"]
 
-    def test_kin_vsq_solve_v0(self, recognizer):
+    def test_kin_vsq_solve_vx0(self, recognizer):
         result = recognizer.recognize_text("v0 = sqrt(v^2 - 2*a*s)")
-        assert result.variant_chain == ["kin_vsq_solve_v0"]
+        assert result.variant_chain == ["kin_vsq_solve_vx0"]
 
     def test_kin_vsq_solve_a(self, recognizer):
         result = recognizer.recognize_text("a = (v^2 - v0^2) / (2*s)")
         assert result.variant_chain == ["kin_vsq_solve_a"]
 
-    def test_kin_disp_solve_s(self, recognizer):
+    def test_kin_disp_solve_x(self, recognizer):
         result = recognizer.recognize_text("s = v0*t + (1/2)*a*t^2")
-        assert result.variant_chain == ["kin_disp_solve_s"]
+        assert result.variant_chain == ["kin_disp_solve_x"]
 
-    def test_kin_disp_solve_s_half(self, recognizer):
+    def test_kin_disp_solve_x_half(self, recognizer):
         result = recognizer.recognize_text("s = v0*t + 0.5*a*t^2")
-        assert result.variant_chain == ["kin_disp_solve_s"]
+        assert result.variant_chain == ["kin_disp_solve_x"]
 
-    def test_kin_avg_solve_s(self, recognizer):
+    def test_kin_avg_solve_x(self, recognizer):
         result = recognizer.recognize_text("s = ((v0 + v) / 2) * t")
-        assert result.variant_chain == ["kin_avg_solve_s"]
+        assert result.variant_chain == ["kin_avg_solve_x"]
 
     def test_kin_avg_solve_t(self, recognizer):
         result = recognizer.recognize_text("t = 2*s / (v0 + v)")
@@ -125,25 +129,69 @@ class TestFormulaRecognition:
         result = recognizer.recognize_text("g = v0^2 / (2*h)")
         assert result.variant_chain == ["energy_kp_solve_g"]
 
-    def test_kin_disp_solve_v0(self, recognizer):
+    def test_kin_vel_y_solve_t(self, recognizer):
+        result = recognizer.recognize_text("t = (v0 - v) / g")
+        assert result.variant_chain == ["kin_vel_y_solve_t"]
+
+    def test_kin_vel_y_solve_vy_swapped_legacy_surface_form(self, recognizer):
+        result = recognizer.recognize_text("v0 - g*t = v")
+        assert result.variant_chain == ["kin_vel_y_solve_vy"]
+
+    def test_kin_disp_y_solve_h(self, recognizer):
+        result = recognizer.recognize_text("h = v0*t - 0.5*g*t^2")
+        assert result.variant_chain == ["kin_disp_y_solve_h"]
+
+    def test_kin_disp_y_solve_h_swapped_legacy_surface_form(self, recognizer):
+        result = recognizer.recognize_text("v0*t - 0.5*g*t^2 = h")
+        assert result.variant_chain == ["kin_disp_y_solve_h"]
+
+    def test_kin_vsq_y_solve_h(self, recognizer):
+        result = recognizer.recognize_text("h = (v0^2 - v^2) / (2*g)")
+        assert result.variant_chain == ["kin_vsq_y_solve_h"]
+
+    def test_kin_vsq_y_solve_vy_legacy_squared_relation_form(self, recognizer):
+        result = recognizer.recognize_text("v^2 = v0^2 - 2*g*h")
+        assert result.variant_chain == ["kin_vsq_y_solve_vy"]
+
+    def test_kin_disp_solve_vx0(self, recognizer):
         result = recognizer.recognize_text("v0 = (s - (1/2)*a*t^2) / t")
-        assert result.variant_chain == ["kin_disp_solve_v0"]
+        assert result.variant_chain == ["kin_disp_solve_vx0"]
 
     def test_kin_disp_solve_a(self, recognizer):
         result = recognizer.recognize_text("a = 2*(s - v0*t) / t^2")
         assert result.variant_chain == ["kin_disp_solve_a"]
 
-    def test_kin_disp_solve_s_swapped_side_parser_assisted(self, recognizer):
+    def test_kin_disp_solve_x_swapped_side_parser_assisted(self, recognizer):
         result = recognizer.recognize_text("v0*t + 0.5*a*t^2 = s")
-        assert result.variant_chain == ["kin_disp_solve_s"]
+        assert result.variant_chain == ["kin_disp_solve_x"]
 
-    def test_kin_avg_solve_v0(self, recognizer):
+    def test_kin_avg_solve_vx0(self, recognizer):
         result = recognizer.recognize_text("v0 = 2*s/t - v")
-        assert result.variant_chain == ["kin_avg_solve_v0"]
+        assert result.variant_chain == ["kin_avg_solve_vx0"]
 
-    def test_kin_avg_solve_v(self, recognizer):
+    def test_kin_avg_solve_vx(self, recognizer):
         result = recognizer.recognize_text("v = 2*s/t - v0")
-        assert result.variant_chain == ["kin_avg_solve_v"]
+        assert result.variant_chain == ["kin_avg_solve_vx"]
+
+    def test_dyn_weight_solve_w(self, recognizer):
+        result = recognizer.recognize_text("w = m*g")
+        assert result.variant_chain == ["dyn_weight_solve_w"]
+
+    def test_dyn_normal_solve_N(self, recognizer):
+        result = recognizer.recognize_text("N = w")
+        assert result.variant_chain == ["dyn_normal_solve_N"]
+
+    def test_dyn_friction_solve_f(self, recognizer):
+        result = recognizer.recognize_text("f = mu*N")
+        assert result.variant_chain == ["dyn_friction_solve_f"]
+
+    def test_dyn_netf_solve_Fnet(self, recognizer):
+        result = recognizer.recognize_text("Fnet = Fapp - f")
+        assert result.variant_chain == ["dyn_netf_solve_Fnet"]
+
+    def test_dyn_n2_solve_a(self, recognizer):
+        result = recognizer.recognize_text("a = Fnet / m")
+        assert result.variant_chain == ["dyn_n2_solve_a"]
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +209,9 @@ class TestSynonymHandling:
         assert result.variant_chain == ["kin_vel_solve_t"]
 
     def test_u_in_velocity_formula(self, recognizer):
-        """v = u + a*t should match kin_vel_solve_v (u â†’ v0)."""
+        """v = u + a*t should match kin_vel_solve_vx (u â†’ v0)."""
         result = recognizer.recognize_text("v = u + a*t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_h_is_canonical_height_for_energy(self, recognizer):
         """h is the canonical height symbol for the energy shortcut."""
@@ -179,22 +227,54 @@ class TestSynonymHandling:
     def test_x_maps_to_s(self, recognizer):
         """x is a synonym for s."""
         result = recognizer.recognize_text("x = (v^2 - v0^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_d_maps_to_s(self, recognizer):
         """d is a synonym for s."""
         result = recognizer.recognize_text("d = (v^2 - v0^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_v_f_maps_to_v(self, recognizer):
         """v_f is a synonym for v (final velocity)."""
         result = recognizer.recognize_text("v_f = v0 + a*t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_v_i_maps_to_v0(self, recognizer):
         """v_i is a synonym for v0 (initial velocity)."""
         result = recognizer.recognize_text("v_i = v - a*t")
-        assert result.variant_chain == ["kin_vel_solve_v0"]
+        assert result.variant_chain == ["kin_vel_solve_vx0"]
+
+    def test_dynamics_surface_notations_are_supported_conservatively(self, recognizer):
+        text = "\n".join((
+            "W = mg",
+            "N = W",
+            "f = μN",
+            "F_net = F_app - f",
+            "a = F_net / m",
+        ))
+        result = recognizer.recognize_text(text)
+        assert result.variant_chain == [
+            "dyn_weight_solve_w",
+            "dyn_normal_solve_N",
+            "dyn_friction_solve_f",
+            "dyn_netf_solve_Fnet",
+            "dyn_n2_solve_a",
+        ]
+
+
+class TestFutureCanonicalGroundwork:
+    def test_registry_exposes_future_canonical_symbols(self):
+        assert {"vx", "vx0", "vy", "vy0", "v_mag", "x", "h", "theta"} <= (
+            get_registered_canonical_symbols()
+        )
+        future_map = get_future_canonical_synonym_map()
+        assert future_map["vx"] == ("vx",)
+        assert future_map["theta"] == ("theta", "θ")
+
+    def test_axis_specific_formula_matches_horizontal_velocity_rule(self, recognizer):
+        result = recognizer.recognize_text("vx = vx0 + a*t")
+        assert result.variant_chain == ["kin_vel_solve_vx"]
+        assert result.steps[0].kind == "formula"
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +332,7 @@ class TestLinking:
     def test_result_links_after_parser_assisted_formula_match(self, recognizer):
         text = "v0 + a*t = v\nv = 8"
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
         assert result.steps[0].status == "matched"
         assert result.steps[1].kind == "result"
         assert result.steps[1].status == "linked"
@@ -284,11 +364,11 @@ class TestLinking:
 
         # s formula at line 4
         assert result.steps[3].kind == "formula"
-        assert result.steps[3].produced == "s"
+        assert result.steps[3].produced == "x"
 
         # s substitution links to line 4
         assert result.steps[4].linked_to_line == 4
-        assert result.steps[4].produced == "s"
+        assert result.steps[4].produced == "x"
 
         # s result links to line 4
         assert result.steps[5].linked_to_line == 4
@@ -300,7 +380,7 @@ class TestLinking:
 
 class TestEndToEnd:
     def test_two_step_chain(self, recognizer):
-        """Full solution: find t then find s â†’ chain = [kin_vel_solve_t, kin_avg_solve_s]."""
+        """Full solution: find t then find x â†’ chain = [kin_vel_solve_t, kin_avg_solve_x]."""
         text = (
             "t = (v - v0) / a\n"
             "t = (0 - 20) / (-10)\n"
@@ -310,17 +390,17 @@ class TestEndToEnd:
             "s = 20"
         )
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_vel_solve_t", "kin_avg_solve_s"]
+        assert result.variant_chain == ["kin_vel_solve_t", "kin_avg_solve_x"]
 
     def test_one_step_vsq(self, recognizer):
-        """Direct v-squared solve â†’ chain = [kin_vsq_solve_s]."""
+        """Direct v-squared solve â†’ chain = [kin_vsq_solve_x]."""
         text = (
             "s = (v^2 - v0^2) / (2*a)\n"
             "s = (0^2 - 20^2) / (2*(-10))\n"
             "s = 20"
         )
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_energy_method(self, recognizer):
         """Energy method: h = v0^2 / (2*g)."""
@@ -343,7 +423,7 @@ class TestEndToEnd:
             "s = 20"
         )
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_vel_solve_t", "kin_avg_solve_s"]
+        assert result.variant_chain == ["kin_vel_solve_t", "kin_avg_solve_x"]
 
     def test_variant_chain_preserves_order(self, recognizer):
         """variant_chain must reflect the order formulas appear in text."""
@@ -352,7 +432,37 @@ class TestEndToEnd:
             "t = (v - v0) / a"
         )
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_avg_solve_s", "kin_vel_solve_t"]
+        assert result.variant_chain == ["kin_avg_solve_x", "kin_vel_solve_t"]
+
+    def test_dynamics_chain_recognized_in_order(self, recognizer):
+        text = (
+            "w = m*g\n"
+            "w = 10*10\n"
+            "w = 100\n"
+            "N = w\n"
+            "N = 100\n"
+            "f = mu*N\n"
+            "f = 0.3*100\n"
+            "f = 30\n"
+            "Fnet = Fapp - f\n"
+            "Fnet = 50 - 30\n"
+            "Fnet = 20\n"
+            "a = Fnet / m\n"
+            "a = 20 / 10\n"
+            "a = 2"
+        )
+        result = recognizer.recognize_text(text)
+        assert result.variant_chain == [
+            "dyn_weight_solve_w",
+            "dyn_normal_solve_N",
+            "dyn_friction_solve_f",
+            "dyn_netf_solve_Fnet",
+            "dyn_n2_solve_a",
+        ]
+        assert result.steps[1].status == "linked"
+        assert result.steps[2].status == "linked"
+        assert result.steps[-2].status == "linked"
+        assert result.steps[-1].status == "linked"
 
 
 # ---------------------------------------------------------------------------
@@ -363,17 +473,17 @@ class TestUnicodeInput:
     def test_unicode_squared_in_formula(self, recognizer):
         """v² should normalize to v^2 and match."""
         result = recognizer.recognize_text("s = (v\u00b2 - v0\u00b2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_unicode_middle_dot_in_formula(self, recognizer):
         """Middle dot · should normalize to * and match."""
         result = recognizer.recognize_text("v = v0 + a\u00b7t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_unicode_times_in_formula(self, recognizer):
         """× should normalize to * and match."""
         result = recognizer.recognize_text("v = v0 + a\u00d7t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_unicode_subscript_zero(self, recognizer):
         """vâ‚€ should normalize to v0 and match as v0 synonym."""
@@ -398,10 +508,10 @@ class TestUnicodeInput:
 class TestUNotV:
     """Comprehensive verification that u always maps to v0, never to v."""
 
-    def test_u_in_vsq_solve_s(self, recognizer):
+    def test_u_in_vsq_solve_x(self, recognizer):
         """s = (v^2 - u^2) / (2*a) â†’ u is v0."""
         result = recognizer.recognize_text("s = (v^2 - u^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_u_in_energy_formula(self, recognizer):
         """h = u^2 / (2*g) â†’ u is v0."""
@@ -411,27 +521,27 @@ class TestUNotV:
     def test_u_in_displacement_formula(self, recognizer):
         """s = u*t + (1/2)*a*t^2 â†’ u is v0."""
         result = recognizer.recognize_text("s = u*t + (1/2)*a*t^2")
-        assert result.variant_chain == ["kin_disp_solve_s"]
+        assert result.variant_chain == ["kin_disp_solve_x"]
 
     def test_u_substitution_links_to_v0_formula(self, recognizer):
         """u on LHS of substitution should link to v0-producing formula."""
         text = "v0 = v - a*t\nu = 30 - 5*3\nu = 15"
         result = recognizer.recognize_text(text)
-        assert result.steps[0].produced == "v0"
+        assert result.steps[0].produced == "vx0"
         assert result.steps[1].kind == "substitution"
-        assert result.steps[1].produced == "v0"
+        assert result.steps[1].produced == "vx0"
         assert result.steps[1].linked_to_line == 1
         assert result.steps[2].kind == "result"
-        assert result.steps[2].produced == "v0"
+        assert result.steps[2].produced == "vx0"
 
     def test_u_does_not_match_as_v(self, recognizer):
         """u should NOT match the v synonym group."""
-        # If u matched v: "u = v0 + a*t" â†’ kin_vel_solve_v
+        # If u matched v: "u = v0 + a*t" â†’ kin_vel_solve_vx
         # But u should match v0: "u = v0 + a*t" â†’ should NOT match
         # because that would be v0 = v0 + a*t which is not a valid pattern
         # (LHS and RHS both v0)
         result = recognizer.recognize_text("u = u + a*t")
-        # This should NOT match kin_vel_solve_v (u is v0, not v)
+        # This should NOT match kin_vel_solve_vx (u is v0, not v)
         # LHS=v0, pattern expects v = v0 + a*t â†’ LHS should be v, not v0
         assert result.variant_chain == []
         assert result.steps[0].kind == "unknown"
@@ -445,12 +555,12 @@ class TestDisplacementSynonyms:
     def test_delta_x_maps_to_s(self, recognizer):
         """\u0394x is a synonym for s."""
         result = recognizer.recognize_text("\u0394x = (v^2 - v0^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_delta_s_maps_to_s(self, recognizer):
         """\u0394s is a synonym for s."""
         result = recognizer.recognize_text("\u0394s = (v^2 - v0^2) / (2*a)")
-        assert result.variant_chain == ["kin_vsq_solve_s"]
+        assert result.variant_chain == ["kin_vsq_solve_x"]
 
     def test_h_in_energy_solve_v0(self, recognizer):
         """v0 = sqrt(2*g*h) uses the canonical height symbol."""
@@ -466,15 +576,15 @@ class TestNoVV0CrossMatch:
     """Ensure v and v0 synonym groups don't cross-match."""
 
     def test_v0_formula_does_not_match_v_pattern(self, recognizer):
-        """v0 = v0 + a*t should NOT match kin_vel_solve_v (which expects v = ...)."""
+        """v0 = v0 + a*t should NOT match kin_vel_solve_vx (which expects v = ...)."""
         result = recognizer.recognize_text("v0 = v0 + a*t")
         # v on LHS expected, but v0 doesn't match v synonym group
-        assert "kin_vel_solve_v" not in result.variant_chain
+        assert "kin_vel_solve_vx" not in result.variant_chain
 
     def test_v_formula_does_not_match_v0_pattern(self, recognizer):
-        """v = v - a*t should NOT match kin_vel_solve_v0 (which expects v0 = ...)."""
+        """v = v - a*t should NOT match kin_vel_solve_vx0 (which expects v0 = ...)."""
         result = recognizer.recognize_text("v = v - a*t")
-        assert "kin_vel_solve_v0" not in result.variant_chain
+        assert "kin_vel_solve_vx0" not in result.variant_chain
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +637,7 @@ class TestLinkingEdgeCases:
             "v = 15"
         )
         result = recognizer.recognize_text(text)
-        assert result.variant_chain == ["kin_vel_solve_v", "kin_vsq_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx", "kin_vsq_solve_vx"]
         # v = 15 should link to line 2 (most recent v formula)
         assert result.steps[2].kind == "result"
         assert result.steps[2].linked_to_line == 2
@@ -556,9 +666,9 @@ class TestLinkingEdgeCases:
 
 class TestCaseInsensitivity:
     def test_uppercase_formula_matches(self, recognizer):
-        """V = V0 + A*T should match kin_vel_solve_v (IGNORECASE)."""
+        """V = V0 + A*T should match kin_vel_solve_vx (IGNORECASE)."""
         result = recognizer.recognize_text("V = V0 + A*T")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_uppercase_result_links_correctly(self, recognizer):
         """Uppercase result should link to its formula, not be unknown."""
@@ -591,12 +701,12 @@ class TestSpacingVariations:
     def test_no_spaces(self, recognizer):
         """Formula with no spaces should still match."""
         result = recognizer.recognize_text("v=v0+a*t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_extra_spaces(self, recognizer):
         """Formula with extra spaces should still match."""
         result = recognizer.recognize_text("v  =  v0  +  a  *  t")
-        assert result.variant_chain == ["kin_vel_solve_v"]
+        assert result.variant_chain == ["kin_vel_solve_vx"]
 
     def test_mixed_spacing(self, recognizer):
         """Formula with mixed spacing should still match."""

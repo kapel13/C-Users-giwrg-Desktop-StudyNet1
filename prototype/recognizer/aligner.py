@@ -136,11 +136,12 @@ def align_student_trace_to_teacher_paths(
         for index, teacher_path in enumerate(teacher_paths)
     )
     best = max(candidates, key=_candidate_sort_key)
+    min_teacher_path_len = min(len(path) for path in teacher_paths)
 
     if best.is_exact:
         status = (
             ALIGNMENT_EXACT_MATCH
-            if best.teacher_path_index == 0
+            if len(best.teacher_variant_ids) == min_teacher_path_len
             else ALIGNMENT_VALID_ALTERNATIVE
         )
     elif best.matched_prefix_len == len(student_variant_ids) < len(best.teacher_variant_ids):

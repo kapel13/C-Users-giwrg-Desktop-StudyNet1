@@ -2,14 +2,14 @@
 Controlled prototype exercises for validating the BFS path discovery engine.
 
 Why these 11 fixtures:
-1. ex_vertical_throw_s   â€” multi-path branching, 1-step optimal + 2-step alternatives
+1. ex_vertical_throw_s   â€” multi-path vertical branching with dedicated vy/h/g canon
 2. ex_simple_velocity    â€” one-step baseline, sanity check
 3. ex_stopping_time      â€” different goal (t), multiple valid paths
 4. ex_find_acceleration  â€” tests that rules not leading to goal don't corrupt output
 5. ex_vertical_throw_t   â€” multi-goal scenario part 1 (same source, goal=t)
-6. ex_vertical_throw_s2  â€” multi-goal scenario part 2 (same source, goal=s)
+6. ex_vertical_throw_s2  â€” multi-goal scenario part 2 (same source, goal=h)
    (Multi-goal represented as two separate ExerciseCase entries, NOT a special engine API)
-7. ex_vertical_throw_with_g â€” vertical throw with g, energy path expected
+7. ex_vertical_throw_with_g â€” vertical throw with explicit g, energy path expected
 8. ex_dyn_rough_surface_find_a â€” full dynamics chain: wâ†’Nâ†’fâ†’Fnetâ†’a
 9. ex_dyn_find_Fapp â€” branch-merge dynamics
 10. ex_dyn_kinematics_displacement â€” cross-domain: dynamicsâ†’kinematics (composition)
@@ -17,7 +17,7 @@ Why these 11 fixtures:
 
 Scenario scoping:
 - Pure kinematics exercises use kinematics_1d_const_accel (no energy, no dynamics)
-- Vertical throw with g uses vertical_throw_to_top (kinematics + energy)
+- Vertical throw with g uses vertical_throw_to_top (energy-only for now)
 - Pure dynamics exercises use horizontal_rough_surface (no kinematics, no energy)
 - Cross-domain exercises (dynamics + kinematics) use horizontal_rough_surface as
   the base scenario, plus PACK_CONST_ACCEL_KINEMATICS via allowed_skill_codes.
@@ -34,35 +34,37 @@ from prototype.path_discovery.scenarios import PACK_CONST_ACCEL_KINEMATICS
 
 
 # ---------------------------------------------------------------------------
-# Exercise 1 â€” Vertical throw: find max height (s)
-# Givens: vâ‚€=20, a=-10, v=0. Goal: s.
-# Scenario: kinematics_1d_const_accel (g not in givens, energy can't fire)
-# Expected paths (kinematics only):
-#   [kin_vsq_solve_s]                          (1 step, optimal)
-#   [kin_vel_solve_t, kin_disp_solve_s]         (2 steps)
-#   [kin_vel_solve_t, kin_vsq_solve_s]          (2 steps, redundant t)
-#   [kin_vel_solve_t, kin_avg_solve_s]          (2 steps)
+# Exercise 1 â€” Vertical throw: find max height
+# Givens: vy0=20, g=10, vy=0. Goal: h.
+# Scenario: vertical_throw_to_top
+# Expected paths:
+#   [kin_vsq_y_solve_h]                         (1 step, optimal)
+#   [energy_kp_solve_h]                         (1 step, optimal)
+#   [kin_vel_y_solve_t, kin_disp_y_solve_h]    (2 steps)
+#   [kin_vel_y_solve_t, kin_vsq_y_solve_h]     (2 steps, redundant t)
+#   [kin_vel_y_solve_t, energy_kp_solve_h]     (2 steps, redundant t)
 # ---------------------------------------------------------------------------
 
 ex_vertical_throw_s = ExerciseCase(
     id="vertical_throw_s",
-    title="ÎšÎ±Ï„Î±ÎºÏŒÏÏ…Ï†Î· Î²Î¿Î»Î® â€” Î²ÏÎµÏ‚ Î¼Î­Î³Î¹ÏƒÏ„Î¿ ÏÏˆÎ¿Ï‚",
+    title="Κατακόρυφη βολή — βρες μέγιστο ύψος",
     description=(
-        "Î£ÏŽÎ¼Î± ÎµÎºÏ„Î¿Î¾ÎµÏÎµÏ„Î±Î¹ ÎºÎ±Ï„Î±ÎºÏŒÏÏ…Ï†Î± Î¼Îµ vâ‚€=20 m/s, a=-10 m/sÂ², "
-        "Ï„ÎµÎ»Î¹ÎºÎ® Ï„Î±Ï‡ÏÏ„Î·Ï„Î± v=0. Î’ÏÎµÏ‚ Ï„Î· Î¼ÎµÏ„Î±Ï„ÏŒÏ€Î¹ÏƒÎ· s."
+        "Σώμα εκτοξεύεται κατακόρυφα προς τα πάνω με vy0=20 m/s, g=10 m/s², "
+        "και στην κορυφή έχει vy=0. Βρες το μέγιστο ύψος h."
     ),
-    givens={"v0": 20.0, "a": -10.0, "v": 0.0},
-    goal="s",
+    givens={"vy0": 20.0, "g": 10.0, "vy": 0.0},
+    goal="h",
     expected_value=20.0,
     expected_path_signatures=[
-        "kin_vsq_solve_s",
-        "kin_vel_solve_t -> kin_disp_solve_s",
-        "kin_vel_solve_t -> kin_vsq_solve_s",
-        "kin_vel_solve_t -> kin_avg_solve_s",
+        "kin_vsq_y_solve_h",
+        "energy_kp_solve_h",
+        "kin_vel_y_solve_t -> kin_disp_y_solve_h",
+        "kin_vel_y_solve_t -> kin_vsq_y_solve_h",
+        "kin_vel_y_solve_t -> energy_kp_solve_h",
     ],
-    notes="Energy path (energy_kp_solve_h) appears only if g=10 is in givens. "
-          "Shortest path count without g: 1.",
-    scenario_id="kinematics_1d_const_accel",
+    notes="Dedicated vertical canon: vy0, vy, h, g. "
+          "Direct v-squared and energy height shortcuts are both optimal.",
+    scenario_id="vertical_throw_to_top",
 )
 
 
@@ -77,18 +79,18 @@ ex_vertical_throw_s = ExerciseCase(
 
 ex_simple_velocity = ExerciseCase(
     id="simple_velocity",
-    title="Î•Ï…Î¸ÏÎ³ÏÎ±Î¼Î¼Î· Î¿Î¼Î±Î»Î¬ ÎµÏ€Î¹Ï„Î±Ï‡Ï…Î½ÏŒÎ¼ÎµÎ½Î· â€” Î²ÏÎµÏ‚ Ï„ÎµÎ»Î¹ÎºÎ® Ï„Î±Ï‡ÏÏ„Î·Ï„Î±",
+    title="Ευθύγραμμη ομαλά επιταχυνόμενη — βρες τελική ταχύτητα",
     description=(
-        "Î‘Ï…Ï„Î¿ÎºÎ¯Î½Î·Ï„Î¿ Î¾ÎµÎºÎ¹Î½Î¬ Î±Ï€ÏŒ Î·ÏÎµÎ¼Î¯Î± (vâ‚€=0), a=2 m/sÂ², t=10 s. Î’ÏÎµÏ‚ v."
+        "Αυτοκίνητο ξεκινά από ηρεμία (v0=0), a=2 m/s², t=10 s. Βρες v."
     ),
     givens={"v0": 0.0, "a": 2.0, "t": 10.0},
     goal="v",
     expected_value=20.0,
     expected_path_signatures=[
-        "kin_vel_solve_v",
-        "kin_disp_solve_s -> kin_avg_solve_v",
-        "kin_disp_solve_s -> kin_vel_solve_v",
-        "kin_disp_solve_s -> kin_vsq_solve_v",
+        "kin_vel_solve_vx",
+        "kin_disp_solve_x -> kin_avg_solve_vx",
+        "kin_disp_solve_x -> kin_vel_solve_vx",
+        "kin_disp_solve_x -> kin_vsq_solve_vx",
     ],
     notes="Single-step optimal. Multi-step paths via displacement. "
           "Energy paths excluded by kinematics_1d_const_accel scope.",
@@ -106,17 +108,17 @@ ex_simple_velocity = ExerciseCase(
 
 ex_stopping_time = ExerciseCase(
     id="stopping_time",
-    title="Î§ÏÏŒÎ½Î¿Ï‚ Î±ÎºÎ¹Î½Î·Ï„Î¿Ï€Î¿Î¯Î·ÏƒÎ·Ï‚",
+    title="Χρόνος ακινητοποίησης",
     description=(
-        "Î£ÏŽÎ¼Î± ÎºÎ¹Î½ÎµÎ¯Ï„Î±Î¹ Î¼Îµ vâ‚€=10 m/s, a=-2 m/sÂ². Î ÏŒÏ„Îµ ÏƒÏ„Î±Î¼Î±Ï„Î¬ (v=0);"
+        "Σώμα κινείται με v0=10 m/s, a=-2 m/s². Πότε σταματά (v=0);"
     ),
     givens={"v0": 10.0, "a": -2.0, "v": 0.0},
     goal="t",
     expected_value=5.0,
     expected_path_signatures=[
         "kin_vel_solve_t",
-        "kin_vsq_solve_s -> kin_avg_solve_t",
-        "kin_vsq_solve_s -> kin_vel_solve_t",
+        "kin_vsq_solve_x -> kin_avg_solve_t",
+        "kin_vsq_solve_x -> kin_vel_solve_t",
     ],
     notes="Multiple paths expected â€” e.g. via v_squaredâ†’s then avg_velocityâ†’t. "
           "Energy paths excluded by kinematics_1d_const_accel scope.",
@@ -134,18 +136,18 @@ ex_stopping_time = ExerciseCase(
 
 ex_find_acceleration = ExerciseCase(
     id="find_acceleration",
-    title="Î’ÏÎµÏ‚ ÎµÏ€Î¹Ï„Î¬Ï‡Ï…Î½ÏƒÎ·",
+    title="Βρες επιτάχυνση",
     description=(
-        "Î£ÏŽÎ¼Î±: vâ‚€=10 m/s, v=30 m/s, t=5 s. Î’ÏÎµÏ‚ Ï„Î·Î½ ÎµÏ€Î¹Ï„Î¬Ï‡Ï…Î½ÏƒÎ·."
+        "Σώμα: v0=10 m/s, v=30 m/s, t=5 s. Βρες την επιτάχυνση."
     ),
     givens={"v0": 10.0, "v": 30.0, "t": 5.0},
     goal="a",
     expected_value=4.0,
     expected_path_signatures=[
         "kin_vel_solve_a",
-        "kin_avg_solve_s -> kin_disp_solve_a",
-        "kin_avg_solve_s -> kin_vel_solve_a",
-        "kin_avg_solve_s -> kin_vsq_solve_a",
+        "kin_avg_solve_x -> kin_disp_solve_a",
+        "kin_avg_solve_x -> kin_vel_solve_a",
+        "kin_avg_solve_x -> kin_vsq_solve_a",
     ],
     notes="Some rules (avg_velâ†’s, etc.) fire but don't lead directly to a. "
           "Engine should still find the 1-step path. "
@@ -156,80 +158,72 @@ ex_find_acceleration = ExerciseCase(
 
 # ---------------------------------------------------------------------------
 # Exercise 5a & 5b â€” Multi-goal scenario (two Î¶Î·Ï„Î¿ÏÎ¼ÎµÎ½Î±)
-# Source: vâ‚€=30, a=-10, v=0.
-# Goal A: t (Ï‡ÏÏŒÎ½Î¿Ï‚), Goal B: s (Î±Ï€ÏŒÏƒÏ„Î±ÏƒÎ·).
-# Scenario: kinematics_1d_const_accel
+# Source: vy0=30, g=10, vy=0.
+# Goal A: t (Ï‡ÏÏŒÎ½Î¿Ï‚), Goal B: h (Î¼Î­Î³Î¹ÏƒÏ„Î¿ ÏÏˆÎ¿Ï‚).
+# Scenario: vertical_throw_to_top
 # Represented as two separate ExerciseCase entries.
 # ---------------------------------------------------------------------------
 
 ex_multi_goal_t = ExerciseCase(
     id="multi_goal_t",
-    title="Î”ÏÎ¿ Î¶Î·Ï„Î¿ÏÎ¼ÎµÎ½Î± â€” (Î±) Ï‡ÏÏŒÎ½Î¿Ï‚",
+    title="Δύο ζητούμενα — (α) χρόνος",
     description=(
-        "vâ‚€=30 m/s, a=-10 m/sÂ², v=0. "
-        "Î’ÏÎµÏ‚ Ï„Î¿Î½ Ï‡ÏÏŒÎ½Î¿ Î¼Î­Ï‡ÏÎ¹ Î½Î± ÏƒÏ„Î±Î¼Î±Ï„Î®ÏƒÎµÎ¹."
+        "vy0=30 m/s, g=10 m/s², vy=0. "
+        "Βρες τον χρόνο μέχρι να σταματήσει."
     ),
-    givens={"v0": 30.0, "a": -10.0, "v": 0.0},
+    givens={"vy0": 30.0, "g": 10.0, "vy": 0.0},
     goal="t",
     expected_value=3.0,
     expected_path_signatures=[
-        "kin_vel_solve_t",
-        "kin_vsq_solve_s -> kin_avg_solve_t",
-        "kin_vsq_solve_s -> kin_vel_solve_t",
+        "kin_vel_y_solve_t",
+        "kin_vsq_y_solve_h -> kin_vel_y_solve_t",
+        "energy_kp_solve_h -> kin_vel_y_solve_t",
     ],
-    notes="Part (Î±) of two-part problem. "
-          "Energy paths excluded by kinematics_1d_const_accel scope.",
-    scenario_id="kinematics_1d_const_accel",
+    notes="Part (Î±) of a dedicated vertical two-goal problem.",
+    scenario_id="vertical_throw_to_top",
 )
 
 ex_multi_goal_s = ExerciseCase(
     id="multi_goal_s",
-    title="Î”ÏÎ¿ Î¶Î·Ï„Î¿ÏÎ¼ÎµÎ½Î± â€” (Î²) Î±Ï€ÏŒÏƒÏ„Î±ÏƒÎ·",
+    title="Δύο ζητούμενα — (β) μέγιστο ύψος",
     description=(
-        "vâ‚€=30 m/s, a=-10 m/sÂ², v=0. "
-        "Î’ÏÎµÏ‚ Ï„Î·Î½ Î±Ï€ÏŒÏƒÏ„Î±ÏƒÎ· Ï€Î¿Ï… Î´Î¹Î¬Î½Ï…ÏƒÎµ."
+        "vy0=30 m/s, g=10 m/s², vy=0. "
+        "Βρες το μέγιστο ύψος h."
     ),
-    givens={"v0": 30.0, "a": -10.0, "v": 0.0},
-    goal="s",
+    givens={"vy0": 30.0, "g": 10.0, "vy": 0.0},
+    goal="h",
     expected_value=45.0,
     expected_path_signatures=[
-        "kin_vsq_solve_s",
-        "kin_vel_solve_t -> kin_disp_solve_s",
-        "kin_vel_solve_t -> kin_avg_solve_s",
-        "kin_vel_solve_t -> kin_vsq_solve_s",
+        "kin_vsq_y_solve_h",
+        "energy_kp_solve_h",
+        "kin_vel_y_solve_t -> kin_disp_y_solve_h",
+        "kin_vel_y_solve_t -> kin_vsq_y_solve_h",
+        "kin_vel_y_solve_t -> energy_kp_solve_h",
     ],
-    notes="Part (Î²) of two-part problem. Same givens, different goal.",
-    scenario_id="kinematics_1d_const_accel",
+    notes="Part (Î²) of two-part problem. Same vertical givens, different goal.",
+    scenario_id="vertical_throw_to_top",
 )
 
 
 # ---------------------------------------------------------------------------
 # Exercise with energy path (g explicitly provided)
-# Scenario: vertical_throw_to_top (kinematics + energy shortcut)
+# Scenario: vertical_throw_to_top (minimal givens => direct energy path)
 # ---------------------------------------------------------------------------
 
 ex_vertical_throw_with_g = ExerciseCase(
     id="vertical_throw_with_g",
-    title="ÎšÎ±Ï„Î±ÎºÏŒÏÏ…Ï†Î· Î²Î¿Î»Î® Î¼Îµ g â€” ÎµÎ½ÎµÏÎ³ÎµÎ¹Î±ÎºÎ® Î¼Î­Î¸Î¿Î´Î¿Ï‚",
+    title="Κατακόρυφη βολή με g — ενεργειακή μέθοδος",
     description=(
-        "vâ‚€=20 m/s, a=-10 m/sÂ², v=0, g=10 m/sÂ². Î’ÏÎµÏ‚ s. "
-        "Î— ÎµÎ½ÎµÏÎ³ÎµÎ¹Î±ÎºÎ® Î¼Î­Î¸Î¿Î´Î¿Ï‚ Ï€ÏÎ­Ï€ÎµÎ¹ Î½Î± ÎµÎ¼Ï†Î±Î½Î¹ÏƒÏ„ÎµÎ¯ Ï‰Ï‚ valid path."
+        "vy0=20 m/s, g=10 m/s². Βρες h. "
+        "Η ενεργειακή μέθοδος πρέπει να εμφανιστεί ως valid path."
     ),
-    givens={"v0": 20.0, "a": -10.0, "v": 0.0, "g": 10.0},
+    givens={"vy0": 20.0, "g": 10.0},
     goal="h",
     expected_value=20.0,
     expected_path_signatures=[
         "energy_kp_solve_h",
-        "kin_vel_solve_t -> energy_kp_solve_h",
-        "kin_vsq_solve_s -> energy_kp_solve_h",
-        "kin_vel_solve_t -> kin_disp_solve_s -> energy_kp_solve_h",
-        "kin_vel_solve_t -> kin_vsq_solve_s -> energy_kp_solve_h",
-        "kin_vel_solve_t -> kin_avg_solve_s -> energy_kp_solve_h",
-        "kin_vsq_solve_s -> kin_vel_solve_t -> energy_kp_solve_h",
-        "kin_vsq_solve_s -> kin_avg_solve_t -> energy_kp_solve_h",
     ],
-    notes="Energy path appears because g is explicitly provided "
-          "and scenario allows energy.kinetic_potential.",
+    notes="Minimal canonical vertical givens keep the teacher tree focused on the direct energy path.",
     scenario_id="vertical_throw_to_top",
 )
 
@@ -244,10 +238,10 @@ ex_vertical_throw_with_g = ExerciseCase(
 
 ex_dyn_rough_surface_find_a = ExerciseCase(
     id="dyn_rough_surface_find_a",
-    title="Î”Ï…Î½Î±Î¼Î¹ÎºÎ® â€” Ï„ÏÎ±Ï‡ÎµÎ¯Î± ÎµÏ€Î¹Ï†Î¬Î½ÎµÎ¹Î±, Î²ÏÎµÏ‚ ÎµÏ€Î¹Ï„Î¬Ï‡Ï…Î½ÏƒÎ·",
+    title="Δυναμική — τραχεία επιφάνεια, βρες επιτάχυνση",
     description=(
-        "Î£ÏŽÎ¼Î± m=10 kg ÏƒÎµ Ï„ÏÎ±Ï‡ÎµÎ¯Î± Î¿ÏÎ¹Î¶ÏŒÎ½Ï„Î¹Î± ÎµÏ€Î¹Ï†Î¬Î½ÎµÎ¹Î± (Î¼=0.3, g=10 m/sÂ²). "
-        "Î‘ÏƒÎºÎµÎ¯Ï„Î±Î¹ Fapp=50 N. Î’ÏÎµÏ‚ Ï„Î·Î½ ÎµÏ€Î¹Ï„Î¬Ï‡Ï…Î½ÏƒÎ· a."
+        "Σώμα m=10 kg σε τραχεία οριζόντια επιφάνεια (μ=0.3, g=10 m/s²). "
+        "Ασκείται Fapp=50 N. Βρες την επιτάχυνση a."
     ),
     givens={"m": 10.0, "g": 10.0, "mu": 0.3, "Fapp": 50.0},
     goal="a",
@@ -270,10 +264,10 @@ ex_dyn_rough_surface_find_a = ExerciseCase(
 
 ex_dyn_find_Fapp = ExerciseCase(
     id="dyn_find_Fapp",
-    title="Î”Ï…Î½Î±Î¼Î¹ÎºÎ® â€” Î²ÏÎµÏ‚ Î±ÏƒÎºÎ¿ÏÎ¼ÎµÎ½Î· Î´ÏÎ½Î±Î¼Î·",
+    title="Δυναμική — βρες ασκούμενη δύναμη",
     description=(
-        "Î£ÏŽÎ¼Î± m=5 kg, a=4 m/sÂ², g=10 m/sÂ², Î¼=0.2. "
-        "Î’ÏÎµÏ‚ Ï„Î· Î´ÏÎ½Î±Î¼Î· Fapp Ï€Î¿Ï… Î±ÏƒÎºÎµÎ¯Ï„Î±Î¹."
+        "Σώμα m=5 kg, a=4 m/s², g=10 m/s², μ=0.2. "
+        "Βρες τη δύναμη Fapp που ασκείται."
     ),
     givens={"m": 5.0, "a": 4.0, "g": 10.0, "mu": 0.2},
     goal="Fapp",
@@ -302,19 +296,19 @@ ex_dyn_find_Fapp = ExerciseCase(
 
 ex_dyn_kinematics_displacement = ExerciseCase(
     id="dyn_kinematics_displacement",
-    title="Î”Ï…Î½Î±Î¼Î¹ÎºÎ® â†’ ÎšÎ¹Î½Î·Î¼Î±Ï„Î¹ÎºÎ® â€” Î²ÏÎµÏ‚ Î¼ÎµÏ„Î±Ï„ÏŒÏ€Î¹ÏƒÎ·",
+    title="Δυναμική -> Κινηματική — βρες μετατόπιση",
     description=(
-        "Î£ÏŽÎ¼Î± m=10 kg, Ï„ÏÎ¹Î²Î® f=40 N, Fapp=80 N, vâ‚€=0, t=5 s. "
-        "Î’ÏÎµÏ‚ Ï„Î· Î¼ÎµÏ„Î±Ï„ÏŒÏ€Î¹ÏƒÎ· s."
+        "Σώμα m=10 kg, τριβή f=40 N, Fapp=80 N, v0=0, t=5 s. "
+        "Βρες τη μετατόπιση s."
     ),
     givens={"f": 40.0, "Fapp": 80.0, "m": 10.0, "v0": 0.0, "t": 5.0},
     goal="s",
     expected_value=50.0,
     expected_path_signatures=[
-        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_disp_solve_s",
-        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_v -> kin_disp_solve_s",
-        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_v -> kin_vsq_solve_s",
-        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_v -> kin_avg_solve_s",
+        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_disp_solve_x",
+        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_vx -> kin_disp_solve_x",
+        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_vx -> kin_vsq_solve_x",
+        "dyn_netf_solve_Fnet -> dyn_n2_solve_a -> kin_vel_solve_vx -> kin_avg_solve_x",
     ],
     notes="Cross-domain via composition: base scenario horizontal_rough_surface "
           "plus kinematics pack. Not a first-class mixed scenario. "
@@ -333,10 +327,10 @@ ex_dyn_kinematics_displacement = ExerciseCase(
 
 ex_dyn_find_mu = ExerciseCase(
     id="dyn_find_mu",
-    title="Î”Ï…Î½Î±Î¼Î¹ÎºÎ® â€” Î²ÏÎµÏ‚ ÏƒÏ…Î½Ï„ÎµÎ»ÎµÏƒÏ„Î® Ï„ÏÎ¹Î²Î®Ï‚",
+    title="Δυναμική — βρες συντελεστή τριβής",
     description=(
-        "Î£ÏŽÎ¼Î± m=8 kg, Fapp=60 N, a=5 m/sÂ², g=10 m/sÂ². "
-        "Î’ÏÎµÏ‚ Ï„Î¿Î½ ÏƒÏ…Î½Ï„ÎµÎ»ÎµÏƒÏ„Î® Ï„ÏÎ¹Î²Î®Ï‚ Î¼."
+        "Σώμα m=8 kg, Fapp=60 N, a=5 m/s², g=10 m/s². "
+        "Βρες τον συντελεστή τριβής μ."
     ),
     givens={"m": 8.0, "g": 10.0, "Fapp": 60.0, "a": 5.0},
     goal="mu",

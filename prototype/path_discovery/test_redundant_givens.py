@@ -28,21 +28,21 @@ def run_exercise(exercise: ExerciseCase):
 
 
 def test_vertical_throw_extra_g_unlocks_energy_shortcut():
-    """Adding g unlocks h-based energy detours that do not exist in the lean version."""
+    """Adding g unlocks the direct energy path without horizontalized detours."""
     lean = ExerciseCase(
         id="lean_vertical_s",
         title="",
         description="",
-        givens={"v0": 20.0, "a": -10.0, "v": 0.0},
-        goal="s",
+        givens={"v0": 20.0, "v": 0.0},
+        goal="h",
         scenario_id="vertical_throw_to_top",
     )
     enriched = ExerciseCase(
         id="enriched_vertical_s",
         title="",
         description="",
-        givens={"v0": 20.0, "a": -10.0, "v": 0.0, "g": 10.0},
-        goal="s",
+        givens={"v0": 20.0, "v": 0.0, "g": 10.0},
+        goal="h",
         scenario_id="vertical_throw_to_top",
     )
 
@@ -52,9 +52,12 @@ def test_vertical_throw_extra_g_unlocks_energy_shortcut():
     lean_signatures = {path.signature for path in lean_tree.paths}
     enriched_signatures = {path.signature for path in enriched_tree.paths}
 
-    assert not any("energy_kp_solve_h" in signature for signature in lean_signatures)
-    assert any("energy_kp_solve_h" in signature for signature in enriched_signatures)
-    assert "kin_vel_solve_t -> energy_kp_solve_h -> kin_disp_solve_s" in enriched_signatures
+    assert lean_signatures == set()
+    assert "energy_kp_solve_h" in enriched_signatures
+    assert all(
+        "vx" not in signature and "x" not in signature
+        for signature in enriched_signatures
+    )
     assert enriched_tree.path_count > lean_tree.path_count
 
 
@@ -158,14 +161,14 @@ def test_mixed_displacement_extra_acceleration_unlocks_pure_kinematics_methods()
     lean_signatures = {path.signature for path in lean_tree.paths}
     enriched_signatures = {path.signature for path in enriched_tree.paths}
 
-    assert "kin_disp_solve_s" not in lean_signatures
-    assert "kin_disp_solve_s" in enriched_signatures
-    assert "kin_vel_solve_v -> kin_avg_solve_s" in enriched_signatures
+    assert "kin_disp_solve_x" not in lean_signatures
+    assert "kin_disp_solve_x" in enriched_signatures
+    assert "kin_vel_solve_vx -> kin_avg_solve_x" in enriched_signatures
     assert enriched_tree.path_count > lean_tree.path_count
 
 
-def test_vertical_reverse_h_input_stays_energy_only():
-    """Adding kinematics givens should not bridge h back into s-based reverse methods."""
+def test_vertical_reverse_h_input_stays_energy_only_with_irrelevant_extra_givens():
+    """Adding irrelevant extra givens should not invent non-vertical reverse methods."""
     lean = ExerciseCase(
         id="lean_vertical_v0",
         title="",
@@ -178,7 +181,7 @@ def test_vertical_reverse_h_input_stays_energy_only():
         id="enriched_vertical_v0",
         title="",
         description="",
-        givens={"h": 20.0, "g": 10.0, "a": -10.0, "v": 0.0},
+        givens={"h": 20.0, "g": 10.0, "m": 2.0, "Fapp": 5.0},
         goal="v0",
         scenario_id="vertical_throw_to_top",
     )

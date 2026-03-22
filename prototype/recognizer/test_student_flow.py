@@ -5,7 +5,7 @@ from prototype.recognizer.recognizer import SkillRecognizer
 from prototype.recognizer.trace_builder import build_student_linear_trace_from_recognition
 
 
-def test_parser_assisted_opening_formula_survives_restated_given_and_keeps_solve_v():
+def test_parser_assisted_opening_formula_survives_restated_given_and_keeps_solve_vx():
     recognizer = SkillRecognizer()
     text = "\n".join((
         "v0 + a*t = v",
@@ -17,10 +17,10 @@ def test_parser_assisted_opening_formula_survives_restated_given_and_keeps_solve
     blocks = build_formula_blocks(result)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["kin_vel_solve_v"]
+    assert result.variant_chain == ["kin_vel_solve_vx"]
     assert len(blocks) == 1
-    assert blocks[0].effective_variant_id == "kin_vel_solve_v"
-    assert trace.variant_ids == ("kin_vel_solve_v",)
+    assert blocks[0].effective_variant_id == "kin_vel_solve_vx"
+    assert trace.variant_ids == ("kin_vel_solve_vx",)
     assert trace.steps[0].source_line_nos == (1, 2, 3)
 
 
@@ -37,7 +37,7 @@ def test_parser_assisted_general_relation_plus_same_family_rewrite_becomes_one_t
     blocks = build_formula_blocks(result)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["kin_vel_solve_v", "kin_vel_solve_a"]
+    assert result.variant_chain == ["kin_vel_solve_vx", "kin_vel_solve_a"]
     assert len(blocks) == 1
     assert blocks[0].line_nos == (1, 2, 3, 4)
     assert blocks[0].effective_variant_id == "kin_vel_solve_a"
@@ -57,9 +57,9 @@ def test_mixed_parser_and_regex_formula_families_produce_ordered_trace():
     blocks = build_formula_blocks(result)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["dyn_n2_solve_Fnet", "kin_avg_solve_s"]
+    assert result.variant_chain == ["dyn_n2_solve_Fnet", "kin_avg_solve_x"]
     assert len(blocks) == 2
-    assert trace.variant_ids == ("dyn_n2_solve_Fnet", "kin_avg_solve_s")
+    assert trace.variant_ids == ("dyn_n2_solve_Fnet", "kin_avg_solve_x")
     assert trace.skill_codes == ("dynamics.newton2", "kinematics.avg_velocity")
     assert trace.steps[0].source_line_nos == (1,)
     assert trace.steps[1].source_line_nos == (2, 3, 4)
@@ -75,8 +75,8 @@ def test_regex_only_family_still_recognizes_after_parser_integration():
     result = recognizer.recognize_text(text)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["kin_vsq_solve_s"]
-    assert trace.variant_ids == ("kin_vsq_solve_s",)
+    assert result.variant_chain == ["kin_vsq_solve_x"]
+    assert trace.variant_ids == ("kin_vsq_solve_x",)
     assert trace.skill_codes == ("kinematics.v_squared",)
 
 
@@ -90,10 +90,10 @@ def test_synonym_based_regex_fallback_still_works_after_parser_integration():
     result = recognizer.recognize_text(text)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["kin_vel_solve_v"]
+    assert result.variant_chain == ["kin_vel_solve_vx"]
     assert result.steps[1].kind == "result"
     assert result.steps[1].linked_to_line == 1
-    assert trace.variant_ids == ("kin_vel_solve_v",)
+    assert trace.variant_ids == ("kin_vel_solve_vx",)
 
 
 def test_parser_assisted_displacement_rewrite_collapses_to_one_trace_step():
@@ -109,7 +109,7 @@ def test_parser_assisted_displacement_rewrite_collapses_to_one_trace_step():
     blocks = build_formula_blocks(result)
     trace = build_student_linear_trace_from_recognition(result)
 
-    assert result.variant_chain == ["kin_disp_solve_s", "kin_disp_solve_a"]
+    assert result.variant_chain == ["kin_disp_solve_x", "kin_disp_solve_a"]
     assert len(blocks) == 1
     assert blocks[0].line_nos == (1, 2, 3, 4)
     assert blocks[0].effective_variant_id == "kin_disp_solve_a"
@@ -134,7 +134,7 @@ def test_completed_same_family_step_stays_separate_from_later_same_family_step()
     trace = build_student_linear_trace_from_recognition(result)
 
     assert result.variant_chain == [
-        "kin_vel_solve_v",
+        "kin_vel_solve_vx",
         "kin_vel_solve_a",
         "kin_vel_solve_t",
     ]
@@ -165,13 +165,13 @@ def test_three_block_mixed_student_flow_keeps_parser_and_regex_order():
     assert result.variant_chain == [
         "dyn_n2_solve_Fnet",
         "kin_vel_solve_t",
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
     ]
     assert len(blocks) == 3
     assert trace.variant_ids == (
         "dyn_n2_solve_Fnet",
         "kin_vel_solve_t",
-        "kin_avg_solve_s",
+        "kin_avg_solve_x",
     )
     assert trace.skill_codes == (
         "dynamics.newton2",

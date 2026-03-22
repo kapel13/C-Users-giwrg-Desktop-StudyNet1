@@ -37,10 +37,10 @@ def test_student_step_accepts_pipeline_enrichment_fields():
         line_type=LINE_TYPE_EQUATION,
         parsed_ok=True,
         parsed_equation="Eq(v - v0, a*t)",
-        canonical_equation="v - v0 - a*t",
+        canonical_equation="vx - vx0 - a*t",
         symbols_found=("v", "v0", "a", "t"),
-        canonical_symbols=("v", "v0", "a", "t"),
-        matched_rule_id="kin_vel_solve_v",
+        canonical_symbols=("vx", "vx0", "a", "t"),
+        matched_rule_id="kin_vel_solve_vx",
         matched_rule_family="kinematics.velocity",
         confidence=0.95,
         notes=("exact symbolic match",),
@@ -48,7 +48,7 @@ def test_student_step_accepts_pipeline_enrichment_fields():
 
     assert step.line_type == LINE_TYPE_EQUATION
     assert step.parsed_ok is True
-    assert step.matched_rule_id == "kin_vel_solve_v"
+    assert step.matched_rule_id == "kin_vel_solve_vx"
     assert step.matched_rule_family == "kinematics.velocity"
     assert step.notes == ("exact symbolic match",)
 
