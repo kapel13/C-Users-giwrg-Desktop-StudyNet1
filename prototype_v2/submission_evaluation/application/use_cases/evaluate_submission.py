@@ -26,10 +26,20 @@ def _is_composed_match(step: StepMatchFeedback) -> bool:
     return step.status == "matched" and not step.match_variant_ids and len(step.teacher_variant_ids) > 1
 
 
+def _has_effective_target_shift(step: StepMatchFeedback) -> bool:
+    return (
+        step.status == "matched"
+        and bool(step.effective_variant_id)
+        and step.effective_variant_id != step.variant_id
+    )
+
+
 def _line_message(step: StepMatchFeedback) -> str:
     label = _line_label(step.index)
 
     if step.status == "matched":
+        if _has_effective_target_shift(step):
+            return f"Η {label} είναι σωστή και τελικά χρησιμοποιήθηκε για να βρεθεί άλλο ζητούμενο της ίδιας σχέσης."
         if _is_relation_match(step):
             return f"Η {label} είναι σωστή ως αλγεβρικά ισοδύναμη μορφή."
         if _is_composed_match(step):
@@ -39,6 +49,9 @@ def _line_message(step: StepMatchFeedback) -> str:
         return f"Η {label} αναγνωρίστηκε, αλλά αποκλίνει από το αναμενόμενο μονοπάτι εδώ."
     if step.status == "after_divergence":
         return f"Η {label} δεν αξιολογήθηκε περαιτέρω επειδή έχει ήδη προηγηθεί απόκλιση."
+    if step.status == "supporting":
+        linked_label = _line_label(step.linked_to_step_index) if step.linked_to_step_index is not None else "σχετικής γραμμής"
+        return f"Η {label} αξιοποιήθηκε ως ενδιάμεσο βήμα που στηρίζει την {linked_label}."
     if step.status == "unrecognized":
         return f"Η {label} δεν αναγνωρίστηκε ακόμη."
 
@@ -54,12 +67,13 @@ def _problem_suffix(result: MatchResult) -> str:
 def _summary_message(result: MatchResult) -> str:
     relation_lines = sum(1 for step in result.step_feedback if _is_relation_match(step))
     composed_lines = sum(1 for step in result.step_feedback if _is_composed_match(step))
+    target_shift_lines = sum(1 for step in result.step_feedback if _has_effective_target_shift(step))
 
     if result.match_kind == "exact":
-        if relation_lines or composed_lines:
+        if relation_lines or composed_lines or target_shift_lines:
             return (
                 "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι. "
-                "Αναγνωρίστηκαν σωστά και ισοδύναμες ή συμπτυγμένες γραφές."
+                "Αναγνωρίστηκαν σωστά και ισοδύναμες, συμπτυγμένες ή block-level ερμηνευμένες γραφές."
             )
         return "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι."
     if result.match_kind == "prefix":

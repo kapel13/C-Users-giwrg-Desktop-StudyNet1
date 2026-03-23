@@ -6,6 +6,7 @@ from prototype_v2.exercise.fixtures.physics_horizontal_launch import (
     horizontal_launch_find_dt,
 )
 from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
+    find_acceleration_from_velocity_change,
     find_dx_via_average_velocity,
     find_dx_via_direct_displacement,
     simple_velocity_find_vx,
@@ -222,6 +223,51 @@ def test_submission_matcher_accepts_relation_level_1d_velocity_form_for_time_goa
     assert result.step_feedback[0].teacher_variant_ids == ("kin_vel_x_solve_dt_p0_p1",)
 
 
+def test_submission_matcher_keeps_base_and_effective_variant_when_support_lines_show_a_real_solve_trail():
+    path_tree = discover_paths(
+        find_acceleration_from_velocity_change,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vx = vx0 + ax*t\n30 = 10 + a*5\na = 4",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == ("kin_vel_x_solve_ax_p0_p1",)
+    assert result.reference_path_signature == "kin_vel_x_solve_ax_p0_p1"
+    assert tuple(step.status for step in result.step_feedback) == ("matched", "supporting", "supporting")
+    assert result.step_feedback[0].variant_id == "kin_vel_x_solve_vx_p1"
+    assert result.step_feedback[0].effective_variant_id == "kin_vel_x_solve_ax_p0_p1"
+    assert result.step_feedback[0].effective_produces == "ax_p0_p1_b1"
+    assert result.step_feedback[0].teacher_variant_ids == ("kin_vel_x_solve_ax_p0_p1",)
+    assert result.step_feedback[1].linked_to_step_index == 1
+    assert result.step_feedback[2].linked_to_step_index == 1
+
+
+def test_submission_matcher_does_not_promote_to_new_target_from_bare_numeric_result_only():
+    path_tree = discover_paths(
+        find_acceleration_from_velocity_change,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vx = vx0 + ax*t\na = 4",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is False
+    assert result.match_kind == "unrecognized"
+    assert result.expanded_variant_ids == ("kin_vel_x_solve_vx_p1",)
+    assert tuple(step.status for step in result.step_feedback) == ("diverged", "unrecognized")
+
+
 def test_submission_matcher_accepts_vertical_relation_form_when_top_constraint_is_given_explicitly():
     path_tree = discover_paths(
         vertical_throw_to_top_find_dt,
@@ -315,6 +361,25 @@ def test_submission_matcher_accepts_relation_level_1d_displacement_form_for_dire
     assert result.step_feedback[0].teacher_variant_ids == ("kin_disp_x_solve_dx_p0_p1",)
 
 
+def test_submission_matcher_does_not_treat_absolute_x_as_dx_supporting_result():
+    path_tree = discover_paths(
+        find_dx_via_direct_displacement,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "2dx = 2v0*t + a*t^2\nx = 100",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is False
+    assert result.match_kind == "unrecognized"
+    assert result.expanded_variant_ids == ("kin_disp_x_relation",)
+    assert tuple(step.status for step in result.step_feedback) == ("matched", "unrecognized")
+
+
 def test_submission_matcher_accepts_relation_level_1d_average_velocity_form_for_dx_goal():
     path_tree = discover_paths(
         find_dx_via_average_velocity,
@@ -334,3 +399,21 @@ def test_submission_matcher_accepts_relation_level_1d_average_velocity_form_for_
     assert result.reference_path_signature == "kin_avg_x_solve_dx_p0_p1"
     assert result.step_feedback[0].status == "matched"
     assert result.step_feedback[0].teacher_variant_ids == ("kin_avg_x_solve_dx_p0_p1",)
+
+
+def test_submission_matcher_does_not_keep_trailing_numeric_lines_as_supporting_after_divergence():
+    path_tree = discover_paths(
+        horizontal_launch_find_dt,
+        horizontal_launch_rules(),
+    )
+    context = ExerciseContext(scenario_id="horizontal_launch", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vy = vy0 - g*t\nt = 2",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is False
+    assert result.match_kind == "unrecognized"
+    assert tuple(step.status for step in result.step_feedback) == ("diverged", "unrecognized")

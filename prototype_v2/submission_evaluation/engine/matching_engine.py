@@ -10,15 +10,22 @@ from prototype_v2.student_input_parser.application.dto import ParsedPhysicsStep
 from prototype_v2.student_input_parser.application.use_cases.parse_submission import (
     parse_submission,
 )
+from prototype_v2.submission_evaluation.engine.trace_analysis import (
+    EffectiveTraceStep,
+    SubmissionTraceAnalysis,
+    analyze_submission_trace,
+)
 
 
-def _expanded_variant_ids(parsed_steps: tuple[ParsedPhysicsStep, ...]) -> tuple[str, ...]:
+def _expanded_variant_ids(parsed_steps: tuple[EffectiveTraceStep, ...]) -> tuple[str, ...]:
     """Flatten parsed student steps into canonical variant ids."""
 
     expanded: list[str] = []
     for step in parsed_steps:
-        if step.recognized:
-            expanded.extend(step.canonical_variant_ids or ((step.variant_id,) if step.variant_id else tuple()))
+        expanded.extend(
+            step.effective_canonical_variant_ids
+            or ((step.effective_variant_id,) if step.effective_variant_id else tuple())
+        )
     return tuple(expanded)
 
 
@@ -40,17 +47,16 @@ def _prefix_match_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
 
 
 def _teacher_variant_match(
-    step: ParsedPhysicsStep,
+    step: EffectiveTraceStep,
     teacher_ids: tuple[str, ...],
     teacher_cursor: int,
 ) -> tuple[str, ...] | None:
     """Return the matching teacher span for one parsed step at one cursor."""
 
-    if not step.recognized:
-        return None
+    parsed_step = step.step
 
-    if step.match_variant_ids and teacher_cursor < len(teacher_ids):
-        canonical_prefix = step.canonical_variant_ids
+    if step.effective_match_variant_ids and teacher_cursor < len(teacher_ids):
+        canonical_prefix = step.effective_canonical_variant_ids
         expected_prefix = teacher_ids[teacher_cursor : teacher_cursor + len(canonical_prefix)]
         if canonical_prefix and expected_prefix != canonical_prefix:
             return None
@@ -60,11 +66,13 @@ def _teacher_variant_match(
             return None
 
         teacher_id = teacher_ids[teacher_match_index]
-        if teacher_id in step.match_variant_ids:
+        if teacher_id in step.effective_match_variant_ids:
             return canonical_prefix + (teacher_id,)
 
-    canonical_ids = step.canonical_variant_ids or (
-        (step.variant_id,) if step.variant_id and not step.match_variant_ids else tuple()
+    canonical_ids = step.effective_canonical_variant_ids or (
+        (step.effective_variant_id,)
+        if step.effective_variant_id and not step.effective_match_variant_ids
+        else tuple()
     )
     if canonical_ids:
         expected_slice = teacher_ids[teacher_cursor : teacher_cursor + len(canonical_ids)]
@@ -75,7 +83,7 @@ def _teacher_variant_match(
 
 
 def _matched_teacher_prefix_length(
-    parsed_steps: tuple[ParsedPhysicsStep, ...],
+    parsed_steps: tuple[EffectiveTraceStep, ...],
     teacher_ids: tuple[str, ...],
 ) -> tuple[int, bool]:
     """Return consumed teacher length and whether all parsed steps matched."""
@@ -90,7 +98,7 @@ def _matched_teacher_prefix_length(
 
 
 def _best_matching_path(
-    parsed_steps: tuple[ParsedPhysicsStep, ...],
+    parsed_steps: tuple[EffectiveTraceStep, ...],
     path_tree: PathTree,
     *,
     prefix: bool,
@@ -117,7 +125,7 @@ def _best_matching_path(
 
 
 def _best_reference_path(
-    parsed_steps: tuple[ParsedPhysicsStep, ...],
+    parsed_steps: tuple[EffectiveTraceStep, ...],
     path_tree: PathTree,
 ) -> Path | None:
     """Return the best teacher path to align against, even on mismatch."""
@@ -144,6 +152,7 @@ def _best_reference_path(
 
 def _build_step_feedback(
     parsed_steps: tuple[ParsedPhysicsStep, ...],
+    trace: SubmissionTraceAnalysis,
     reference_path: Path | None,
 ) -> tuple[StepMatchFeedback, ...]:
     """Build line-by-line feedback against the chosen reference path."""
@@ -152,9 +161,35 @@ def _build_step_feedback(
     teacher_cursor = 0
     feedback_items: list[StepMatchFeedback] = []
     divergence_seen = False
+    analyzed_by_index = {
+        analyzed.step.index: analyzed
+        for analyzed in trace.anchor_steps
+    }
+    support_links = {
+        linked.index: linked.linked_to_step_index
+        for linked in trace.supporting_lines
+    }
 
     for step in parsed_steps:
+        analyzed = analyzed_by_index.get(step.index)
+        if analyzed is None and step.index in support_links:
+            feedback_items.append(
+                StepMatchFeedback(
+                    index=step.index,
+                    raw_text=step.raw_text,
+                    recognized=False,
+                    status="after_divergence" if divergence_seen else "supporting",
+                    linked_to_step_index=support_links[step.index],
+                )
+            )
+            continue
+
         canonical_ids = step.canonical_variant_ids or ((step.variant_id,) if step.recognized else tuple())
+        effective_ids = (
+            analyzed.effective_canonical_variant_ids
+            if analyzed is not None
+            else canonical_ids
+        )
 
         if not step.recognized:
             feedback_items.append(
@@ -177,13 +212,18 @@ def _build_step_feedback(
                     status="after_divergence",
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
+                    produces=step.produces,
                     canonical_variant_ids=canonical_ids,
                     match_variant_ids=step.match_variant_ids,
+                    effective_variant_id=analyzed.effective_variant_id if analyzed is not None else step.variant_id,
+                    effective_produces=analyzed.effective_produces if analyzed is not None else step.produces,
+                    effective_canonical_variant_ids=effective_ids,
+                    effective_match_variant_ids=analyzed.effective_match_variant_ids if analyzed is not None else step.match_variant_ids,
                 )
             )
             continue
 
-        matched_teacher_ids = _teacher_variant_match(step, teacher_ids, teacher_cursor)
+        matched_teacher_ids = _teacher_variant_match(analyzed or _default_effective_trace_step(step), teacher_ids, teacher_cursor)
         if matched_teacher_ids is not None:
             span_start = teacher_cursor
             span_end = teacher_cursor + len(matched_teacher_ids) - 1
@@ -195,8 +235,13 @@ def _build_step_feedback(
                     status="matched",
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
+                    produces=step.produces,
                     canonical_variant_ids=canonical_ids,
                     match_variant_ids=step.match_variant_ids,
+                    effective_variant_id=analyzed.effective_variant_id if analyzed is not None else step.variant_id,
+                    effective_produces=analyzed.effective_produces if analyzed is not None else step.produces,
+                    effective_canonical_variant_ids=effective_ids,
+                    effective_match_variant_ids=analyzed.effective_match_variant_ids if analyzed is not None else step.match_variant_ids,
                     teacher_variant_ids=matched_teacher_ids,
                     teacher_span_start=span_start,
                     teacher_span_end=span_end,
@@ -213,14 +258,34 @@ def _build_step_feedback(
                 status="diverged",
                 surface_id=step.surface_id,
                 variant_id=step.variant_id,
+                produces=step.produces,
                 canonical_variant_ids=canonical_ids,
                 match_variant_ids=step.match_variant_ids,
-                teacher_variant_ids=teacher_ids[teacher_cursor : teacher_cursor + max(len(canonical_ids), 1)],
+                effective_variant_id=analyzed.effective_variant_id if analyzed is not None else step.variant_id,
+                effective_produces=analyzed.effective_produces if analyzed is not None else step.produces,
+                effective_canonical_variant_ids=effective_ids,
+                effective_match_variant_ids=analyzed.effective_match_variant_ids if analyzed is not None else step.match_variant_ids,
+                teacher_variant_ids=teacher_ids[teacher_cursor : teacher_cursor + max(len(effective_ids), 1)],
             )
         )
         divergence_seen = True
 
     return tuple(feedback_items)
+
+
+def _default_effective_trace_step(step: ParsedPhysicsStep) -> EffectiveTraceStep:
+    canonical_ids = (
+        step.canonical_variant_ids
+        if step.match_variant_ids
+        else step.canonical_variant_ids or ((step.variant_id,) if step.variant_id else tuple())
+    )
+    return EffectiveTraceStep(
+        step=step,
+        effective_variant_id=step.variant_id,
+        effective_produces=step.produces,
+        effective_canonical_variant_ids=canonical_ids,
+        effective_match_variant_ids=step.match_variant_ids,
+    )
 
 
 def match_submission_to_path_tree(
@@ -231,10 +296,15 @@ def match_submission_to_path_tree(
     """Match a small student submission against discovered teacher paths."""
 
     parsed_steps = parse_submission(submission_text, context)
-    unrecognized = tuple(step.index for step in parsed_steps if not step.recognized)
-    expanded_ids = _expanded_variant_ids(parsed_steps)
-    reference_path = _best_reference_path(parsed_steps, path_tree)
-    step_feedback = _build_step_feedback(parsed_steps, reference_path)
+    trace = analyze_submission_trace(parsed_steps, context)
+    support_indexes = {linked.index for linked in trace.supporting_lines}
+    unrecognized = tuple(
+        step.index for step in parsed_steps
+        if not step.recognized and step.index not in support_indexes
+    )
+    expanded_ids = _expanded_variant_ids(trace.anchor_steps)
+    reference_path = _best_reference_path(trace.anchor_steps, path_tree)
+    step_feedback = _build_step_feedback(parsed_steps, trace, reference_path)
     matched_prefix_length = sum(
         len(step.teacher_variant_ids)
         for step in step_feedback
@@ -258,7 +328,7 @@ def match_submission_to_path_tree(
             step_feedback=step_feedback,
         )
 
-    exact_path = _best_matching_path(parsed_steps, path_tree, prefix=False)
+    exact_path = _best_matching_path(trace.anchor_steps, path_tree, prefix=False)
     if exact_path is not None:
         return MatchResult(
             match_kind="exact",
@@ -271,7 +341,7 @@ def match_submission_to_path_tree(
             step_feedback=step_feedback,
         )
 
-    prefix_path = _best_matching_path(parsed_steps, path_tree, prefix=True)
+    prefix_path = _best_matching_path(trace.anchor_steps, path_tree, prefix=True)
     if prefix_path is not None:
         return MatchResult(
             match_kind="prefix",

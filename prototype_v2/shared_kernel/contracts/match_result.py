@@ -15,11 +15,17 @@ class StepMatchFeedback:
     status: str
     surface_id: str = ""
     variant_id: str = ""
+    produces: str = ""
     canonical_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     match_variant_ids: tuple[str, ...] = field(default_factory=tuple)
+    effective_variant_id: str = ""
+    effective_produces: str = ""
+    effective_canonical_variant_ids: tuple[str, ...] = field(default_factory=tuple)
+    effective_match_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     teacher_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     teacher_span_start: int | None = None
     teacher_span_end: int | None = None
+    linked_to_step_index: int | None = None
 
 
 @dataclass(frozen=True)
