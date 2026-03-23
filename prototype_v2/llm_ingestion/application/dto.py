@@ -1,0 +1,95 @@
+"""Application-facing DTOs for teacher statement ingestion."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
+
+
+@dataclass(frozen=True)
+class IngestionIssue:
+    """One stable warning/error emitted by teacher statement ingestion."""
+
+    code: str
+    severity: str
+    field: str
+    message: str
+
+
+@dataclass(frozen=True)
+class StatementSymbolHint:
+    """One extracted or normalized teacher-side symbol hint."""
+
+    raw_symbol: str
+    normalized_symbol: str
+    role: str
+    recognized: bool
+
+
+@dataclass(frozen=True)
+class StatementScenarioHint:
+    """Stable scenario hint after application-level normalization."""
+
+    raw_scenario_id: str
+    resolved_scenario_id: str = ""
+    body_count: int = 1
+    phase_count: int = 0
+    used_registered_shape: bool = False
+
+
+@dataclass(frozen=True)
+class StatementExtractionSnapshot:
+    """Wrapped extraction snapshot exposed for diagnostics/debugging."""
+
+    scenario: StatementScenarioHint
+    givens: tuple[StatementSymbolHint, ...] = field(default_factory=tuple)
+    goal: StatementSymbolHint | None = None
+
+
+@dataclass(frozen=True)
+class ExerciseCandidate:
+    """Application-facing exercise candidate, not final internal exercise truth."""
+
+    scenario: StatementScenarioHint
+    givens: tuple[StatementSymbolHint, ...] = field(default_factory=tuple)
+    goal: StatementSymbolHint | None = None
+    missing_fields: tuple[str, ...] = field(default_factory=tuple)
+    unresolved_fields: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PathPreparation:
+    """Downstream path-preparation metadata for the extracted candidate."""
+
+    outcome_code: str
+    summary: str
+    prepared_context: ExerciseContext | None = None
+    blocking_fields: tuple[str, ...] = field(default_factory=tuple)
+    warning_codes: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class TeacherStatementIngestionResult:
+    """Stable application-facing result for teacher statement ingestion."""
+
+    contract_version: str
+    outcome_code: str
+    summary: str
+    statement_text: str
+    extraction_snapshot: StatementExtractionSnapshot
+    exercise_candidate: ExerciseCandidate
+    path_preparation: PathPreparation
+    issues: tuple[IngestionIssue, ...] = field(default_factory=tuple)
+
+    @property
+    def is_usable(self) -> bool:
+        return self.outcome_code in {"usable", "weak"}
+
+    @property
+    def requires_review(self) -> bool:
+        return self.outcome_code in {"weak", "fallback", "guarded"}
+
+    @property
+    def path_generation_ready(self) -> bool:
+        return self.path_preparation.outcome_code in {"ready", "weak"}
