@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from prototype_v2.exercise.domain.exercise import ExerciseDefinition
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
 
 
@@ -25,6 +26,8 @@ class StatementSymbolHint:
     normalized_symbol: str
     role: str
     recognized: bool
+    numeric_value: float | None = None
+    unit: str = ""
 
 
 @dataclass(frozen=True)
@@ -65,8 +68,13 @@ class PathPreparation:
     outcome_code: str
     summary: str
     prepared_context: ExerciseContext | None = None
+    prepared_exercise: ExerciseDefinition | None = None
     blocking_fields: tuple[str, ...] = field(default_factory=tuple)
     warning_codes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def has_prepared_exercise(self) -> bool:
+        return self.prepared_exercise is not None
 
 
 @dataclass(frozen=True)

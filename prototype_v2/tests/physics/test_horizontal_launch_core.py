@@ -17,13 +17,21 @@ from prototype_v2.subject_modules.physics.domain.skill_rules import (
 
 def test_horizontal_launch_find_dt_uses_vertical_displacement_and_ground_constraint():
     tree = discover_paths(horizontal_launch_find_dt, horizontal_launch_rules())
+    signatures = {path.signature for path in tree.paths}
 
     assert (
         "hlaunch_constraint_ax_zero_p0_p1 -> hlaunch_constraint_ay_free_flight_p0_p1"
         " -> hlaunch_constraint_vy0_zero_p0 -> hlaunch_constraint_y_ground_p1"
         " -> y_link_solve_d_p0_p1"
         " -> proj_disp_update_y_solve_dt_p0_p1"
-    ) in {path.signature for path in tree.paths}
+    ) in signatures
+    # In the current teacher model, flight time from a horizontal launch is
+    # completed only through the ground-height -> dy link -> displacement-time
+    # chain. There is intentionally no complete velocity-only dt path here.
+    assert all("hlaunch_constraint_y_ground_p1" in signature for signature in signatures)
+    assert all("y_link_solve_d_p0_p1" in signature for signature in signatures)
+    assert all("proj_disp_update_y_solve_dt_p0_p1" in signature for signature in signatures)
+    assert all("proj_vel_update_y_solve_dt_p0_p1" not in signature for signature in signatures)
 
 
 def test_horizontal_launch_find_dx_composes_vertical_time_and_horizontal_x_motion():

@@ -39,7 +39,7 @@ def test_generate_teacher_paths_exposes_stable_dto_shape():
 
     result = generate_teacher_paths(exercise)
 
-    assert result.max_paths == 20
+    assert result.max_paths == 80
     assert isinstance(result.issues, tuple)
     assert isinstance(result.path_previews, tuple)
     assert result.path_tree is not None

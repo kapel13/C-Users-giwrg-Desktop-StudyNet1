@@ -11,4 +11,4 @@ class BootstrapSettings:
 
     debug: bool = True
     max_depth: int = 10
-    max_paths: int = 20
+    max_paths: int = 80

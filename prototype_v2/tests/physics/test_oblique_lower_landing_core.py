@@ -25,6 +25,13 @@ def test_oblique_lower_landing_find_dt_uses_ground_height_and_vertical_displacem
         and "proj_disp_update_y_solve_dt_p0_p1" in signature
         for signature in signatures
     )
+    # In the current teacher model, lower-landing impact time is also completed
+    # through the ground-height -> dy link -> displacement-time chain. A
+    # velocity-only dt completion path is not part of the rule model today.
+    assert all("lower_constraint_y_ground_p1" in signature for signature in signatures)
+    assert all("y_link_solve_d_p0_p1" in signature for signature in signatures)
+    assert all("proj_disp_update_y_solve_dt_p0_p1" in signature for signature in signatures)
+    assert all("proj_vel_update_y_solve_dt_p0_p1" not in signature for signature in signatures)
     assert all("proj_constraint_same_level_dy_p0_p2" not in signature for signature in signatures)
 
 

@@ -20,7 +20,7 @@ class DiscoveryConfig:
     """Small config object for the scaffolded solver."""
 
     max_depth: int = 10
-    max_paths: int = 20
+    max_paths: int = 80
 
 
 def discover_paths(

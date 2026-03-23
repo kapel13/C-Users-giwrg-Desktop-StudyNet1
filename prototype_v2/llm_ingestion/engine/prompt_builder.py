@@ -11,7 +11,8 @@ def build_statement_ingestion_prompt(statement_text: str) -> str:
         "1. scenario_id suggestion\n"
         "2. body_count\n"
         "3. phase_count suggestion\n"
-        "4. givens as plain symbols\n"
+        "4. givens as objects with symbol and numeric value when present"
+        " (fallback to plain symbols if a value cannot be extracted)\n"
         "5. goal as plain symbol\n\n"
         f"Statement:\n{statement_text.strip()}"
     )

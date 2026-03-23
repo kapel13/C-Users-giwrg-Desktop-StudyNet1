@@ -15,6 +15,9 @@ from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
 from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
     oblique_at_time_find_dy,
 )
+from prototype_v2.exercise.fixtures.physics_oblique_lower_landing import (
+    oblique_lower_landing_find_dt,
+)
 from prototype_v2.exercise.fixtures.physics_vertical_throw import (
     vertical_throw_to_top_find_dy,
     vertical_throw_to_top_find_dt,
@@ -28,6 +31,7 @@ from prototype_v2.subject_modules.physics.domain.skill_rules import (
     horizontal_launch_rules,
     kinematics_1d_const_accel_rules,
     oblique_at_time_rules,
+    oblique_lower_landing_rules,
     vertical_throw_to_top_rules,
 )
 
@@ -179,6 +183,43 @@ def test_submission_matcher_accepts_horizontal_launch_prefix_that_starts_with_vy
     assert result.matched_canonical_prefix_length == 1
     assert result.first_problematic_step_index is None
     assert result.step_feedback[0].status == "matched"
+
+
+def test_submission_matcher_keeps_horizontal_launch_velocity_relation_as_prefix_until_ground_y_link_steps_are_present():
+    path_tree = discover_paths(
+        horizontal_launch_find_dt,
+        horizontal_launch_rules(),
+    )
+    context = ExerciseContext(scenario_id="horizontal_launch", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vy0 = 0\ngt = v0 - v",
+        context,
+        path_tree,
+    )
+
+    # This is intentionally only a prefix: the student proves vy0=0 and the
+    # free-flight ay=-g relation, but the fixture's dt goal is reached only
+    # after the ground-y checkpoint and y-link displacement steps.
+    assert result.matched is True
+    assert result.match_kind == "prefix"
+    assert result.expanded_variant_ids == (
+        "hlaunch_constraint_vy0_zero_p0",
+        "hlaunch_constraint_ay_free_flight_p0_p1",
+    )
+    assert result.matched_canonical_prefix_length == 2
+    assert result.first_problematic_step_index is None
+    assert result.reference_path_signature == (
+        "hlaunch_constraint_vy0_zero_p0 -> "
+        "hlaunch_constraint_ay_free_flight_p0_p1 -> "
+        "hlaunch_constraint_y_ground_p1 -> "
+        "y_link_solve_d_p0_p1 -> "
+        "proj_disp_update_y_solve_dt_p0_p1"
+    )
+    assert tuple(step.teacher_variant_ids for step in result.step_feedback) == (
+        ("hlaunch_constraint_vy0_zero_p0",),
+        ("hlaunch_constraint_ay_free_flight_p0_p1",),
+    )
 
 
 def test_submission_matcher_accepts_relation_level_1d_velocity_form_for_final_velocity_goal():
@@ -483,3 +524,40 @@ def test_submission_matcher_does_not_keep_trailing_numeric_lines_as_supporting_a
     assert result.matched is False
     assert result.match_kind == "unrecognized"
     assert tuple(step.status for step in result.step_feedback) == ("diverged", "unrecognized")
+
+
+def test_submission_matcher_keeps_oblique_lower_landing_velocity_relation_as_prefix_until_ground_y_link_steps_are_present():
+    path_tree = discover_paths(
+        oblique_lower_landing_find_dt,
+        oblique_lower_landing_rules(),
+    )
+    context = ExerciseContext(scenario_id="oblique_lower_landing", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vy0 = v*sin(theta)\ngt = vy0 - vy",
+        context,
+        path_tree,
+    )
+
+    # This remains a prefix for the same semantic reason as horizontal launch:
+    # the velocity relation alone does not prove the lower-landing y-ground
+    # checkpoint and displacement link required to solve dt in this fixture.
+    assert result.matched is True
+    assert result.match_kind == "prefix"
+    assert result.expanded_variant_ids == (
+        "proj_decomp_y_p0",
+        "lower_constraint_ay_free_flight_p0_p1",
+    )
+    assert result.matched_canonical_prefix_length == 2
+    assert result.first_problematic_step_index is None
+    assert result.reference_path_signature == (
+        "proj_decomp_y_p0 -> "
+        "lower_constraint_ay_free_flight_p0_p1 -> "
+        "lower_constraint_y_ground_p1 -> "
+        "y_link_solve_d_p0_p1 -> "
+        "proj_disp_update_y_solve_dt_p0_p1"
+    )
+    assert tuple(step.teacher_variant_ids for step in result.step_feedback) == (
+        ("proj_decomp_y_p0",),
+        ("lower_constraint_ay_free_flight_p0_p1",),
+    )
