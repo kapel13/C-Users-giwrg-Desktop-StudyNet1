@@ -145,3 +145,25 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
         + projectile_vertical_motion_laws("p0", "p1", body)
         + oblique_lower_landing_constraints(body)
     )
+
+
+def rules_for_scenario(scenario_id: str, body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the composed rule slice for one supported physics scenario."""
+
+    if scenario_id == PROJECTILE_SAME_LEVEL.id:
+        return projectile_same_level_rules(body)
+    if scenario_id == VERTICAL_THROW_TO_TOP.id:
+        return vertical_throw_to_top_rules(body)
+    if scenario_id == KINEMATICS_1D_CONST_ACCEL.id:
+        return kinematics_1d_const_accel_rules(body)
+    if scenario_id == HORIZONTAL_ROUGH_SURFACE.id:
+        return horizontal_rough_surface_rules(body)
+    if scenario_id == HORIZONTAL_LAUNCH.id:
+        return horizontal_launch_rules(body)
+    if scenario_id == OBLIQUE_LAUNCH.id:
+        return oblique_launch_rules(body)
+    if scenario_id == OBLIQUE_AT_TIME.id:
+        return oblique_at_time_rules(body)
+    if scenario_id == OBLIQUE_LOWER_LANDING.id:
+        return oblique_lower_landing_rules(body)
+    raise ValueError(f"Unsupported scenario for physics rules: {scenario_id}")

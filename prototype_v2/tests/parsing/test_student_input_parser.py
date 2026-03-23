@@ -209,6 +209,22 @@ def test_parsed_step_builder_symbolically_recognizes_vertical_throw_displacement
     )
 
 
+def test_parsed_step_builder_symbolically_recognizes_vertical_displacement_relation_form_with_g():
+    context = ExerciseContext(scenario_id="vertical_throw_to_top", body_count=1, phase_count=2)
+
+    parsed_steps = parse_submission_to_physics_steps("2dy = 2vy0*t - g*t^2", context)
+
+    assert len(parsed_steps) == 1
+    assert parsed_steps[0].recognized is True
+    assert parsed_steps[0].surface_id == "surface_proj_disp_relation_y_with_g"
+    assert parsed_steps[0].variant_id == "proj_disp_relation_y_with_g_p0_p1"
+    assert parsed_steps[0].canonical_variant_ids == ("vert_constraint_ay_free_flight_p0_p1",)
+    assert parsed_steps[0].match_variant_ids == (
+        "proj_disp_update_y_p0_p1",
+        "proj_disp_update_y_solve_vy_start_p0_p1",
+    )
+
+
 def test_parsed_step_builder_symbolically_recognizes_relation_only_scalar_product_form():
     context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
 
@@ -906,6 +922,25 @@ def test_parsed_step_builder_symbolically_recognizes_scalar_vertical_displacemen
     )
 
 
+def test_parsed_step_builder_symbolically_recognizes_scalar_vertical_displacement_relation_directly_in_pure_vertical_context():
+    context = ExerciseContext(scenario_id="vertical_throw_to_top", body_count=1, phase_count=2)
+
+    parsed_steps = parse_submission_to_physics_steps(
+        "2dy = 2v0*t - g*t^2",
+        context,
+    )
+
+    assert len(parsed_steps) == 1
+    assert parsed_steps[0].recognized is True
+    assert parsed_steps[0].surface_id == "surface_proj_disp_relation_scalar_vertical_with_g"
+    assert parsed_steps[0].variant_id == "proj_disp_relation_scalar_vertical_with_g_p0_p1"
+    assert parsed_steps[0].canonical_variant_ids == ("vert_constraint_ay_free_flight_p0_p1",)
+    assert parsed_steps[0].match_variant_ids == (
+        "proj_disp_update_y_p0_p1",
+        "proj_disp_update_y_solve_vy_start_p0_p1",
+    )
+
+
 def test_parsed_step_builder_allows_scalar_vertical_gravity_alias_directly_in_pure_vertical_context():
     context = ExerciseContext(scenario_id="vertical_throw_to_top", body_count=1, phase_count=2)
 
@@ -1055,6 +1090,38 @@ def test_parsed_step_builder_allows_scalar_vertical_displacement_update_after_ex
     assert parsed_steps[1].canonical_variant_ids == (
         "hlaunch_constraint_ay_free_flight_p0_p1",
         "proj_disp_update_y_p0_p1",
+    )
+
+
+def test_parsed_step_builder_keeps_scalar_vertical_displacement_relation_ambiguous_without_hint():
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
+
+    parsed_steps = parse_submission_to_physics_steps(
+        "2dy = 2v0*t - g*t^2",
+        context,
+    )
+
+    assert len(parsed_steps) == 1
+    assert parsed_steps[0].recognized is False
+
+
+def test_parsed_step_builder_allows_scalar_vertical_displacement_relation_after_vertical_hint():
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
+
+    parsed_steps = parse_submission_to_physics_steps(
+        "vy0 = v0*sin(theta)\n2dy = 2v0*t - g*t^2",
+        context,
+    )
+
+    assert len(parsed_steps) == 2
+    assert parsed_steps[0].recognized is True
+    assert parsed_steps[1].recognized is True
+    assert parsed_steps[1].surface_id == "surface_proj_disp_relation_scalar_vertical_with_g"
+    assert parsed_steps[1].variant_id == "proj_disp_relation_scalar_vertical_with_g_p0_p1"
+    assert parsed_steps[1].canonical_variant_ids == ("oblique_time_constraint_ay_free_flight_p0_p1",)
+    assert parsed_steps[1].match_variant_ids == (
+        "proj_disp_update_y_p0_p1",
+        "proj_disp_update_y_solve_vy_start_p0_p1",
     )
 
 

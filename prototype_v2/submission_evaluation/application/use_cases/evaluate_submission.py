@@ -18,13 +18,25 @@ def _line_label(index: int) -> str:
     return f"{index}η γραμμή"
 
 
+def _is_relation_match(step: StepMatchFeedback) -> bool:
+    return step.status == "matched" and bool(step.match_variant_ids)
+
+
+def _is_composed_match(step: StepMatchFeedback) -> bool:
+    return step.status == "matched" and not step.match_variant_ids and len(step.teacher_variant_ids) > 1
+
+
 def _line_message(step: StepMatchFeedback) -> str:
     label = _line_label(step.index)
 
     if step.status == "matched":
+        if _is_relation_match(step):
+            return f"Η {label} είναι σωστή ως αλγεβρικά ισοδύναμη μορφή."
+        if _is_composed_match(step):
+            return f"Η {label} είναι σωστή και συμπυκνώνει περισσότερα από ένα βήματα."
         return f"Η {label} ταιριάζει με σωστό βήμα."
     if step.status == "diverged":
-        return f"Η {label} αποκλίνει από το αναμενόμενο μονοπάτι εδώ."
+        return f"Η {label} αναγνωρίστηκε, αλλά αποκλίνει από το αναμενόμενο μονοπάτι εδώ."
     if step.status == "after_divergence":
         return f"Η {label} δεν αξιολογήθηκε περαιτέρω επειδή έχει ήδη προηγηθεί απόκλιση."
     if step.status == "unrecognized":
@@ -33,15 +45,35 @@ def _line_message(step: StepMatchFeedback) -> str:
     return f"Η {label} έχει άγνωστη κατάσταση αξιολόγησης."
 
 
+def _problem_suffix(result: MatchResult) -> str:
+    if result.first_problematic_step_index is None:
+        return ""
+    return f" Το πρώτο πρόβλημα εμφανίζεται στη {_line_label(result.first_problematic_step_index)}."
+
+
 def _summary_message(result: MatchResult) -> str:
+    relation_lines = sum(1 for step in result.step_feedback if _is_relation_match(step))
+    composed_lines = sum(1 for step in result.step_feedback if _is_composed_match(step))
+
     if result.match_kind == "exact":
-        return "Η λύση ταιριάζει πλήρως με ένα έγκυρο μονοπάτι."
+        if relation_lines or composed_lines:
+            return (
+                "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι. "
+                "Αναγνωρίστηκαν σωστά και ισοδύναμες ή συμπτυγμένες γραφές."
+            )
+        return "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι."
     if result.match_kind == "prefix":
         return "Η λύση είναι σωστή μέχρι εδώ, αλλά δεν έχει ολοκληρωθεί ακόμη."
     if result.match_kind == "unrecognized":
-        return "Υπάρχουν γραμμές που δεν αναγνωρίστηκαν, οπότε η αξιολόγηση είναι μερική."
+        return (
+            "Υπάρχουν γραμμές που δεν αναγνωρίστηκαν, οπότε η αξιολόγηση είναι μερική."
+            f"{_problem_suffix(result)}"
+        )
     if result.match_kind == "no_match":
-        return "Η λύση αποκλίνει από τα έγκυρα μονοπάτια επίλυσης."
+        return (
+            "Η λύση αποκλίνει από τα έγκυρα μονοπάτια επίλυσης."
+            f"{_problem_suffix(result)}"
+        )
     return "Η αξιολόγηση ολοκληρώθηκε."
 
 

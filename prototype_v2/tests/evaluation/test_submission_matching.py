@@ -15,6 +15,7 @@ from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
     oblique_at_time_find_dy,
 )
 from prototype_v2.exercise.fixtures.physics_vertical_throw import (
+    vertical_throw_to_top_find_dy,
     vertical_throw_to_top_find_dt,
 )
 from prototype_v2.path_discovery.engine.discovery_engine import discover_paths
@@ -242,6 +243,54 @@ def test_submission_matcher_accepts_vertical_relation_form_when_top_constraint_i
     assert result.step_feedback[1].teacher_variant_ids == (
         "vert_constraint_ay_free_flight_p0_p1",
         "proj_vel_update_y_solve_dt_p0_p1",
+    )
+
+
+def test_submission_matcher_accepts_vertical_displacement_relation_form_for_dy_goal():
+    path_tree = discover_paths(
+        vertical_throw_to_top_find_dy,
+        vertical_throw_to_top_rules(),
+    )
+    context = ExerciseContext(scenario_id="vertical_throw_to_top", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "2dy = 2vy0*t - g*t^2",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "prefix"
+    assert result.expanded_variant_ids == ("vert_constraint_ay_free_flight_p0_p1",)
+    assert result.reference_path_signature.startswith("vert_constraint_ay_free_flight_p0_p1")
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("vert_constraint_ay_free_flight_p0_p1",)
+
+
+def test_submission_matcher_accepts_scalar_vertical_displacement_relation_after_hint_in_oblique_at_time():
+    path_tree = discover_paths(
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
+    )
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vy = v*sin(theta)\n2dy = 2v0*t - g*t^2",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == (
+        "proj_decomp_y_p0",
+        "oblique_time_constraint_ay_free_flight_p0_p1",
+    )
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[1].status == "matched"
+    assert result.step_feedback[1].teacher_variant_ids == (
+        "oblique_time_constraint_ay_free_flight_p0_p1",
+        "proj_disp_update_y_p0_p1",
     )
 
 

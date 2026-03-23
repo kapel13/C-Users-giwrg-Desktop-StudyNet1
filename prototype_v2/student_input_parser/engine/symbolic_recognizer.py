@@ -370,6 +370,18 @@ def _surface_for_scalar_vertical_dy_g_target(target_symbol: str | None) -> str |
     return None
 
 
+def _surface_for_vertical_dy_g_relation() -> str:
+    """Return the explicit vertical-displacement relation surface id."""
+
+    return "surface_proj_disp_relation_y_with_g"
+
+
+def _surface_for_scalar_vertical_dy_g_relation() -> str:
+    """Return the scalar vertical-displacement relation surface id."""
+
+    return "surface_proj_disp_relation_scalar_vertical_with_g"
+
+
 def _recognize_vertical_gravity_velocity(
     step: StudentStep,
     *,
@@ -423,14 +435,20 @@ def _recognize_vertical_displacement(
         return None
 
     left_expr, right_expr = parsed
-    target_symbol = _isolated_target_symbol(left_expr, right_expr, {"dy", "vy0"})
+    target_symbol = _isolated_target_symbol(left_expr, right_expr, {"dy", "vy0", "t"})
+    if target_symbol == "t":
+        return None
     surface_id = (
         _surface_for_scalar_vertical_dy_g_target(target_symbol)
         if allow_scalar_aliases
         else _surface_for_vertical_dy_g_target(target_symbol)
     )
     if surface_id is None:
-        return None
+        surface_id = (
+            _surface_for_scalar_vertical_dy_g_relation()
+            if allow_scalar_aliases
+            else _surface_for_vertical_dy_g_relation()
+        )
 
     return RecognizedSurface(
         surface_id=surface_id,

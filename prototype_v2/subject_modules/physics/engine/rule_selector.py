@@ -409,6 +409,18 @@ def select_bound_step(
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
+            "surface_proj_disp_relation_y_with_g": _bound_step(
+                "surface_proj_disp_relation_y_with_g",
+                variant_id="proj_disp_relation_y_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("vert_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
             "surface_proj_disp_update_scalar_vertical_with_g": _bound_step(
                 "surface_proj_disp_update_scalar_vertical_with_g",
                 variant_id="proj_disp_update_y_p0_p1",
@@ -428,6 +440,18 @@ def select_bound_step(
                 produces=bindings["vy_p0"],
                 canonical_variant_ids=(
                     "vert_constraint_ay_free_flight_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
+            "surface_proj_disp_relation_scalar_vertical_with_g": _bound_step(
+                "surface_proj_disp_relation_scalar_vertical_with_g",
+                variant_id="proj_disp_relation_scalar_vertical_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("vert_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
@@ -727,6 +751,18 @@ def select_bound_step(
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
+            "surface_proj_disp_relation_y_with_g": _bound_step(
+                "surface_proj_disp_relation_y_with_g",
+                variant_id="proj_disp_relation_y_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("hlaunch_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
             "surface_proj_disp_update_scalar_vertical_with_g": _bound_step(
                 "surface_proj_disp_update_scalar_vertical_with_g",
                 variant_id="proj_disp_update_y_p0_p1",
@@ -746,6 +782,18 @@ def select_bound_step(
                 produces=bindings["vy_p0"],
                 canonical_variant_ids=(
                     "hlaunch_constraint_ay_free_flight_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
+            "surface_proj_disp_relation_scalar_vertical_with_g": _bound_step(
+                "surface_proj_disp_relation_scalar_vertical_with_g",
+                variant_id="proj_disp_relation_scalar_vertical_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("hlaunch_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
@@ -883,6 +931,18 @@ def select_bound_step(
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
+            "surface_proj_disp_relation_y_with_g": _bound_step(
+                "surface_proj_disp_relation_y_with_g",
+                variant_id="proj_disp_relation_y_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("oblique_time_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
             "surface_proj_disp_update_scalar_vertical_with_g": _bound_step(
                 "surface_proj_disp_update_scalar_vertical_with_g",
                 variant_id="proj_disp_update_y_p0_p1",
@@ -902,6 +962,18 @@ def select_bound_step(
                 produces=bindings["vy_p0"],
                 canonical_variant_ids=(
                     "oblique_time_constraint_ay_free_flight_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
+            "surface_proj_disp_relation_scalar_vertical_with_g": _bound_step(
+                "surface_proj_disp_relation_scalar_vertical_with_g",
+                variant_id="proj_disp_relation_scalar_vertical_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("oblique_time_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
@@ -1047,6 +1119,18 @@ def select_bound_step(
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),
+            "surface_proj_disp_relation_y_with_g": _bound_step(
+                "surface_proj_disp_relation_y_with_g",
+                variant_id="proj_disp_relation_y_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("lower_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
             "surface_proj_disp_update_scalar_vertical_with_g": _bound_step(
                 "surface_proj_disp_update_scalar_vertical_with_g",
                 variant_id="proj_disp_update_y_p0_p1",
@@ -1066,6 +1150,18 @@ def select_bound_step(
                 produces=bindings["vy_p0"],
                 canonical_variant_ids=(
                     "lower_constraint_ay_free_flight_p0_p1",
+                    "proj_disp_update_y_solve_vy_start_p0_p1",
+                ),
+            ),
+            "surface_proj_disp_relation_scalar_vertical_with_g": _bound_step(
+                "surface_proj_disp_relation_scalar_vertical_with_g",
+                variant_id="proj_disp_relation_scalar_vertical_with_g_p0_p1",
+                family="projectile.displacement_update_y",
+                needs=(),
+                produces=None,
+                canonical_variant_ids=("lower_constraint_ay_free_flight_p0_p1",),
+                match_variant_ids=(
+                    "proj_disp_update_y_p0_p1",
                     "proj_disp_update_y_solve_vy_start_p0_p1",
                 ),
             ),

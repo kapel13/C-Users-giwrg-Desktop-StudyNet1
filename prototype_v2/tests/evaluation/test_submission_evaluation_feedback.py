@@ -1,7 +1,8 @@
-"""Application-layer tests for first human-facing evaluation feedback."""
+"""Application-layer tests for human-facing evaluation feedback."""
 
 from __future__ import annotations
 
+from prototype_v2.exercise.fixtures.physics_kinematics_1d import simple_velocity_find_vx
 from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
     oblique_at_time_find_dy,
 )
@@ -11,11 +12,12 @@ from prototype_v2.submission_evaluation.application.use_cases.evaluate_submissio
     evaluate_submission,
 )
 from prototype_v2.subject_modules.physics.domain.skill_rules import (
+    kinematics_1d_const_accel_rules,
     oblique_at_time_rules,
 )
 
 
-def test_evaluate_submission_returns_human_facing_exact_feedback():
+def test_evaluate_submission_reports_composed_match_feedback_for_hidden_subpath_line():
     path_tree = discover_paths(
         oblique_at_time_find_dy,
         oblique_at_time_rules(),
@@ -30,10 +32,36 @@ def test_evaluate_submission_returns_human_facing_exact_feedback():
 
     assert feedback.matched is True
     assert feedback.match_kind == "exact"
-    assert feedback.summary == "Η λύση ταιριάζει πλήρως με ένα έγκυρο μονοπάτι."
+    assert (
+        feedback.summary
+        == "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι. Αναγνωρίστηκαν σωστά και ισοδύναμες ή συμπτυγμένες γραφές."
+    )
     assert tuple(item.status for item in feedback.line_feedback) == ("matched", "matched")
     assert feedback.line_feedback[0].message == "Η 1η γραμμή ταιριάζει με σωστό βήμα."
-    assert feedback.line_feedback[1].message == "Η 2η γραμμή ταιριάζει με σωστό βήμα."
+    assert feedback.line_feedback[1].message == "Η 2η γραμμή είναι σωστή και συμπυκνώνει περισσότερα από ένα βήματα."
+
+
+def test_evaluate_submission_reports_relation_match_feedback_for_algebraic_form():
+    path_tree = discover_paths(
+        simple_velocity_find_vx,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    feedback = evaluate_submission(
+        "at = v - v0",
+        context,
+        path_tree,
+    )
+
+    assert feedback.matched is True
+    assert feedback.match_kind == "exact"
+    assert (
+        feedback.summary
+        == "Η λύση ταιριάζει πλήρως με έγκυρο μονοπάτι. Αναγνωρίστηκαν σωστά και ισοδύναμες ή συμπτυγμένες γραφές."
+    )
+    assert tuple(item.status for item in feedback.line_feedback) == ("matched",)
+    assert feedback.line_feedback[0].message == "Η 1η γραμμή είναι σωστή ως αλγεβρικά ισοδύναμη μορφή."
 
 
 def test_evaluate_submission_returns_human_facing_divergence_feedback():
@@ -51,9 +79,12 @@ def test_evaluate_submission_returns_human_facing_divergence_feedback():
 
     assert feedback.matched is False
     assert feedback.match_kind == "no_match"
-    assert feedback.summary == "Η λύση αποκλίνει από τα έγκυρα μονοπάτια επίλυσης."
+    assert (
+        feedback.summary
+        == "Η λύση αποκλίνει από τα έγκυρα μονοπάτια επίλυσης. Το πρώτο πρόβλημα εμφανίζεται στη 2η γραμμή."
+    )
     assert tuple(item.status for item in feedback.line_feedback) == ("matched", "diverged")
-    assert feedback.line_feedback[1].message == "Η 2η γραμμή αποκλίνει από το αναμενόμενο μονοπάτι εδώ."
+    assert feedback.line_feedback[1].message == "Η 2η γραμμή αναγνωρίστηκε, αλλά αποκλίνει από το αναμενόμενο μονοπάτι εδώ."
 
 
 def test_evaluate_submission_returns_human_facing_unrecognized_feedback():
@@ -71,6 +102,9 @@ def test_evaluate_submission_returns_human_facing_unrecognized_feedback():
 
     assert feedback.matched is False
     assert feedback.match_kind == "unrecognized"
-    assert feedback.summary == "Υπάρχουν γραμμές που δεν αναγνωρίστηκαν, οπότε η αξιολόγηση είναι μερική."
+    assert (
+        feedback.summary
+        == "Υπάρχουν γραμμές που δεν αναγνωρίστηκαν, οπότε η αξιολόγηση είναι μερική. Το πρώτο πρόβλημα εμφανίζεται στη 2η γραμμή."
+    )
     assert tuple(item.status for item in feedback.line_feedback) == ("matched", "unrecognized")
     assert feedback.line_feedback[1].message == "Η 2η γραμμή δεν αναγνωρίστηκε ακόμη."
