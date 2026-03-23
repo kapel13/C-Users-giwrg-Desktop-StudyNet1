@@ -10,11 +10,25 @@ def normalize_step_text(text: str) -> str:
     """Normalize a student line into a small deterministic matching form."""
 
     normalized = text.strip().lower()
-    normalized = normalized.replace("\\theta", "theta")
-    normalized = normalized.replace("θ", "theta")
-    normalized = normalized.replace("ϑ", "theta")
-    normalized = normalized.replace("Î¸", "theta")
-    normalized = normalized.replace("Â·", "*")
+    for source, target in (
+        ("\\theta", "theta"),
+        ("θ", "theta"),
+        ("Î¸", "theta"),
+        ("Ï‘", "theta"),
+        ("ÃŽÂ¸", "theta"),
+        ("μ", "mu"),
+        ("µ", "mu"),
+        ("₀", "0"),
+        ("²", "^2"),
+        ("δx", "dx"),
+        ("δy", "dy"),
+        ("δt", "dt"),
+        ("·", "*"),
+        ("⋅", "*"),
+        ("×", "*"),
+        ("Ã‚Â·", "*"),
+    ):
+        normalized = normalized.replace(source, target)
     normalized = normalized.replace("{", "")
     normalized = normalized.replace("}", "")
     normalized = normalized.replace(" ", "")

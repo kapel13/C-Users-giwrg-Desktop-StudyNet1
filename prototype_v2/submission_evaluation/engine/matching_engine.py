@@ -7,8 +7,8 @@ from prototype_v2.path_discovery.domain.path_tree import PathTree
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
 from prototype_v2.shared_kernel.contracts.match_result import MatchResult, StepMatchFeedback
 from prototype_v2.student_input_parser.application.dto import ParsedPhysicsStep
-from prototype_v2.student_input_parser.engine.parsed_step_builder import (
-    parse_submission_to_physics_steps,
+from prototype_v2.student_input_parser.application.use_cases.parse_submission import (
+    parse_submission,
 )
 
 
@@ -18,7 +18,7 @@ def _expanded_variant_ids(parsed_steps: tuple[ParsedPhysicsStep, ...]) -> tuple[
     expanded: list[str] = []
     for step in parsed_steps:
         if step.recognized:
-            expanded.extend(step.canonical_variant_ids or (step.variant_id,))
+            expanded.extend(step.canonical_variant_ids or ((step.variant_id,) if step.variant_id else tuple()))
     return tuple(expanded)
 
 
@@ -39,8 +39,58 @@ def _prefix_match_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
     return count
 
 
+def _teacher_variant_match(
+    step: ParsedPhysicsStep,
+    teacher_ids: tuple[str, ...],
+    teacher_cursor: int,
+) -> tuple[str, ...] | None:
+    """Return the matching teacher span for one parsed step at one cursor."""
+
+    if not step.recognized:
+        return None
+
+    if step.match_variant_ids and teacher_cursor < len(teacher_ids):
+        canonical_prefix = step.canonical_variant_ids
+        expected_prefix = teacher_ids[teacher_cursor : teacher_cursor + len(canonical_prefix)]
+        if canonical_prefix and expected_prefix != canonical_prefix:
+            return None
+
+        teacher_match_index = teacher_cursor + len(canonical_prefix)
+        if teacher_match_index >= len(teacher_ids):
+            return None
+
+        teacher_id = teacher_ids[teacher_match_index]
+        if teacher_id in step.match_variant_ids:
+            return canonical_prefix + (teacher_id,)
+
+    canonical_ids = step.canonical_variant_ids or (
+        (step.variant_id,) if step.variant_id and not step.match_variant_ids else tuple()
+    )
+    if canonical_ids:
+        expected_slice = teacher_ids[teacher_cursor : teacher_cursor + len(canonical_ids)]
+        if canonical_ids == expected_slice:
+            return expected_slice
+
+    return None
+
+
+def _matched_teacher_prefix_length(
+    parsed_steps: tuple[ParsedPhysicsStep, ...],
+    teacher_ids: tuple[str, ...],
+) -> tuple[int, bool]:
+    """Return consumed teacher length and whether all parsed steps matched."""
+
+    teacher_cursor = 0
+    for step in parsed_steps:
+        matched_teacher_ids = _teacher_variant_match(step, teacher_ids, teacher_cursor)
+        if matched_teacher_ids is None:
+            return teacher_cursor, False
+        teacher_cursor += len(matched_teacher_ids)
+    return teacher_cursor, True
+
+
 def _best_matching_path(
-    expanded_ids: tuple[str, ...],
+    parsed_steps: tuple[ParsedPhysicsStep, ...],
     path_tree: PathTree,
     *,
     prefix: bool,
@@ -51,12 +101,13 @@ def _best_matching_path(
 
     for path in path_tree.paths:
         teacher_ids = _path_variant_ids(path)
+        matched_length, all_steps_matched = _matched_teacher_prefix_length(parsed_steps, teacher_ids)
         if prefix:
-            if expanded_ids and teacher_ids[: len(expanded_ids)] == expanded_ids:
-                remaining = len(teacher_ids) - len(expanded_ids)
+            if all_steps_matched and matched_length < len(teacher_ids):
+                remaining = len(teacher_ids) - matched_length
                 candidates.append((remaining, len(teacher_ids), path.signature, path))
         else:
-            if expanded_ids == teacher_ids:
+            if all_steps_matched and matched_length == len(teacher_ids):
                 candidates.append((0, len(teacher_ids), path.signature, path))
 
     if not candidates:
@@ -66,16 +117,16 @@ def _best_matching_path(
 
 
 def _best_reference_path(
-    expanded_ids: tuple[str, ...],
+    parsed_steps: tuple[ParsedPhysicsStep, ...],
     path_tree: PathTree,
 ) -> Path | None:
     """Return the best teacher path to align against, even on mismatch."""
 
-    exact = _best_matching_path(expanded_ids, path_tree, prefix=False)
+    exact = _best_matching_path(parsed_steps, path_tree, prefix=False)
     if exact is not None:
         return exact
 
-    prefix = _best_matching_path(expanded_ids, path_tree, prefix=True)
+    prefix = _best_matching_path(parsed_steps, path_tree, prefix=True)
     if prefix is not None:
         return prefix
 
@@ -85,7 +136,7 @@ def _best_reference_path(
     scored: list[tuple[int, int, str, Path]] = []
     for path in path_tree.paths:
         teacher_ids = _path_variant_ids(path)
-        prefix_len = _prefix_match_length(expanded_ids, teacher_ids)
+        prefix_len, _ = _matched_teacher_prefix_length(parsed_steps, teacher_ids)
         scored.append((-prefix_len, len(teacher_ids), path.signature, path))
 
     return sorted(scored, key=lambda item: (item[0], item[1], item[2]))[0][3]
@@ -127,14 +178,15 @@ def _build_step_feedback(
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
                     canonical_variant_ids=canonical_ids,
+                    match_variant_ids=step.match_variant_ids,
                 )
             )
             continue
 
-        expected_slice = teacher_ids[teacher_cursor : teacher_cursor + len(canonical_ids)]
-        if canonical_ids and canonical_ids == expected_slice:
+        matched_teacher_ids = _teacher_variant_match(step, teacher_ids, teacher_cursor)
+        if matched_teacher_ids is not None:
             span_start = teacher_cursor
-            span_end = teacher_cursor + len(canonical_ids) - 1
+            span_end = teacher_cursor + len(matched_teacher_ids) - 1
             feedback_items.append(
                 StepMatchFeedback(
                     index=step.index,
@@ -144,12 +196,13 @@ def _build_step_feedback(
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
                     canonical_variant_ids=canonical_ids,
-                    teacher_variant_ids=expected_slice,
+                    match_variant_ids=step.match_variant_ids,
+                    teacher_variant_ids=matched_teacher_ids,
                     teacher_span_start=span_start,
                     teacher_span_end=span_end,
                 )
             )
-            teacher_cursor += len(canonical_ids)
+            teacher_cursor += len(matched_teacher_ids)
             continue
 
         feedback_items.append(
@@ -161,7 +214,8 @@ def _build_step_feedback(
                 surface_id=step.surface_id,
                 variant_id=step.variant_id,
                 canonical_variant_ids=canonical_ids,
-                teacher_variant_ids=expected_slice,
+                match_variant_ids=step.match_variant_ids,
+                teacher_variant_ids=teacher_ids[teacher_cursor : teacher_cursor + max(len(canonical_ids), 1)],
             )
         )
         divergence_seen = True
@@ -176,10 +230,10 @@ def match_submission_to_path_tree(
 ) -> MatchResult:
     """Match a small student submission against discovered teacher paths."""
 
-    parsed_steps = parse_submission_to_physics_steps(submission_text, context)
+    parsed_steps = parse_submission(submission_text, context)
     unrecognized = tuple(step.index for step in parsed_steps if not step.recognized)
     expanded_ids = _expanded_variant_ids(parsed_steps)
-    reference_path = _best_reference_path(expanded_ids, path_tree)
+    reference_path = _best_reference_path(parsed_steps, path_tree)
     step_feedback = _build_step_feedback(parsed_steps, reference_path)
     matched_prefix_length = sum(
         len(step.teacher_variant_ids)
@@ -204,7 +258,7 @@ def match_submission_to_path_tree(
             step_feedback=step_feedback,
         )
 
-    exact_path = _best_matching_path(expanded_ids, path_tree, prefix=False)
+    exact_path = _best_matching_path(parsed_steps, path_tree, prefix=False)
     if exact_path is not None:
         return MatchResult(
             match_kind="exact",
@@ -217,7 +271,7 @@ def match_submission_to_path_tree(
             step_feedback=step_feedback,
         )
 
-    prefix_path = _best_matching_path(expanded_ids, path_tree, prefix=True)
+    prefix_path = _best_matching_path(parsed_steps, path_tree, prefix=True)
     if prefix_path is not None:
         return MatchResult(
             match_kind="prefix",

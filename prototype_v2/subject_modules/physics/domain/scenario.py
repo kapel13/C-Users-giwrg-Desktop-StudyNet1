@@ -141,6 +141,64 @@ HORIZONTAL_LAUNCH = ScenarioDef(
 )
 
 
+OBLIQUE_AT_TIME = ScenarioDef(
+    id="oblique_at_time",
+    phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+    body_count=1,
+    allowed_rule_families=(
+        "structural.state_segment_link_x",
+        "structural.state_segment_link_y",
+        "kinematics.velocity_x",
+        "kinematics.displacement_x",
+        "kinematics.avg_velocity_x",
+        "dynamics.newton_x",
+        "dynamics.newton_y",
+        "dynamics.weight_y",
+        "energy.gravity_conservation",
+        "projectile.decomposition_horizontal",
+        "projectile.decomposition_vertical_launch",
+        "projectile.displacement_update_x",
+        "projectile.displacement_update_y",
+        "projectile.velocity_update_x",
+        "projectile.velocity_update_y",
+        "projectile.constraint_horizontal_force_balance",
+        "projectile.constraint_horizontal_free_flight",
+        "projectile.constraint_vertical_free_flight",
+        "projectile.constraint_vertical_force_balance",
+        "projectile.magnitude_composition",
+    ),
+)
+
+
+OBLIQUE_LOWER_LANDING = ScenarioDef(
+    id="oblique_lower_landing",
+    phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+    body_count=1,
+    allowed_rule_families=(
+        "structural.state_segment_link_y",
+        "kinematics.velocity_x",
+        "kinematics.displacement_x",
+        "kinematics.avg_velocity_x",
+        "dynamics.newton_x",
+        "dynamics.newton_y",
+        "dynamics.weight_y",
+        "energy.gravity_conservation",
+        "projectile.decomposition_horizontal",
+        "projectile.decomposition_vertical_launch",
+        "projectile.displacement_update_x",
+        "projectile.displacement_update_y",
+        "projectile.velocity_update_x",
+        "projectile.velocity_update_y",
+        "projectile.constraint_horizontal_force_balance",
+        "projectile.constraint_horizontal_free_flight",
+        "projectile.constraint_vertical_free_flight",
+        "projectile.constraint_vertical_force_balance",
+        "projectile.constraint_ground_impact_height",
+        "projectile.magnitude_composition",
+    ),
+)
+
+
 OBLIQUE_LAUNCH = ScenarioDef(
     id="oblique_launch",
     phases=(PhaseIndex("p0"), PhaseIndex("p1"), PhaseIndex("p2")),
@@ -170,6 +228,8 @@ SCENARIOS: dict[str, ScenarioDef] = {
     KINEMATICS_1D_CONST_ACCEL.id: KINEMATICS_1D_CONST_ACCEL,
     HORIZONTAL_ROUGH_SURFACE.id: HORIZONTAL_ROUGH_SURFACE,
     HORIZONTAL_LAUNCH.id: HORIZONTAL_LAUNCH,
+    OBLIQUE_AT_TIME.id: OBLIQUE_AT_TIME,
+    OBLIQUE_LOWER_LANDING.id: OBLIQUE_LOWER_LANDING,
     OBLIQUE_LAUNCH.id: OBLIQUE_LAUNCH,
     PROJECTILE_SAME_LEVEL.id: PROJECTILE_SAME_LEVEL,
     VERTICAL_THROW_TO_TOP.id: VERTICAL_THROW_TO_TOP,

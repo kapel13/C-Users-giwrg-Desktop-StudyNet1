@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from prototype_v2.exercise.fixtures.physics_projectile import (
-    projectile_find_dy_from_launch_and_time,
+from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
+    oblique_at_time_find_dy,
 )
 from prototype_v2.path_discovery.engine.discovery_engine import discover_paths
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
@@ -11,16 +11,16 @@ from prototype_v2.submission_evaluation.application.use_cases.evaluate_submissio
     evaluate_submission,
 )
 from prototype_v2.subject_modules.physics.domain.skill_rules import (
-    projectile_same_level_rules,
+    oblique_at_time_rules,
 )
 
 
 def test_evaluate_submission_returns_human_facing_exact_feedback():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     feedback = evaluate_submission(
         "vy = v*sin(theta)\ndy = vy0*t - 0.5*g*t^2",
@@ -38,13 +38,13 @@ def test_evaluate_submission_returns_human_facing_exact_feedback():
 
 def test_evaluate_submission_returns_human_facing_divergence_feedback():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     feedback = evaluate_submission(
-        "vy = v*sin(theta)\nfny = m*ay",
+        "vy = v*sin(theta)\nv = sqrt(vx^2 + vy^2)",
         context,
         path_tree,
     )
@@ -58,10 +58,10 @@ def test_evaluate_submission_returns_human_facing_divergence_feedback():
 
 def test_evaluate_submission_returns_human_facing_unrecognized_feedback():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     feedback = evaluate_submission(
         "vy = v*sin(theta)\nfoo = bar",

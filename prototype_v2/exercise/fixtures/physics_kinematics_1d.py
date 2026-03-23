@@ -74,3 +74,17 @@ find_dx_via_v_squared = ExerciseDefinition(
     goal=segment("dx", "p0", "p1", 1),
     expected_value=100.0,
 )
+
+
+find_dx_via_direct_displacement = ExerciseDefinition(
+    id="find_dx_via_direct_displacement",
+    title="1D constant acceleration: find dx via direct displacement law",
+    scenario_id="kinematics_1d_const_accel",
+    givens={
+        state("vx", "p0", 1): 10.0,
+        segment("ax", "p0", "p1", 1): 4.0,
+        segment("dt", "p0", "p1", 1): 5.0,
+    },
+    goal=segment("dx", "p0", "p1", 1),
+    expected_value=100.0,
+)

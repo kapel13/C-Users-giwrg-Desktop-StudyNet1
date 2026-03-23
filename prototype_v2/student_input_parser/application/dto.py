@@ -27,3 +27,4 @@ class ParsedPhysicsStep:
     needs: tuple[str, ...] = field(default_factory=tuple)
     produces: str = ""
     canonical_variant_ids: tuple[str, ...] = field(default_factory=tuple)
+    match_variant_ids: tuple[str, ...] = field(default_factory=tuple)

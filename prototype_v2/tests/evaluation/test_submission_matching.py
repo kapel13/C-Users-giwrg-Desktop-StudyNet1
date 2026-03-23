@@ -5,8 +5,17 @@ from __future__ import annotations
 from prototype_v2.exercise.fixtures.physics_horizontal_launch import (
     horizontal_launch_find_dt,
 )
-from prototype_v2.exercise.fixtures.physics_projectile import (
-    projectile_find_dy_from_launch_and_time,
+from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
+    find_dx_via_average_velocity,
+    find_dx_via_direct_displacement,
+    simple_velocity_find_vx,
+    stopping_time_find_dt,
+)
+from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
+    oblique_at_time_find_dy,
+)
+from prototype_v2.exercise.fixtures.physics_vertical_throw import (
+    vertical_throw_to_top_find_dt,
 )
 from prototype_v2.path_discovery.engine.discovery_engine import discover_paths
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
@@ -15,16 +24,18 @@ from prototype_v2.submission_evaluation.engine.matching_engine import (
 )
 from prototype_v2.subject_modules.physics.domain.skill_rules import (
     horizontal_launch_rules,
-    projectile_same_level_rules,
+    kinematics_1d_const_accel_rules,
+    oblique_at_time_rules,
+    vertical_throw_to_top_rules,
 )
 
 
 def test_submission_matcher_accepts_hidden_subpath_expansion_as_exact_match():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     result = match_submission_to_path_tree(
         "vy = v*sin(theta)\ndy = vy0*t - 0.5*g*t^2",
@@ -36,15 +47,15 @@ def test_submission_matcher_accepts_hidden_subpath_expansion_as_exact_match():
     assert result.match_kind == "exact"
     assert result.expanded_variant_ids == (
         "proj_decomp_y_p0",
-        "proj_constraint_ay_free_flight_p0_p2",
-        "proj_disp_update_y_p0_p2",
+        "oblique_time_constraint_ay_free_flight_p0_p1",
+        "proj_disp_update_y_p0_p1",
     )
     assert result.reference_path_signature == result.matched_path_signature
     assert result.matched_canonical_prefix_length == 3
     assert result.first_problematic_step_index is None
     assert result.matched_path_signature == (
-        "proj_decomp_y_p0 -> proj_constraint_ay_free_flight_p0_p2"
-        " -> proj_disp_update_y_p0_p2"
+        "proj_decomp_y_p0 -> oblique_time_constraint_ay_free_flight_p0_p1"
+        " -> proj_disp_update_y_p0_p1"
     )
     assert tuple(step.status for step in result.step_feedback) == ("matched", "matched")
     assert result.step_feedback[0].teacher_span_start == 0
@@ -55,10 +66,10 @@ def test_submission_matcher_accepts_hidden_subpath_expansion_as_exact_match():
 
 def test_submission_matcher_can_report_prefix_match_for_partial_student_solution():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     result = match_submission_to_path_tree(
         "vy = v*sin(theta)",
@@ -81,10 +92,10 @@ def test_submission_matcher_can_report_prefix_match_for_partial_student_solution
 
 def test_submission_matcher_reports_unrecognized_lines_cleanly():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     result = match_submission_to_path_tree(
         "vy = v*sin(theta)\nfoo = bar",
@@ -104,13 +115,13 @@ def test_submission_matcher_reports_unrecognized_lines_cleanly():
 
 def test_submission_matcher_reports_diverged_line_against_reference_path():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     result = match_submission_to_path_tree(
-        "vy = v*sin(theta)\nfny = m*ay",
+        "vy = v*sin(theta)\nv = sqrt(vx^2 + vy^2)",
         context,
         path_tree,
     )
@@ -121,18 +132,18 @@ def test_submission_matcher_reports_diverged_line_against_reference_path():
     assert result.matched_canonical_prefix_length == 1
     assert result.first_problematic_step_index == 2
     assert tuple(step.status for step in result.step_feedback) == ("matched", "diverged")
-    assert result.step_feedback[1].canonical_variant_ids == ("newton_y_solve_fn_p0_p2",)
+    assert result.step_feedback[1].canonical_variant_ids == ("proj_vmag_comp_p1",)
 
 
 def test_submission_matcher_stops_marking_later_lines_as_matched_after_divergence():
     path_tree = discover_paths(
-        projectile_find_dy_from_launch_and_time,
-        projectile_same_level_rules(),
+        oblique_at_time_find_dy,
+        oblique_at_time_rules(),
     )
-    context = ExerciseContext(scenario_id="projectile_same_level", body_count=1, phase_count=3)
+    context = ExerciseContext(scenario_id="oblique_at_time", body_count=1, phase_count=2)
 
     result = match_submission_to_path_tree(
-        "fny = m*ay\nvy = v*sin(theta)",
+        "v = sqrt(vx^2 + vy^2)\nvy = v*sin(theta)",
         context,
         path_tree,
     )
@@ -166,3 +177,111 @@ def test_submission_matcher_accepts_horizontal_launch_prefix_that_starts_with_vy
     assert result.matched_canonical_prefix_length == 1
     assert result.first_problematic_step_index is None
     assert result.step_feedback[0].status == "matched"
+
+
+def test_submission_matcher_accepts_relation_level_1d_velocity_form_for_final_velocity_goal():
+    path_tree = discover_paths(
+        simple_velocity_find_vx,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "at = v - v0",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == ("kin_vel_x_relation",)
+    assert result.reference_path_signature == "kin_vel_x_solve_vx_p1"
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("kin_vel_x_solve_vx_p1",)
+
+
+def test_submission_matcher_accepts_relation_level_1d_velocity_form_for_time_goal():
+    path_tree = discover_paths(
+        stopping_time_find_dt,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "v - v0 = at",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == ("kin_vel_x_relation",)
+    assert result.reference_path_signature == "kin_vel_x_solve_dt_p0_p1"
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("kin_vel_x_solve_dt_p0_p1",)
+
+
+def test_submission_matcher_accepts_vertical_relation_form_when_top_constraint_is_given_explicitly():
+    path_tree = discover_paths(
+        vertical_throw_to_top_find_dt,
+        vertical_throw_to_top_rules(),
+    )
+    context = ExerciseContext(scenario_id="vertical_throw_to_top", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "vy = 0\ngt = vy0 - vy",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("vert_constraint_top_vy_zero_p1",)
+    assert result.step_feedback[1].status == "matched"
+    assert result.step_feedback[1].teacher_variant_ids == (
+        "vert_constraint_ay_free_flight_p0_p1",
+        "proj_vel_update_y_solve_dt_p0_p1",
+    )
+
+
+def test_submission_matcher_accepts_relation_level_1d_displacement_form_for_direct_dx_goal():
+    path_tree = discover_paths(
+        find_dx_via_direct_displacement,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "2dx = 2v0*t + a*t^2",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == ("kin_disp_x_relation",)
+    assert result.reference_path_signature == "kin_disp_x_solve_dx_p0_p1"
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("kin_disp_x_solve_dx_p0_p1",)
+
+
+def test_submission_matcher_accepts_relation_level_1d_average_velocity_form_for_dx_goal():
+    path_tree = discover_paths(
+        find_dx_via_average_velocity,
+        kinematics_1d_const_accel_rules(),
+    )
+    context = ExerciseContext(scenario_id="kinematics_1d_const_accel", body_count=1, phase_count=2)
+
+    result = match_submission_to_path_tree(
+        "2dx = (v + v0)*t",
+        context,
+        path_tree,
+    )
+
+    assert result.matched is True
+    assert result.match_kind == "exact"
+    assert result.expanded_variant_ids == ("kin_avg_x_relation",)
+    assert result.reference_path_signature == "kin_avg_x_solve_dx_p0_p1"
+    assert result.step_feedback[0].status == "matched"
+    assert result.step_feedback[0].teacher_variant_ids == ("kin_avg_x_solve_dx_p0_p1",)

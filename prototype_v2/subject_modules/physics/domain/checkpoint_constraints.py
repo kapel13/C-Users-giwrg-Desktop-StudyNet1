@@ -213,6 +213,53 @@ def horizontal_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def oblique_at_time_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Scenario facts for oblique motion evaluated at a given time."""
+
+    g = gravity()
+    fnx_p0_p1 = segment("fnx", "p0", "p1", body)
+    ax_p0_p1 = segment("ax", "p0", "p1", body)
+    ay_p0_p1 = segment("ay", "p0", "p1", body)
+    fny_p0_p1 = segment("fny", "p0", "p1", body)
+    wy_p0_p1 = segment("wy", "p0", "p1", body)
+
+    return (
+        RuleVariant(
+            id="oblique_time_constraint_fnx_zero_p0_p1",
+            family="projectile.constraint_horizontal_force_balance",
+            needs=(),
+            produces=fnx_p0_p1,
+            formula_text="fnx_p0_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="oblique_time_constraint_ax_zero_p0_p1",
+            family="projectile.constraint_horizontal_free_flight",
+            needs=(),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="oblique_time_constraint_ay_free_flight_p0_p1",
+            family="projectile.constraint_vertical_free_flight",
+            needs=(g,),
+            produces=ay_p0_p1,
+            formula_text="ay_p0_p1 = -g",
+            compute_fn=lambda *, g: -g,
+        ),
+        RuleVariant(
+            id="oblique_time_constraint_fny_is_weight_p0_p1",
+            family="projectile.constraint_vertical_force_balance",
+            needs=(wy_p0_p1,),
+            input_names=("wy",),
+            produces=fny_p0_p1,
+            formula_text=f"{fny_p0_p1.render()} = {wy_p0_p1.render()}",
+            compute_fn=lambda *, wy: wy,
+        ),
+    )
+
+
 def oblique_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     """Scenario facts for the first oblique-launch slice."""
 
@@ -262,6 +309,62 @@ def oblique_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
             needs=(),
             produces=vy_p1,
             formula_text="vy_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+    )
+
+
+def oblique_lower_landing_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Scenario facts for the first lower-landing oblique slice."""
+
+    g = gravity()
+    fnx_p0_p1 = segment("fnx", "p0", "p1", body)
+    ax_p0_p1 = segment("ax", "p0", "p1", body)
+    ay_p0_p1 = segment("ay", "p0", "p1", body)
+    fny_p0_p1 = segment("fny", "p0", "p1", body)
+    wy_p0_p1 = segment("wy", "p0", "p1", body)
+    y_p1 = state("y", "p1", body)
+
+    return (
+        RuleVariant(
+            id="lower_constraint_fnx_zero_p0_p1",
+            family="projectile.constraint_horizontal_force_balance",
+            needs=(),
+            produces=fnx_p0_p1,
+            formula_text="fnx_p0_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="lower_constraint_ax_zero_p0_p1",
+            family="projectile.constraint_horizontal_free_flight",
+            needs=(),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="lower_constraint_ay_free_flight_p0_p1",
+            family="projectile.constraint_vertical_free_flight",
+            needs=(g,),
+            produces=ay_p0_p1,
+            formula_text="ay_p0_p1 = -g",
+            compute_fn=lambda *, g: -g,
+        ),
+        RuleVariant(
+            id="lower_constraint_fny_is_weight_p0_p1",
+            family="projectile.constraint_vertical_force_balance",
+            needs=(wy_p0_p1,),
+            input_names=("wy",),
+            produces=fny_p0_p1,
+            formula_text=f"{fny_p0_p1.render()} = {wy_p0_p1.render()}",
+            compute_fn=lambda *, wy: wy,
+        ),
+        RuleVariant(
+            id="lower_constraint_y_ground_p1",
+            family="projectile.constraint_ground_impact_height",
+            needs=(),
+            produces=y_p1,
+            formula_text="y_p1 = 0",
             compute_fn=lambda: 0.0,
         ),
     )

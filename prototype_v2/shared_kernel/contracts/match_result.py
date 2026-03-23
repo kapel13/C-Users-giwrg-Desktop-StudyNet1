@@ -16,6 +16,7 @@ class StepMatchFeedback:
     surface_id: str = ""
     variant_id: str = ""
     canonical_variant_ids: tuple[str, ...] = field(default_factory=tuple)
+    match_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     teacher_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     teacher_span_start: int | None = None
     teacher_span_end: int | None = None

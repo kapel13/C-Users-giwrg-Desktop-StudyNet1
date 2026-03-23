@@ -5,6 +5,8 @@ from __future__ import annotations
 from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
     horizontal_launch_constraints,
     horizontal_rough_surface_constraints,
+    oblique_at_time_constraints,
+    oblique_lower_landing_constraints,
     oblique_launch_constraints,
     projectile_same_level_constraints,
     vertical_throw_to_top_constraints,
@@ -13,6 +15,7 @@ from prototype_v2.subject_modules.physics.domain.core_laws import (
     kinematics_1d_const_accel_core_laws,
     projectile_gravity_energy_laws,
     projectile_launch_core_laws,
+    projectile_launch_pair_laws,
     projectile_same_level_core_laws,
     projectile_vertical_motion_laws,
     vertical_throw_to_top_core_laws,
@@ -31,6 +34,8 @@ from prototype_v2.subject_modules.physics.domain.scenario import (
     HORIZONTAL_LAUNCH,
     HORIZONTAL_ROUGH_SURFACE,
     KINEMATICS_1D_CONST_ACCEL,
+    OBLIQUE_AT_TIME,
+    OBLIQUE_LOWER_LANDING,
     OBLIQUE_LAUNCH,
     PROJECTILE_SAME_LEVEL,
     VERTICAL_THROW_TO_TOP,
@@ -109,4 +114,34 @@ def oblique_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
         + projectile_vertical_motion_laws("p0", "p1", body)
         + projectile_vertical_motion_laws("p0", "p2", body)
         + oblique_launch_constraints(body)
+    )
+
+
+def oblique_at_time_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first oblique-at-time slice on the scoped core."""
+
+    return (
+        state_segment_linking_rules(OBLIQUE_AT_TIME.phase_ids, body)
+        + kinematics_1d_const_accel_core_laws(body)
+        + newton_axis_laws(OBLIQUE_AT_TIME.phase_ids, body)
+        + weight_y_laws(OBLIQUE_AT_TIME.phase_ids, body)
+        + projectile_gravity_energy_laws(OBLIQUE_AT_TIME.phase_ids, body)
+        + projectile_launch_pair_laws("p1", body)
+        + projectile_vertical_motion_laws("p0", "p1", body)
+        + oblique_at_time_constraints(body)
+    )
+
+
+def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first lower-landing oblique slice on the scoped core."""
+
+    return (
+        state_segment_linking_rules(OBLIQUE_LOWER_LANDING.phase_ids, body)
+        + kinematics_1d_const_accel_core_laws(body)
+        + newton_axis_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
+        + weight_y_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
+        + projectile_gravity_energy_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
+        + projectile_launch_pair_laws("p1", body)
+        + projectile_vertical_motion_laws("p0", "p1", body)
+        + oblique_lower_landing_constraints(body)
     )

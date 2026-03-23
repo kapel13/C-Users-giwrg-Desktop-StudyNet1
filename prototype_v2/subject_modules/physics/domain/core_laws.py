@@ -72,6 +72,24 @@ def projectile_vertical_motion_laws(
             compute_fn=lambda *, vy, ay, dt: vy + ay * dt,
         ),
         RuleVariant(
+            id=f"proj_vel_update_y_solve_vy_start_{start_phase}_{end_phase}",
+            family="projectile.velocity_update_y",
+            needs=(vy_end, ay, dt),
+            input_names=("vy_end", "ay", "dt"),
+            produces=vy_start,
+            formula_text=f"{vy_start.render()} = {vy_end.render()} - {ay.render()}*{dt.render()}",
+            compute_fn=lambda *, vy_end, ay, dt: vy_end - ay * dt,
+        ),
+        RuleVariant(
+            id=f"proj_vel_update_y_solve_ay_{start_phase}_{end_phase}",
+            family="projectile.velocity_update_y",
+            needs=(vy_start, vy_end, dt),
+            input_names=("vy_start", "vy_end", "dt"),
+            produces=ay,
+            formula_text=f"{ay.render()} = ({vy_end.render()} - {vy_start.render()}) / {dt.render()}",
+            compute_fn=lambda *, vy_start, vy_end, dt: _safe_div(vy_end - vy_start, dt),
+        ),
+        RuleVariant(
             id=f"proj_vel_update_y_solve_dt_{start_phase}_{end_phase}",
             family="projectile.velocity_update_y",
             needs=(vy_start, vy_end, ay),
@@ -94,6 +112,15 @@ def projectile_vertical_motion_laws(
             compute_fn=lambda *, vy, ay, dt: vy * dt + 0.5 * ay * dt * dt,
         ),
         RuleVariant(
+            id=f"proj_disp_update_y_solve_vy_start_{start_phase}_{end_phase}",
+            family="projectile.displacement_update_y",
+            needs=(dy, ay, dt),
+            input_names=("dy", "ay", "dt"),
+            produces=vy_start,
+            formula_text=f"{vy_start.render()} = ({dy.render()} - 0.5*{ay.render()}*{dt.render()}^2) / {dt.render()}",
+            compute_fn=lambda *, dy, ay, dt: _safe_div(dy - 0.5 * ay * dt * dt, dt),
+        ),
+        RuleVariant(
             id=f"proj_disp_update_y_solve_dt_{start_phase}_{end_phase}",
             family="projectile.displacement_update_y",
             needs=(dy, vy_start, ay),
@@ -107,33 +134,21 @@ def projectile_vertical_motion_laws(
 
 def projectile_same_level_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
     """Core reusable laws for the first projectile slice."""
+    return projectile_launch_pair_laws("p2", body) + projectile_vertical_motion_laws("p0", "p2", body)
+
+
+def projectile_launch_pair_laws(end_phase: str, body: int = 1) -> tuple[RuleVariant, ...]:
+    """Reusable launch decomposition and x/vmag laws for one projectile end phase."""
 
     vm_p0 = state("vm", "p0", body)
     th_p0 = state("th", "p0", body)
     vx_p0 = state("vx", "p0", body)
-    vy_p0 = state("vy", "p0", body)
-
-    ax_p0_p2 = segment("ax", "p0", "p2", body)
-    dt_p0_p2 = segment("dt", "p0", "p2", body)
-    dx_p0_p2 = segment("dx", "p0", "p2", body)
-
-    vx_p2 = state("vx", "p2", body)
-    vm_p2 = state("vm", "p2", body)
-
-    return projectile_launch_core_laws(body) + projectile_vertical_motion_laws("p0", "p2", body)
-
-
-def projectile_launch_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
-    """Reusable launch decomposition and x/vmag laws for projectile slices."""
-
-    vm_p0 = state("vm", "p0", body)
-    th_p0 = state("th", "p0", body)
-    vx_p0 = state("vx", "p0", body)
-    ax_p0_p2 = segment("ax", "p0", "p2", body)
-    dt_p0_p2 = segment("dt", "p0", "p2", body)
-    dx_p0_p2 = segment("dx", "p0", "p2", body)
-    vx_p2 = state("vx", "p2", body)
-    vm_p2 = state("vm", "p2", body)
+    ax_p0_end = segment("ax", "p0", end_phase, body)
+    dt_p0_end = segment("dt", "p0", end_phase, body)
+    dx_p0_end = segment("dx", "p0", end_phase, body)
+    vx_end = state("vx", end_phase, body)
+    vm_end = state("vm", end_phase, body)
+    vy_end = state("vy", end_phase, body)
 
     return (
         RuleVariant(
@@ -153,30 +168,36 @@ def projectile_launch_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
             compute_fn=lambda *, vm, th: vm * math.sin(math.radians(th)),
         ),
         RuleVariant(
-            id="proj_vel_update_x_p0_p2",
+            id=f"proj_vel_update_x_p0_{end_phase}",
             family="projectile.velocity_update_x",
-            needs=(vx_p0, ax_p0_p2, dt_p0_p2),
-            produces=vx_p2,
-            formula_text="vx_p2 = vx_p0 + ax_p0_p2*dt_p0_p2",
+            needs=(vx_p0, ax_p0_end, dt_p0_end),
+            produces=vx_end,
+            formula_text=f"{vx_end.render()} = {vx_p0.render()} + {ax_p0_end.render()}*{dt_p0_end.render()}",
             compute_fn=lambda *, vx, ax, dt: vx + ax * dt,
         ),
         RuleVariant(
-            id="proj_disp_update_x_p0_p2",
+            id=f"proj_disp_update_x_p0_{end_phase}",
             family="projectile.displacement_update_x",
-            needs=(vx_p0, ax_p0_p2, dt_p0_p2),
-            produces=dx_p0_p2,
-            formula_text="dx_p0_p2 = vx_p0*dt_p0_p2 + 0.5*ax_p0_p2*dt_p0_p2^2",
+            needs=(vx_p0, ax_p0_end, dt_p0_end),
+            produces=dx_p0_end,
+            formula_text=f"{dx_p0_end.render()} = {vx_p0.render()}*{dt_p0_end.render()} + 0.5*{ax_p0_end.render()}*{dt_p0_end.render()}^2",
             compute_fn=lambda *, vx, ax, dt: vx * dt + 0.5 * ax * dt * dt,
         ),
         RuleVariant(
-            id="proj_vmag_comp_p2",
+            id=f"proj_vmag_comp_{end_phase}",
             family="projectile.magnitude_composition",
-            needs=(vx_p2, state("vy", "p2", body)),
-            produces=vm_p2,
-            formula_text="vm_p2 = sqrt(vx_p2^2 + vy_p2^2)",
+            needs=(vx_end, vy_end),
+            produces=vm_end,
+            formula_text=f"{vm_end.render()} = sqrt({vx_end.render()}^2 + {vy_end.render()}^2)",
             compute_fn=lambda *, vx, vy: math.sqrt(vx * vx + vy * vy),
         ),
     )
+
+
+def projectile_launch_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Backward-compatible launch decomposition and x/vmag laws for p0->p2 slices."""
+
+    return projectile_launch_pair_laws("p2", body)
 
 
 def vertical_throw_to_top_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
