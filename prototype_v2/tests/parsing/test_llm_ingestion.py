@@ -25,10 +25,26 @@ from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths im
 def test_prompt_builder_includes_statement_and_target_fields():
     prompt = build_statement_ingestion_prompt("A body is launched and lands later.")
 
-    assert "scenario_id suggestion" in prompt
+    assert "return JSON only" in prompt
+    assert '"scenario_id"' in prompt
     assert "body_count" in prompt
-    assert "phase_count suggestion" in prompt
+    assert "phase_count" in prompt
+    assert "Registered scenario ids:" in prompt
+    assert "Prefer weak extraction over hallucinated completeness." in prompt
+    assert "leave scenario_id empty instead of inventing one" in prompt
+    assert "Extract numeric values and units only when explicitly present" in prompt
     assert "A body is launched and lands later." in prompt
+
+
+def test_prompt_builder_can_disable_registered_scenario_limitation():
+    prompt = build_statement_ingestion_prompt(
+        "A body follows a scenario outside the current registry.",
+        restrict_to_registered_scenarios=False,
+    )
+
+    assert "Registered scenario ids:" not in prompt
+    assert "short descriptive scenario hint" in prompt
+    assert "forcing a registered id" in prompt
 
 
 def test_response_parser_and_mapper_build_exercise_context():

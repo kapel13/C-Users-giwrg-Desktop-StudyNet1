@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from prototype_v2.exercise.domain.exercise import ExerciseDefinition
+from prototype_v2.path_discovery.application.dto import TeacherPathGenerationResult
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
 
 
@@ -101,3 +102,27 @@ class TeacherStatementIngestionResult:
     @property
     def path_generation_ready(self) -> bool:
         return self.path_preparation.outcome_code in {"ready", "weak"}
+
+
+@dataclass(frozen=True)
+class TeacherStatementPathFlowResult:
+    """Stable application-facing result for teacher statement -> teacher paths flow."""
+
+    contract_version: str
+    outcome_code: str
+    summary: str
+    path_generation_executed: bool
+    ingestion: TeacherStatementIngestionResult
+    teacher_paths: TeacherPathGenerationResult
+
+    @property
+    def is_usable(self) -> bool:
+        return self.outcome_code in {"ready", "weak"}
+
+    @property
+    def requires_review(self) -> bool:
+        return self.outcome_code in {"weak", "fallback", "guarded"}
+
+    @property
+    def has_prepared_exercise(self) -> bool:
+        return self.ingestion.path_preparation.has_prepared_exercise
