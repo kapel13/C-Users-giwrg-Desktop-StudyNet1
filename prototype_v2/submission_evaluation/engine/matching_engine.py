@@ -15,6 +15,9 @@ from prototype_v2.submission_evaluation.engine.trace_analysis import (
     SubmissionTraceAnalysis,
     analyze_submission_trace,
 )
+from prototype_v2.subject_modules.physics.engine.target_resolution import (
+    resolve_variant_target,
+)
 
 
 def _expanded_variant_ids(parsed_steps: tuple[EffectiveTraceStep, ...]) -> tuple[str, ...]:
@@ -153,6 +156,7 @@ def _best_reference_path(
 def _build_step_feedback(
     parsed_steps: tuple[ParsedPhysicsStep, ...],
     trace: SubmissionTraceAnalysis,
+    context: ExerciseContext,
     reference_path: Path | None,
 ) -> tuple[StepMatchFeedback, ...]:
     """Build line-by-line feedback against the chosen reference path."""
@@ -177,8 +181,14 @@ def _build_step_feedback(
                 StepMatchFeedback(
                     index=step.index,
                     raw_text=step.raw_text,
-                    recognized=False,
+                    recognized=step.recognized,
                     status="after_divergence" if divergence_seen else "supporting",
+                    surface_id=step.surface_id,
+                    variant_id=step.variant_id,
+                    family=step.family,
+                    produces=step.produces,
+                    canonical_variant_ids=step.canonical_variant_ids,
+                    match_variant_ids=step.match_variant_ids,
                     linked_to_step_index=support_links[step.index],
                 )
             )
@@ -212,6 +222,7 @@ def _build_step_feedback(
                     status="after_divergence",
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
+                    family=step.family,
                     produces=step.produces,
                     canonical_variant_ids=canonical_ids,
                     match_variant_ids=step.match_variant_ids,
@@ -227,6 +238,21 @@ def _build_step_feedback(
         if matched_teacher_ids is not None:
             span_start = teacher_cursor
             span_end = teacher_cursor + len(matched_teacher_ids) - 1
+            effective_variant_id = analyzed.effective_variant_id if analyzed is not None else step.variant_id
+            effective_produces = analyzed.effective_produces if analyzed is not None else step.produces
+            effective_canonical_ids = effective_ids
+            effective_match_variant_ids = (
+                analyzed.effective_match_variant_ids if analyzed is not None else step.match_variant_ids
+            )
+
+            if step.match_variant_ids:
+                resolved_teacher = resolve_variant_target(context, matched_teacher_ids[-1])
+                if resolved_teacher is not None:
+                    effective_variant_id = resolved_teacher.variant_id
+                    effective_produces = resolved_teacher.produces
+                    effective_canonical_ids = matched_teacher_ids
+                    effective_match_variant_ids = ()
+
             feedback_items.append(
                 StepMatchFeedback(
                     index=step.index,
@@ -235,13 +261,14 @@ def _build_step_feedback(
                     status="matched",
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
+                    family=step.family,
                     produces=step.produces,
                     canonical_variant_ids=canonical_ids,
                     match_variant_ids=step.match_variant_ids,
-                    effective_variant_id=analyzed.effective_variant_id if analyzed is not None else step.variant_id,
-                    effective_produces=analyzed.effective_produces if analyzed is not None else step.produces,
-                    effective_canonical_variant_ids=effective_ids,
-                    effective_match_variant_ids=analyzed.effective_match_variant_ids if analyzed is not None else step.match_variant_ids,
+                    effective_variant_id=effective_variant_id,
+                    effective_produces=effective_produces,
+                    effective_canonical_variant_ids=effective_canonical_ids,
+                    effective_match_variant_ids=effective_match_variant_ids,
                     teacher_variant_ids=matched_teacher_ids,
                     teacher_span_start=span_start,
                     teacher_span_end=span_end,
@@ -258,6 +285,7 @@ def _build_step_feedback(
                 status="diverged",
                 surface_id=step.surface_id,
                 variant_id=step.variant_id,
+                family=step.family,
                 produces=step.produces,
                 canonical_variant_ids=canonical_ids,
                 match_variant_ids=step.match_variant_ids,
@@ -304,7 +332,7 @@ def match_submission_to_path_tree(
     )
     expanded_ids = _expanded_variant_ids(trace.anchor_steps)
     reference_path = _best_reference_path(trace.anchor_steps, path_tree)
-    step_feedback = _build_step_feedback(parsed_steps, trace, reference_path)
+    step_feedback = _build_step_feedback(parsed_steps, trace, context, reference_path)
     matched_prefix_length = sum(
         len(step.teacher_variant_ids)
         for step in step_feedback

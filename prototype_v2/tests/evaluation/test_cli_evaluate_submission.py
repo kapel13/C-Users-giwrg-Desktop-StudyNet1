@@ -18,5 +18,9 @@ def test_cli_evaluate_submission_prints_human_facing_result(capsys):
 
     assert exit_code == 0
     assert "Exercise: oblique_at_time_find_dy" in captured.out
+    assert "Contract version: submission_evaluation.v1" in captured.out
     assert "Match kind: exact" in captured.out
-    assert "Η 2η γραμμή είναι σωστή και συμπυκνώνει περισσότερα από ένα βήματα." in captured.out
+    assert "Outcome code: correct_complete" in captured.out
+    assert "συμπυκνώνει" in captured.out
+    assert "Trace blocks:" in captured.out
+    assert "Anchor 2 [matched/composed/correct_composed]" in captured.out

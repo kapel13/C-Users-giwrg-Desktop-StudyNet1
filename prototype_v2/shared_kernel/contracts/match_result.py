@@ -15,6 +15,7 @@ class StepMatchFeedback:
     status: str
     surface_id: str = ""
     variant_id: str = ""
+    family: str = ""
     produces: str = ""
     canonical_variant_ids: tuple[str, ...] = field(default_factory=tuple)
     match_variant_ids: tuple[str, ...] = field(default_factory=tuple)

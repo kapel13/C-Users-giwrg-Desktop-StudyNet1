@@ -114,3 +114,20 @@ def resolve_family_target_alias(
     if len(matches) != 1:
         return None
     return matches[0]
+
+
+def resolve_variant_target(
+    context: ExerciseContext,
+    variant_id: str,
+) -> FamilyTargetResolution | None:
+    """Resolve one concrete canonical variant id to its target metadata."""
+
+    for rule in rules_for_scenario(context.scenario_id, body=1):
+        if rule.id != variant_id:
+            continue
+        return FamilyTargetResolution(
+            variant_id=rule.id,
+            produces=rule.produces.render(),
+            aliases=_quantity_aliases(rule.produces),
+        )
+    return None

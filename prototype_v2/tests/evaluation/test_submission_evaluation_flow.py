@@ -27,6 +27,12 @@ def test_evaluate_submission_flow_works_end_to_end_from_fixture_to_feedback():
         path_tree,
     )
 
+    assert feedback.contract_version == "submission_evaluation.v1"
     assert feedback.match_kind == "exact"
+    assert feedback.outcome_code == "correct_complete"
     assert feedback.matched is True
-    assert feedback.line_feedback[1].message == "Η 2η γραμμή είναι σωστή και συμπυκνώνει περισσότερα από ένα βήματα."
+    assert feedback.line_feedback[1].outcome_code == "correct_composed"
+    assert "συμπυκνώνει" in feedback.line_feedback[1].message
+    assert len(feedback.trace_blocks) == 2
+    assert feedback.trace_blocks[1].outcome_code == "correct_composed"
+    assert feedback.trace_blocks[1].effective_produces == "dy_p0_p1_b1"

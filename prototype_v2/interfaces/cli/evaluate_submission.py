@@ -15,6 +15,15 @@ from prototype_v2.submission_evaluation.application.use_cases.evaluate_submissio
 )
 
 
+def _support_role_label(role: str) -> str:
+    labels = {
+        "solve_trail": "ενδιάμεσο βήμα επίλυσης",
+        "result_expression": "τελική λυμένη μορφή",
+        "result_numeric": "τελικό αριθμητικό αποτέλεσμα",
+    }
+    return labels.get(role, role)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Evaluate one student submission against a fixture exercise.")
     parser.add_argument("exercise_id", help="Fixture exercise id")
@@ -50,12 +59,31 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Exercise: {exercise.id}")
     print(f"Scenario: {exercise.scenario_id}")
+    print(f"Contract version: {feedback.contract_version}")
     print(f"Match kind: {feedback.match_kind}")
+    print(f"Outcome code: {feedback.outcome_code}")
     print(f"Matched: {feedback.matched}")
     print(f"Summary: {feedback.summary}")
     for line in feedback.line_feedback:
-        print(f"{line.index}. [{line.status}] {line.message}")
+        print(f"{line.index}. [{line.status}/{line.outcome_code}] {line.message}")
         print(f"   {line.raw_text}")
+    if feedback.trace_blocks:
+        print("Trace blocks:")
+        for block in feedback.trace_blocks:
+            print(
+                "- Anchor "
+                f"{block.anchor_index} [{block.status}/{block.kind}/{block.outcome_code}] {block.summary}"
+            )
+            print(f"  Base: {block.anchor_raw_text}")
+            if block.solve_trail_lines:
+                support_indexes = ", ".join(str(item.index) for item in block.solve_trail_lines)
+                print(f"  Solve trail: {support_indexes}")
+            if block.result_line is not None:
+                print(
+                    "  Result line: "
+                    f"{block.result_line.index} "
+                    f"[{_support_role_label(block.result_line.role)}/{block.result_line.outcome_code}]"
+                )
     return 0
 
 
