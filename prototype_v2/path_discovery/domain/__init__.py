@@ -1,0 +1,1 @@
+"""Path discovery domain models."""

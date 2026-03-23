@@ -1,0 +1,389 @@
+"""General reusable physics laws for the scoped solver."""
+
+from __future__ import annotations
+
+import math
+
+from prototype_v2.subject_modules.physics.domain.quantities import body_constant, gravity, segment, state
+from prototype_v2.subject_modules.physics.domain.rule_models import RuleVariant
+
+
+def _solve_forward_time(*, disp: float, vel: float, acc: float) -> float:
+    """Return the forward-in-time root for constant-acceleration displacement."""
+
+    if abs(acc) < 1e-12:
+        return disp / vel
+
+    discriminant = vel * vel + 2.0 * acc * disp
+    sqrt_disc = math.sqrt(discriminant)
+    candidates = (
+        (-vel + sqrt_disc) / acc,
+        (-vel - sqrt_disc) / acc,
+    )
+    non_negative = [candidate for candidate in candidates if candidate >= -1e-12]
+    if not non_negative:
+        raise ValueError("no forward time root for displacement update")
+
+    positive = [candidate for candidate in non_negative if candidate > 1e-12]
+    return max(positive) if positive else max(non_negative)
+
+
+def _safe_div(numerator: float, denominator: float) -> float:
+    """Division helper with a small zero guard for deterministic rules."""
+
+    if abs(denominator) < 1e-12:
+        raise ValueError("division by zero")
+    return numerator / denominator
+
+
+def _solve_time_from_velocity(*, vel_end: float, vel_start: float, acc: float) -> float:
+    """Solve one constant-acceleration velocity update for forward time."""
+
+    if abs(acc) < 1e-12:
+        raise ValueError("cannot solve time from velocity update when acceleration is zero")
+
+    time_value = (vel_end - vel_start) / acc
+    if time_value < -1e-12:
+        raise ValueError("velocity update produced a negative time")
+    return 0.0 if abs(time_value) <= 1e-12 else time_value
+
+
+def projectile_vertical_motion_laws(
+    start_phase: str,
+    end_phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Reusable vertical-motion laws for one projectile phase pair."""
+
+    vy_start = state("vy", start_phase, body)
+    vy_end = state("vy", end_phase, body)
+    ay = segment("ay", start_phase, end_phase, body)
+    dt = segment("dt", start_phase, end_phase, body)
+    dy = segment("dy", start_phase, end_phase, body)
+
+    return (
+        RuleVariant(
+            id=f"proj_vel_update_y_{start_phase}_{end_phase}",
+            family="projectile.velocity_update_y",
+            needs=(vy_start, ay, dt),
+            input_names=("vy", "ay", "dt"),
+            produces=vy_end,
+            formula_text=f"{vy_end.render()} = {vy_start.render()} + {ay.render()}*{dt.render()}",
+            compute_fn=lambda *, vy, ay, dt: vy + ay * dt,
+        ),
+        RuleVariant(
+            id=f"proj_vel_update_y_solve_dt_{start_phase}_{end_phase}",
+            family="projectile.velocity_update_y",
+            needs=(vy_start, vy_end, ay),
+            input_names=("vy_start", "vy_end", "ay"),
+            produces=dt,
+            formula_text=f"{dt.render()} = ({vy_end.render()} - {vy_start.render()}) / {ay.render()}",
+            compute_fn=lambda *, vy_start, vy_end, ay: _solve_time_from_velocity(
+                vel_end=vy_end,
+                vel_start=vy_start,
+                acc=ay,
+            ),
+        ),
+        RuleVariant(
+            id=f"proj_disp_update_y_{start_phase}_{end_phase}",
+            family="projectile.displacement_update_y",
+            needs=(vy_start, ay, dt),
+            input_names=("vy", "ay", "dt"),
+            produces=dy,
+            formula_text=f"{dy.render()} = {vy_start.render()}*{dt.render()} + 0.5*{ay.render()}*{dt.render()}^2",
+            compute_fn=lambda *, vy, ay, dt: vy * dt + 0.5 * ay * dt * dt,
+        ),
+        RuleVariant(
+            id=f"proj_disp_update_y_solve_dt_{start_phase}_{end_phase}",
+            family="projectile.displacement_update_y",
+            needs=(dy, vy_start, ay),
+            input_names=("dy", "vy", "ay"),
+            produces=dt,
+            formula_text=f"{dt.render()} = solve({dy.render()} = {vy_start.render()}*t + 0.5*{ay.render()}*t^2)",
+            compute_fn=lambda *, dy, vy, ay: _solve_forward_time(disp=dy, vel=vy, acc=ay),
+        ),
+    )
+
+
+def projectile_same_level_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Core reusable laws for the first projectile slice."""
+
+    vm_p0 = state("vm", "p0", body)
+    th_p0 = state("th", "p0", body)
+    vx_p0 = state("vx", "p0", body)
+    vy_p0 = state("vy", "p0", body)
+
+    ax_p0_p2 = segment("ax", "p0", "p2", body)
+    dt_p0_p2 = segment("dt", "p0", "p2", body)
+    dx_p0_p2 = segment("dx", "p0", "p2", body)
+
+    vx_p2 = state("vx", "p2", body)
+    vm_p2 = state("vm", "p2", body)
+
+    return projectile_launch_core_laws(body) + projectile_vertical_motion_laws("p0", "p2", body)
+
+
+def projectile_launch_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Reusable launch decomposition and x/vmag laws for projectile slices."""
+
+    vm_p0 = state("vm", "p0", body)
+    th_p0 = state("th", "p0", body)
+    vx_p0 = state("vx", "p0", body)
+    ax_p0_p2 = segment("ax", "p0", "p2", body)
+    dt_p0_p2 = segment("dt", "p0", "p2", body)
+    dx_p0_p2 = segment("dx", "p0", "p2", body)
+    vx_p2 = state("vx", "p2", body)
+    vm_p2 = state("vm", "p2", body)
+
+    return (
+        RuleVariant(
+            id="proj_decomp_x_p0",
+            family="projectile.decomposition_horizontal",
+            needs=(vm_p0, th_p0),
+            produces=vx_p0,
+            formula_text="vx_p0 = vm_p0*cos(th_p0)",
+            compute_fn=lambda *, vm, th: vm * math.cos(math.radians(th)),
+        ),
+        RuleVariant(
+            id="proj_decomp_y_p0",
+            family="projectile.decomposition_vertical_launch",
+            needs=(vm_p0, th_p0),
+            produces=state("vy", "p0", body),
+            formula_text="vy_p0 = vm_p0*sin(th_p0)",
+            compute_fn=lambda *, vm, th: vm * math.sin(math.radians(th)),
+        ),
+        RuleVariant(
+            id="proj_vel_update_x_p0_p2",
+            family="projectile.velocity_update_x",
+            needs=(vx_p0, ax_p0_p2, dt_p0_p2),
+            produces=vx_p2,
+            formula_text="vx_p2 = vx_p0 + ax_p0_p2*dt_p0_p2",
+            compute_fn=lambda *, vx, ax, dt: vx + ax * dt,
+        ),
+        RuleVariant(
+            id="proj_disp_update_x_p0_p2",
+            family="projectile.displacement_update_x",
+            needs=(vx_p0, ax_p0_p2, dt_p0_p2),
+            produces=dx_p0_p2,
+            formula_text="dx_p0_p2 = vx_p0*dt_p0_p2 + 0.5*ax_p0_p2*dt_p0_p2^2",
+            compute_fn=lambda *, vx, ax, dt: vx * dt + 0.5 * ax * dt * dt,
+        ),
+        RuleVariant(
+            id="proj_vmag_comp_p2",
+            family="projectile.magnitude_composition",
+            needs=(vx_p2, state("vy", "p2", body)),
+            produces=vm_p2,
+            formula_text="vm_p2 = sqrt(vx_p2^2 + vy_p2^2)",
+            compute_fn=lambda *, vx, vy: math.sqrt(vx * vx + vy * vy),
+        ),
+    )
+
+
+def vertical_throw_to_top_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Core laws for the vertical-throw-to-top slice."""
+
+    return projectile_vertical_motion_laws("p0", "p1", body)
+
+
+def kinematics_1d_const_accel_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """General 1D constant-acceleration x-axis laws for one segment."""
+
+    vx_p0 = state("vx", "p0", body)
+    vx_p1 = state("vx", "p1", body)
+    ax_p0_p1 = segment("ax", "p0", "p1", body)
+    dt_p0_p1 = segment("dt", "p0", "p1", body)
+    dx_p0_p1 = segment("dx", "p0", "p1", body)
+
+    return (
+        RuleVariant(
+            id="kin_vel_x_solve_vx_p1",
+            family="kinematics.velocity_x",
+            needs=(vx_p0, ax_p0_p1, dt_p0_p1),
+            input_names=("vx_start", "ax", "dt"),
+            produces=vx_p1,
+            formula_text="vx_p1 = vx_p0 + ax_p0_p1*dt_p0_p1",
+            compute_fn=lambda *, vx_start, ax, dt: vx_start + ax * dt,
+        ),
+        RuleVariant(
+            id="kin_vel_x_solve_vx_p0",
+            family="kinematics.velocity_x",
+            needs=(vx_p1, ax_p0_p1, dt_p0_p1),
+            input_names=("vx_end", "ax", "dt"),
+            produces=vx_p0,
+            formula_text="vx_p0 = vx_p1 - ax_p0_p1*dt_p0_p1",
+            compute_fn=lambda *, vx_end, ax, dt: vx_end - ax * dt,
+        ),
+        RuleVariant(
+            id="kin_vel_x_solve_ax_p0_p1",
+            family="kinematics.velocity_x",
+            needs=(vx_p0, vx_p1, dt_p0_p1),
+            input_names=("vx_start", "vx_end", "dt"),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = (vx_p1 - vx_p0) / dt_p0_p1",
+            compute_fn=lambda *, vx_start, vx_end, dt: _safe_div(vx_end - vx_start, dt),
+        ),
+        RuleVariant(
+            id="kin_vel_x_solve_dt_p0_p1",
+            family="kinematics.velocity_x",
+            needs=(vx_p0, vx_p1, ax_p0_p1),
+            input_names=("vx_start", "vx_end", "ax"),
+            produces=dt_p0_p1,
+            formula_text="dt_p0_p1 = (vx_p1 - vx_p0) / ax_p0_p1",
+            compute_fn=lambda *, vx_start, vx_end, ax: _safe_div(vx_end - vx_start, ax),
+        ),
+        RuleVariant(
+            id="kin_disp_x_solve_dx_p0_p1",
+            family="kinematics.displacement_x",
+            needs=(vx_p0, ax_p0_p1, dt_p0_p1),
+            input_names=("vx_start", "ax", "dt"),
+            produces=dx_p0_p1,
+            formula_text="dx_p0_p1 = vx_p0*dt_p0_p1 + 0.5*ax_p0_p1*dt_p0_p1^2",
+            compute_fn=lambda *, vx_start, ax, dt: vx_start * dt + 0.5 * ax * dt * dt,
+        ),
+        RuleVariant(
+            id="kin_disp_x_solve_vx_p0",
+            family="kinematics.displacement_x",
+            needs=(dx_p0_p1, ax_p0_p1, dt_p0_p1),
+            input_names=("dx", "ax", "dt"),
+            produces=vx_p0,
+            formula_text="vx_p0 = (dx_p0_p1 - 0.5*ax_p0_p1*dt_p0_p1^2) / dt_p0_p1",
+            compute_fn=lambda *, dx, ax, dt: _safe_div(dx - 0.5 * ax * dt * dt, dt),
+        ),
+        RuleVariant(
+            id="kin_disp_x_solve_ax_p0_p1",
+            family="kinematics.displacement_x",
+            needs=(dx_p0_p1, vx_p0, dt_p0_p1),
+            input_names=("dx", "vx_start", "dt"),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = 2*(dx_p0_p1 - vx_p0*dt_p0_p1) / dt_p0_p1^2",
+            compute_fn=lambda *, dx, vx_start, dt: _safe_div(2.0 * (dx - vx_start * dt), dt * dt),
+        ),
+        RuleVariant(
+            id="kin_disp_x_solve_dt_p0_p1",
+            family="kinematics.displacement_x",
+            needs=(dx_p0_p1, vx_p0, ax_p0_p1),
+            input_names=("dx", "vx_start", "ax"),
+            produces=dt_p0_p1,
+            formula_text="dt_p0_p1 = solve(dx_p0_p1 = vx_p0*t + 0.5*ax_p0_p1*t^2)",
+            compute_fn=lambda *, dx, vx_start, ax: _solve_forward_time(
+                disp=dx,
+                vel=vx_start,
+                acc=ax,
+            ),
+        ),
+        RuleVariant(
+            id="kin_vsq_x_solve_ax_p0_p1",
+            family="kinematics.v_squared_x",
+            needs=(vx_p0, vx_p1, dx_p0_p1),
+            input_names=("vx_start", "vx_end", "dx"),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = (vx_p1^2 - vx_p0^2) / (2*dx_p0_p1)",
+            compute_fn=lambda *, vx_start, vx_end, dx: _safe_div(
+                vx_end * vx_end - vx_start * vx_start,
+                2.0 * dx,
+            ),
+        ),
+        RuleVariant(
+            id="kin_vsq_x_solve_dx_p0_p1",
+            family="kinematics.v_squared_x",
+            needs=(vx_p0, vx_p1, ax_p0_p1),
+            input_names=("vx_start", "vx_end", "ax"),
+            produces=dx_p0_p1,
+            formula_text="dx_p0_p1 = (vx_p1^2 - vx_p0^2) / (2*ax_p0_p1)",
+            compute_fn=lambda *, vx_start, vx_end, ax: _safe_div(
+                vx_end * vx_end - vx_start * vx_start,
+                2.0 * ax,
+            ),
+        ),
+        RuleVariant(
+            id="kin_avg_x_solve_dx_p0_p1",
+            family="kinematics.avg_velocity_x",
+            needs=(vx_p0, vx_p1, dt_p0_p1),
+            input_names=("vx_start", "vx_end", "dt"),
+            produces=dx_p0_p1,
+            formula_text="dx_p0_p1 = ((vx_p0 + vx_p1) / 2) * dt_p0_p1",
+            compute_fn=lambda *, vx_start, vx_end, dt: ((vx_start + vx_end) / 2.0) * dt,
+        ),
+        RuleVariant(
+            id="kin_avg_x_solve_vx_p0",
+            family="kinematics.avg_velocity_x",
+            needs=(dx_p0_p1, vx_p1, dt_p0_p1),
+            input_names=("dx", "vx_end", "dt"),
+            produces=vx_p0,
+            formula_text="vx_p0 = 2*dx_p0_p1/dt_p0_p1 - vx_p1",
+            compute_fn=lambda *, dx, vx_end, dt: _safe_div(2.0 * dx, dt) - vx_end,
+        ),
+        RuleVariant(
+            id="kin_avg_x_solve_vx_p1",
+            family="kinematics.avg_velocity_x",
+            needs=(dx_p0_p1, vx_p0, dt_p0_p1),
+            input_names=("dx", "vx_start", "dt"),
+            produces=vx_p1,
+            formula_text="vx_p1 = 2*dx_p0_p1/dt_p0_p1 - vx_p0",
+            compute_fn=lambda *, dx, vx_start, dt: _safe_div(2.0 * dx, dt) - vx_start,
+        ),
+        RuleVariant(
+            id="kin_avg_x_solve_dt_p0_p1",
+            family="kinematics.avg_velocity_x",
+            needs=(dx_p0_p1, vx_p0, vx_p1),
+            input_names=("dx", "vx_start", "vx_end"),
+            produces=dt_p0_p1,
+            formula_text="dt_p0_p1 = 2*dx_p0_p1 / (vx_p0 + vx_p1)",
+            compute_fn=lambda *, dx, vx_start, vx_end: _safe_div(2.0 * dx, vx_start + vx_end),
+        ),
+    )
+
+
+def projectile_gravity_energy_laws(
+    phases: tuple[str, ...],
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Generate full gravity-energy solve variants between phase pairs."""
+
+    mass = body_constant("m", body)
+    g = gravity()
+    rules: list[RuleVariant] = []
+
+    for start_index in range(len(phases) - 1):
+        for end_index in range(start_index + 1, len(phases)):
+            start_phase = phases[start_index]
+            end_phase = phases[end_index]
+
+            vm_start = state("vm", start_phase, body)
+            vm_end = state("vm", end_phase, body)
+            y_start = state("y", start_phase, body)
+            y_end = state("y", end_phase, body)
+
+            relation_text = (
+                f"0.5*{mass.render()}*{vm_start.render()}^2 + {mass.render()}*g*{y_start.render()}"
+                f" = 0.5*{mass.render()}*{vm_end.render()}^2 + {mass.render()}*g*{y_end.render()}"
+            )
+
+            rules.append(
+                RuleVariant(
+                    id=f"energy_gravity_solve_vm_{start_phase}_{end_phase}",
+                    family="energy.gravity_conservation",
+                    needs=(mass, vm_start, g, y_start, y_end),
+                    input_names=("m", "vm_start", "g", "y_start", "y_end"),
+                    produces=vm_end,
+                    formula_text=relation_text,
+                    compute_fn=lambda *, m, vm_start, g, y_start, y_end: math.sqrt(
+                        max(0.0, vm_start * vm_start + 2.0 * g * (y_start - y_end))
+                    ),
+                )
+            )
+            rules.append(
+                RuleVariant(
+                    id=f"energy_gravity_solve_y_{start_phase}_{end_phase}",
+                    family="energy.gravity_conservation",
+                    needs=(mass, vm_start, vm_end, g, y_start),
+                    input_names=("m", "vm_start", "vm_end", "g", "y_start"),
+                    produces=y_end,
+                    formula_text=relation_text,
+                    compute_fn=lambda *, m, vm_start, vm_end, g, y_start: (
+                        y_start + (vm_start * vm_start - vm_end * vm_end) / (2.0 * g)
+                    ),
+                )
+            )
+
+    return tuple(rules)

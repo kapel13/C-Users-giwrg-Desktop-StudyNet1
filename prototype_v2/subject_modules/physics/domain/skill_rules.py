@@ -1,0 +1,112 @@
+"""Registry/composition helpers for scoped physics rules."""
+
+from __future__ import annotations
+
+from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
+    horizontal_launch_constraints,
+    horizontal_rough_surface_constraints,
+    oblique_launch_constraints,
+    projectile_same_level_constraints,
+    vertical_throw_to_top_constraints,
+)
+from prototype_v2.subject_modules.physics.domain.core_laws import (
+    kinematics_1d_const_accel_core_laws,
+    projectile_gravity_energy_laws,
+    projectile_launch_core_laws,
+    projectile_same_level_core_laws,
+    projectile_vertical_motion_laws,
+    vertical_throw_to_top_core_laws,
+)
+from prototype_v2.subject_modules.physics.domain.dynamics_laws import (
+    friction_scalar_laws,
+    newton_axis_laws,
+    weight_magnitude_laws,
+    weight_y_laws,
+)
+from prototype_v2.subject_modules.physics.domain.linking_laws import (
+    state_segment_linking_rules,
+)
+from prototype_v2.subject_modules.physics.domain.rule_models import RuleVariant
+from prototype_v2.subject_modules.physics.domain.scenario import (
+    HORIZONTAL_LAUNCH,
+    HORIZONTAL_ROUGH_SURFACE,
+    KINEMATICS_1D_CONST_ACCEL,
+    OBLIQUE_LAUNCH,
+    PROJECTILE_SAME_LEVEL,
+    VERTICAL_THROW_TO_TOP,
+)
+from prototype_v2.subject_modules.physics.domain.structural_laws import (
+    structural_segment_composition_rules,
+)
+
+
+def projectile_same_level_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the current composed same-level projectile rule slice."""
+
+    return (
+        structural_segment_composition_rules(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + state_segment_linking_rules(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + newton_axis_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + weight_y_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + projectile_gravity_energy_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + projectile_same_level_core_laws(body)
+        + projectile_same_level_constraints(body)
+    )
+
+
+def vertical_throw_to_top_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the vertical-throw-to-top rule slice on the scoped core."""
+
+    return (
+        state_segment_linking_rules(VERTICAL_THROW_TO_TOP.phase_ids, body)
+        + newton_axis_laws(VERTICAL_THROW_TO_TOP.phase_ids, body)
+        + weight_y_laws(VERTICAL_THROW_TO_TOP.phase_ids, body)
+        + projectile_gravity_energy_laws(VERTICAL_THROW_TO_TOP.phase_ids, body)
+        + vertical_throw_to_top_core_laws(body)
+        + vertical_throw_to_top_constraints(body)
+    )
+
+
+def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first 1D constant-acceleration x-axis rule slice."""
+
+    return (
+        state_segment_linking_rules(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
+        + kinematics_1d_const_accel_core_laws(body)
+    )
+
+
+def horizontal_rough_surface_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first rough-surface dynamics slice."""
+
+    return (
+        newton_axis_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        + weight_magnitude_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        + friction_scalar_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        + horizontal_rough_surface_constraints(body)
+    )
+
+
+def horizontal_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first horizontal-launch slice on the scoped core."""
+
+    return (
+        state_segment_linking_rules(HORIZONTAL_LAUNCH.phase_ids, body)
+        + kinematics_1d_const_accel_core_laws(body)
+        + vertical_throw_to_top_core_laws(body)
+        + horizontal_launch_constraints(body)
+    )
+
+
+def oblique_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the first oblique-launch slice on the scoped core."""
+
+    return (
+        state_segment_linking_rules(OBLIQUE_LAUNCH.phase_ids, body)
+        + kinematics_1d_const_accel_core_laws(body)
+        + projectile_gravity_energy_laws(OBLIQUE_LAUNCH.phase_ids, body)
+        + projectile_launch_core_laws(body)
+        + projectile_vertical_motion_laws("p0", "p1", body)
+        + projectile_vertical_motion_laws("p0", "p2", body)
+        + oblique_launch_constraints(body)
+    )

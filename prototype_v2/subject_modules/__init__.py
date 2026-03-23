@@ -1,0 +1,1 @@
+"""Subject module registry namespace."""
