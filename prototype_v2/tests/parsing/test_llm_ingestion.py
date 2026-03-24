@@ -33,6 +33,7 @@ def test_prompt_builder_includes_statement_and_target_fields():
     assert "Prefer weak extraction over hallucinated completeness." in prompt
     assert "leave scenario_id empty instead of inventing one" in prompt
     assert "Extract numeric values and units only when explicitly present" in prompt
+    assert "prefer the school symbol y0 over free-form labels like height" in prompt
     assert "A body is launched and lands later." in prompt
 
 
@@ -215,6 +216,27 @@ def test_ingest_exercise_statement_exposes_numeric_given_values_when_present():
     assert {
         ref.render(): value
         for ref, value in result.path_preparation.prepared_exercise.givens.items()
+    } == {"y_p0_b1": 20.0, "g": 10.0}
+
+
+def test_ingest_exercise_statement_maps_height_given_to_y0_for_launch_scenarios():
+    result = ingest_exercise_statement(
+        "A horizontal launch starts from height 20 m with g = 10 m/s^2.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
+            '"givens":[{"symbol":"height","value":20,"unit":"m"},{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"t"}'
+        ),
+    )
+
+    exercise = result.path_preparation.prepared_exercise
+
+    assert result.outcome_code == "usable"
+    assert tuple(item.normalized_symbol for item in result.exercise_candidate.givens) == ("y0", "g")
+    assert exercise is not None
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
     } == {"y_p0_b1": 20.0, "g": 10.0}
 
 

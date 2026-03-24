@@ -21,6 +21,9 @@ class ParsedPhysicsStep:
     raw_text: str
     normalized_text: str
     recognized: bool
+    recognition_mode: str = ""
+    recognition_issue_code: str = ""
+    interpreted_text: str = ""
     surface_id: str = ""
     variant_id: str = ""
     family: str = ""

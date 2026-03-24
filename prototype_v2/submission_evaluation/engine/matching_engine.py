@@ -183,6 +183,9 @@ def _build_step_feedback(
                     raw_text=step.raw_text,
                     recognized=step.recognized,
                     status="after_divergence" if divergence_seen else "supporting",
+                    recognition_mode=step.recognition_mode,
+                    recognition_issue_code=step.recognition_issue_code,
+                    interpreted_text=step.interpreted_text,
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
                     family=step.family,
@@ -208,6 +211,7 @@ def _build_step_feedback(
                     raw_text=step.raw_text,
                     recognized=False,
                     status="unrecognized",
+                    recognition_issue_code=step.recognition_issue_code,
                 )
             )
             divergence_seen = True
@@ -220,6 +224,9 @@ def _build_step_feedback(
                     raw_text=step.raw_text,
                     recognized=True,
                     status="after_divergence",
+                    recognition_mode=step.recognition_mode,
+                    recognition_issue_code=step.recognition_issue_code,
+                    interpreted_text=step.interpreted_text,
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
                     family=step.family,
@@ -259,6 +266,9 @@ def _build_step_feedback(
                     raw_text=step.raw_text,
                     recognized=True,
                     status="matched",
+                    recognition_mode=step.recognition_mode,
+                    recognition_issue_code=step.recognition_issue_code,
+                    interpreted_text=step.interpreted_text,
                     surface_id=step.surface_id,
                     variant_id=step.variant_id,
                     family=step.family,
@@ -283,6 +293,9 @@ def _build_step_feedback(
                 raw_text=step.raw_text,
                 recognized=True,
                 status="diverged",
+                recognition_mode=step.recognition_mode,
+                recognition_issue_code=step.recognition_issue_code,
+                interpreted_text=step.interpreted_text,
                 surface_id=step.surface_id,
                 variant_id=step.variant_id,
                 family=step.family,
@@ -320,10 +333,16 @@ def match_submission_to_path_tree(
     submission_text: str,
     context: ExerciseContext,
     path_tree: PathTree,
+    *,
+    enable_llm_fallback: bool = False,
 ) -> MatchResult:
     """Match a small student submission against discovered teacher paths."""
 
-    parsed_steps = parse_submission(submission_text, context)
+    parsed_steps = parse_submission(
+        submission_text,
+        context,
+        enable_llm_fallback=enable_llm_fallback,
+    )
     trace = analyze_submission_trace(parsed_steps, context)
     support_indexes = {linked.index for linked in trace.supporting_lines}
     unrecognized = tuple(

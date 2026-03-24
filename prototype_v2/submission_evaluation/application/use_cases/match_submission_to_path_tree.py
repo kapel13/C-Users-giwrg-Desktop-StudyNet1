@@ -14,7 +14,14 @@ def match_submission_to_path_tree(
     submission_text: str,
     context: ExerciseContext,
     path_tree: PathTree,
+    *,
+    enable_llm_fallback: bool = False,
 ) -> MatchResult:
     """Run the submission matcher as an application-layer use case."""
 
-    return engine_match_submission_to_path_tree(submission_text, context, path_tree)
+    return engine_match_submission_to_path_tree(
+        submission_text,
+        context,
+        path_tree,
+        enable_llm_fallback=enable_llm_fallback,
+    )

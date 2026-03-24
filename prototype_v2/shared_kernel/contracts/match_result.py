@@ -13,6 +13,9 @@ class StepMatchFeedback:
     raw_text: str
     recognized: bool
     status: str
+    recognition_mode: str = ""
+    recognition_issue_code: str = ""
+    interpreted_text: str = ""
     surface_id: str = ""
     variant_id: str = ""
     family: str = ""

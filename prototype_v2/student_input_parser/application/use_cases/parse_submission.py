@@ -12,7 +12,13 @@ from prototype_v2.student_input_parser.engine.parsed_step_builder import (
 def parse_submission(
     submission_text: str,
     context: ExerciseContext,
+    *,
+    enable_llm_fallback: bool = False,
 ) -> tuple[ParsedPhysicsStep, ...]:
     """Parse one submission into bound physics steps."""
 
-    return parse_submission_to_physics_steps(submission_text, context)
+    return parse_submission_to_physics_steps(
+        submission_text,
+        context,
+        enable_llm_fallback=enable_llm_fallback,
+    )

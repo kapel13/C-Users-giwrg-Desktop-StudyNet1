@@ -59,6 +59,36 @@ _KNOWN_SYMBOLS = {
     "y0",
 }
 
+_SCENARIO_SYMBOL_ALIASES: dict[str, dict[str, dict[str, str]]] = {
+    "horizontal_launch": {
+        "given": {
+            "height": "y0",
+            "initialheight": "y0",
+            "launchheight": "y0",
+        },
+    },
+    "oblique_at_time": {
+        "given": {
+            "height": "y0",
+            "initialheight": "y0",
+            "launchheight": "y0",
+        },
+    },
+    "oblique_lower_landing": {
+        "given": {
+            "height": "y0",
+            "initialheight": "y0",
+            "launchheight": "y0",
+        },
+    },
+    "vertical_throw_to_top": {
+        "given": {
+            "height": "y0",
+            "initialheight": "y0",
+        },
+    },
+}
+
 _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
     "kinematics_1d_const_accel": {
         "given": {
@@ -198,11 +228,35 @@ def _normalize_symbol(symbol: str) -> str:
     return normalized
 
 
-def _normalize_symbols(raw_symbols: tuple[StatementGiven, ...], role: str) -> tuple[StatementSymbolHint, ...]:
+def _apply_scenario_symbol_alias(
+    normalized_symbol: str,
+    *,
+    role: str,
+    scenario_id: str,
+) -> str:
+    if not scenario_id:
+        return normalized_symbol
+    return (
+        _SCENARIO_SYMBOL_ALIASES.get(scenario_id, {})
+        .get(role, {})
+        .get(normalized_symbol, normalized_symbol)
+    )
+
+
+def _normalize_symbols(
+    raw_symbols: tuple[StatementGiven, ...],
+    role: str,
+    *,
+    scenario_id: str,
+) -> tuple[StatementSymbolHint, ...]:
     hints: list[StatementSymbolHint] = []
     seen: set[str] = set()
     for raw_symbol in raw_symbols:
-        normalized = _normalize_symbol(raw_symbol.symbol)
+        normalized = _apply_scenario_symbol_alias(
+            _normalize_symbol(raw_symbol.symbol),
+            role=role,
+            scenario_id=scenario_id,
+        )
         if not normalized or normalized in seen:
             continue
         seen.add(normalized)
@@ -540,7 +594,11 @@ def ingest_exercise_statement(
         return _guarded_parse_failure(statement_text, extraction_payload, exc)
 
     scenario = _scenario_hint(extraction)
-    givens = _normalize_symbols(extraction.given_details, role="given")
+    givens = _normalize_symbols(
+        extraction.given_details,
+        role="given",
+        scenario_id=scenario.resolved_scenario_id,
+    )
     goal = _normalize_goal(extraction.goal)
     issues = _candidate_issues(scenario, givens, goal)
     candidate = _exercise_candidate(scenario, givens, goal)

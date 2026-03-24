@@ -34,6 +34,25 @@ def test_teacher_statement_flow_returns_ready_result_when_paths_are_generated():
     assert result.teacher_paths.path_count > 0
 
 
+def test_teacher_statement_flow_accepts_height_alias_for_horizontal_launch():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally from a height of 20 m with g = 10 m/s^2; find the impact time.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
+            '"givens":['
+            '{"symbol":"height","value":20,"unit":"m"},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"t"}'
+        ),
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.exercise_candidate.givens[0].normalized_symbol == "y0"
+    assert result.teacher_paths.outcome_code is TeacherPathGenerationOutcomeCode.READY
+
+
 def test_teacher_statement_flow_is_guarded_when_candidate_is_not_fully_prepared():
     result = generate_teacher_paths_from_statement(
         "A projectile is launched and later lands at the same level.",

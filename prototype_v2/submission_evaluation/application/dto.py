@@ -29,6 +29,9 @@ Primary stable fields for downstream consumers:
 
 Fields that are useful for diagnostics/tests but are more implementation-led:
 - `family`
+- `recognition_mode`
+- `recognition_issue_code`
+- `interpreted_text`
 - `base_variant_id`
 - `base_produces`
 - `effective_variant_id`
@@ -56,6 +59,9 @@ class HumanFeedbackLine:
     outcome_code: str
     message: str
     raw_text: str
+    recognition_mode: str = ""
+    recognition_issue_code: str = ""
+    interpreted_text: str = ""
 
 
 @dataclass(frozen=True)

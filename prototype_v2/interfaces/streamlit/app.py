@@ -94,12 +94,162 @@ def _teacher_path_rows(result: TeacherPathGenerationResult) -> list[dict[str, An
     return rows
 
 
+def _symbol_hint_rows(symbols: tuple[Any, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "raw_symbol": symbol.raw_symbol,
+            "normalized_symbol": symbol.normalized_symbol,
+            "role": symbol.role,
+            "recognized": symbol.recognized,
+            "numeric_value": symbol.numeric_value,
+            "unit": symbol.unit,
+        }
+        for symbol in symbols
+    ]
+
+
+def _single_symbol_row(symbol: Any | None) -> list[dict[str, Any]]:
+    if symbol is None:
+        return []
+    return _symbol_hint_rows((symbol,))
+
+
+def _scenario_hint_payload(scenario: Any) -> dict[str, Any]:
+    return {
+        "raw_scenario_id": scenario.raw_scenario_id,
+        "resolved_scenario_id": scenario.resolved_scenario_id,
+        "body_count": scenario.body_count,
+        "phase_count": scenario.phase_count,
+        "used_registered_shape": scenario.used_registered_shape,
+    }
+
+
+def _prepared_context_payload(path_preparation: Any) -> dict[str, Any] | None:
+    if path_preparation.prepared_context is None:
+        return None
+    return {
+        "scenario_id": path_preparation.prepared_context.scenario_id,
+        "body_count": path_preparation.prepared_context.body_count,
+        "phase_count": path_preparation.prepared_context.phase_count,
+    }
+
+
+def _prepared_exercise_payload(path_preparation: Any) -> dict[str, Any] | None:
+    exercise = path_preparation.prepared_exercise
+    if exercise is None:
+        return None
+    return {
+        "exercise_id": exercise.id,
+        "title": exercise.title,
+        "scenario_id": exercise.scenario_id,
+        "goal": exercise.goal.render(),
+        "givens": {ref.render(): value for ref, value in exercise.givens.items()},
+    }
+
+
+def _field_name_rows(values: tuple[str, ...]) -> list[dict[str, Any]]:
+    return [{"field": value} for value in values]
+
+
+def _teacher_path_step_rows(
+    result: TeacherPathGenerationResult,
+    preview_index: int,
+) -> list[dict[str, Any]]:
+    if result.path_tree is None or preview_index - 1 >= len(result.path_tree.paths):
+        return []
+    path = result.path_tree.paths[preview_index - 1]
+    return [
+        {
+            "step_index": step_index,
+            "variant_id": step.variant_id,
+            "formula_text": step.formula_text or "",
+            "produced": step.produced.render(),
+            "produced_value": step.produced_value,
+        }
+        for step_index, step in enumerate(path.steps, start=1)
+    ]
+
+
+def _teacher_metric_rows(result: TeacherPathGenerationResult) -> list[dict[str, Any]]:
+    return [
+        {"metric": "path_count", "value": result.path_count},
+        {"metric": "has_paths", "value": result.has_paths},
+        {"metric": "was_capped", "value": result.was_capped},
+        {"metric": "max_paths", "value": result.max_paths},
+        {"metric": "outcome_code", "value": result.outcome_code.value},
+        {"metric": "preparation_status", "value": result.path_preparation_status.value},
+        {"metric": "is_usable", "value": result.is_usable},
+        {"metric": "requires_review", "value": result.requires_review},
+    ]
+
+
+def _teacher_issue_rows(result: TeacherPathGenerationResult) -> list[dict[str, Any]]:
+    return [_jsonable(issue) for issue in result.issues]
+
+
+def _teacher_fixture_overview(
+    exercise: ExerciseDefinition,
+    teacher_paths: TeacherPathGenerationResult,
+) -> dict[str, Any]:
+    return {
+        "mode": _MODE_FIXTURE,
+        "exercise_id": exercise.id,
+        "title": exercise.title,
+        "scenario_id": exercise.scenario_id,
+        "goal": exercise.goal.render(),
+        "givens": {ref.render(): value for ref, value in exercise.givens.items()},
+        "path_outcome_code": teacher_paths.outcome_code.value,
+        "summary": teacher_paths.summary,
+    }
+
+
+def _teacher_custom_overview(result: TeacherStatementPathFlowResult) -> dict[str, Any]:
+    prepared_exercise = result.ingestion.path_preparation.prepared_exercise
+    payload: dict[str, Any] = {
+        "mode": _MODE_CUSTOM,
+        "flow_outcome_code": result.outcome_code,
+        "path_generation_executed": result.path_generation_executed,
+        "path_outcome_code": result.teacher_paths.outcome_code.value,
+        "summary": result.summary,
+    }
+    if prepared_exercise is not None:
+        payload["scenario_id"] = prepared_exercise.scenario_id
+        payload["goal"] = prepared_exercise.goal.render()
+        payload["givens"] = {
+            ref.render(): value
+            for ref, value in prepared_exercise.givens.items()
+        }
+    return payload
+
+
+def _render_teacher_path_details(result: TeacherPathGenerationResult) -> None:
+    if not result.path_previews:
+        st.info("No teacher paths are available yet.")
+        return
+
+    st.write("Detailed teacher paths")
+    for preview in result.path_previews:
+        label = (
+            f"Path {preview.index} | length {preview.step_count} | "
+            f"{preview.summary or 'teacher_path'}"
+        )
+        with st.expander(label, expanded=False):
+            rows = _teacher_path_step_rows(result, preview.index)
+            if rows:
+                st.table(rows)
+            else:
+                st.info("No detailed path steps are available for this preview.")
+
+
 def _line_feedback_rows(feedback: SubmissionEvaluationFeedback) -> list[dict[str, Any]]:
     return [
         {
             "index": line.index,
             "status": line.status,
             "outcome_code": line.outcome_code,
+            "recognition_mode": line.recognition_mode,
+            "recognition_issue_code": line.recognition_issue_code,
+            "interpreted_text": line.interpreted_text,
             "message": line.message,
             "raw_text": line.raw_text,
         }
@@ -131,48 +281,143 @@ def _render_teacher_fixture_result(
     exercise: ExerciseDefinition,
     teacher_paths: TeacherPathGenerationResult,
 ) -> None:
-    st.write(
-        {
-            "mode": _MODE_FIXTURE,
-            "exercise_id": exercise.id,
-            "title": exercise.title,
-            "scenario_id": exercise.scenario_id,
-            "goal": exercise.goal.render(),
-            "givens": {ref.render(): value for ref, value in exercise.givens.items()},
-        }
+    st.write(_teacher_fixture_overview(exercise, teacher_paths))
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Teacher paths", teacher_paths.path_count)
+    col2.metric("Outcome", teacher_paths.outcome_code.value)
+    col3.metric("Capped", "yes" if teacher_paths.was_capped else "no")
+    col4.metric(
+        "Max paths",
+        "-" if teacher_paths.max_paths is None else teacher_paths.max_paths,
     )
-    st.write(
-        {
-            "path_outcome_code": teacher_paths.outcome_code.value,
-            "path_count": teacher_paths.path_count,
-            "has_paths": teacher_paths.has_paths,
-            "was_capped": teacher_paths.was_capped,
-            "summary": teacher_paths.summary,
-        }
-    )
+
+    st.write("Path-space summary")
+    st.table(_teacher_metric_rows(teacher_paths))
     if teacher_paths.issues:
         st.write("Teacher path issues")
-        st.table([_jsonable(issue) for issue in teacher_paths.issues])
+        st.table(_teacher_issue_rows(teacher_paths))
     if teacher_paths.path_previews:
         st.write("Teacher path previews")
         st.table(_teacher_path_rows(teacher_paths))
+    _render_teacher_path_details(teacher_paths)
 
 
 def _render_teacher_custom_result(result: TeacherStatementPathFlowResult) -> None:
-    st.write(
-        {
-            "flow_outcome_code": result.outcome_code,
-            "path_generation_executed": result.path_generation_executed,
-            "summary": result.summary,
-        }
+    st.write(_teacher_custom_overview(result))
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Teacher paths", result.teacher_paths.path_count)
+    col2.metric("Flow", result.outcome_code)
+    col3.metric("Path outcome", result.teacher_paths.outcome_code.value)
+    col4.metric(
+        "Path generation",
+        "yes" if result.path_generation_executed else "no",
     )
-    st.write("Ingestion")
-    st.json(_jsonable(result.ingestion))
-    st.write("Teacher path generation")
-    st.json(_jsonable(result.teacher_paths))
+
+    st.write("Path-space summary")
+    st.table(_teacher_metric_rows(result.teacher_paths))
+    if result.teacher_paths.issues:
+        st.write("Teacher path issues")
+        st.table(_teacher_issue_rows(result.teacher_paths))
     if result.teacher_paths.path_previews:
         st.write("Teacher path previews")
         st.table(_teacher_path_rows(result.teacher_paths))
+    _render_teacher_path_details(result.teacher_paths)
+
+
+def _render_llm_result(
+    mode: str,
+    teacher_flow: TeacherStatementPathFlowResult | None,
+) -> None:
+    if mode == _MODE_FIXTURE or teacher_flow is None:
+        st.info("No live LLM extraction is used in Standard exercise mode.")
+        return
+
+    scenario = teacher_flow.ingestion.extraction_snapshot.scenario
+    path_preparation = teacher_flow.ingestion.path_preparation
+
+    st.write(
+        {
+            "flow_outcome_code": teacher_flow.outcome_code,
+            "ingestion_outcome_code": teacher_flow.ingestion.outcome_code,
+            "path_preparation_outcome_code": path_preparation.outcome_code,
+            "path_generation_executed": teacher_flow.path_generation_executed,
+            "summary": teacher_flow.summary,
+        }
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Ingestion", teacher_flow.ingestion.outcome_code)
+    col2.metric("Path prep", path_preparation.outcome_code)
+    col3.metric(
+        "Scenario",
+        scenario.resolved_scenario_id or scenario.raw_scenario_id or "-",
+    )
+    col4.metric("Phases", scenario.phase_count)
+
+    st.write("Scenario resolution")
+    st.table([_scenario_hint_payload(scenario)])
+
+    st.write("Extracted givens")
+    given_rows = _symbol_hint_rows(teacher_flow.ingestion.extraction_snapshot.givens)
+    if given_rows:
+        st.table(given_rows)
+    else:
+        st.info("No givens were extracted.")
+
+    st.write("Extracted goal")
+    goal_rows = _single_symbol_row(teacher_flow.ingestion.extraction_snapshot.goal)
+    if goal_rows:
+        st.table(goal_rows)
+    else:
+        st.info("No explicit goal was extracted.")
+
+    st.write("Exercise candidate")
+    st.write(
+        {
+            "resolved_scenario_id": teacher_flow.ingestion.exercise_candidate.scenario.resolved_scenario_id,
+            "body_count": teacher_flow.ingestion.exercise_candidate.scenario.body_count,
+            "phase_count": teacher_flow.ingestion.exercise_candidate.scenario.phase_count,
+        }
+    )
+    candidate_given_rows = _symbol_hint_rows(teacher_flow.ingestion.exercise_candidate.givens)
+    if candidate_given_rows:
+        st.table(candidate_given_rows)
+    else:
+        st.info("No candidate givens are available.")
+
+    candidate_goal_rows = _single_symbol_row(teacher_flow.ingestion.exercise_candidate.goal)
+    if candidate_goal_rows:
+        st.write("Candidate goal")
+        st.table(candidate_goal_rows)
+    if teacher_flow.ingestion.exercise_candidate.missing_fields:
+        st.write("Missing candidate fields")
+        st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.missing_fields))
+    if teacher_flow.ingestion.exercise_candidate.unresolved_fields:
+        st.write("Unresolved candidate fields")
+        st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.unresolved_fields))
+
+    st.write("Prepared downstream input")
+    st.write({"summary": path_preparation.summary})
+    prepared_context = _prepared_context_payload(path_preparation)
+    if prepared_context is not None:
+        st.write("Prepared context")
+        st.table([prepared_context])
+    prepared_exercise = _prepared_exercise_payload(path_preparation)
+    if prepared_exercise is not None:
+        st.write("Prepared exercise")
+        st.write(prepared_exercise)
+    if path_preparation.blocking_fields:
+        st.write("Blocking fields")
+        st.table(_field_name_rows(path_preparation.blocking_fields))
+    if path_preparation.warning_codes:
+        st.write("Preparation warnings")
+        st.table([{"warning_code": code} for code in path_preparation.warning_codes])
+
+    if teacher_flow.ingestion.issues:
+        st.write("Ingestion issues")
+        st.table([_jsonable(issue) for issue in teacher_flow.ingestion.issues])
+    with st.expander("Raw ingestion payload", expanded=False):
+        st.json(_jsonable(teacher_flow.ingestion))
 
 
 def _render_student_result(
@@ -270,6 +515,10 @@ def main() -> None:
             height=180,
             value="vy0 = 0\ndy = vy0*t - 0.5*g*t^2",
         )
+        enable_student_llm_fallback = st.checkbox(
+            "Enable student LLM fallback for unrecognized lines",
+            value=False,
+        )
         analyze = st.form_submit_button("Analyze")
 
     if not analyze:
@@ -301,10 +550,11 @@ def main() -> None:
             student_text,
             _exercise_context(evaluation_exercise),
             teacher_paths.path_tree,
+            enable_llm_fallback=enable_student_llm_fallback,
         )
 
-    teacher_tab, student_tab, matching_tab = st.tabs(
-        ("Teacher", "Student", "Matching Debug")
+    teacher_tab, llm_tab, student_tab, matching_tab = st.tabs(
+        ("Teacher", "LLM", "Student", "Matching Debug")
     )
 
     with teacher_tab:
@@ -312,6 +562,9 @@ def main() -> None:
             _render_teacher_custom_result(teacher_flow)
         else:
             _render_teacher_fixture_result(fixture_exercise, teacher_paths)
+
+    with llm_tab:
+        _render_llm_result(mode, teacher_flow)
 
     with student_tab:
         _render_student_result(student_text, feedback)

@@ -431,10 +431,17 @@ def evaluate_submission(
     submission_text: str,
     context: ExerciseContext,
     path_tree: PathTree,
+    *,
+    enable_llm_fallback: bool = False,
 ) -> SubmissionEvaluationFeedback:
     """Evaluate a submission and return first human-facing feedback wording."""
 
-    match_result = match_submission_to_path_tree(submission_text, context, path_tree)
+    match_result = match_submission_to_path_tree(
+        submission_text,
+        context,
+        path_tree,
+        enable_llm_fallback=enable_llm_fallback,
+    )
     trace_blocks = _build_trace_blocks(match_result)
     support_role_by_index = {
         support.index: support.role
@@ -452,6 +459,9 @@ def evaluate_submission(
             outcome_code=_line_outcome_code(step, support_role_by_index, anchor_outcome_by_index),
             message=_line_message(step),
             raw_text=step.raw_text,
+            recognition_mode=step.recognition_mode,
+            recognition_issue_code=step.recognition_issue_code,
+            interpreted_text=step.interpreted_text,
         )
         for step in match_result.step_feedback
     )

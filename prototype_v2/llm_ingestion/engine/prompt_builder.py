@@ -54,6 +54,7 @@ def build_statement_ingestion_prompt(
         "- Preserve the teacher-facing symbol text instead of rewriting it into scoped canonical ids.\n"
         "- Extract numeric values and units only when explicitly present in the statement.\n"
         "- If a value or unit is missing, leave it missing instead of guessing.\n"
+        "- When a launch statement gives an initial height, prefer the school symbol y0 over free-form labels like height.\n"
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated.\n"
         "- Prefer weak extraction over hallucinated completeness.\n\n"
