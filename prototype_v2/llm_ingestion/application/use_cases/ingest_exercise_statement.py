@@ -15,10 +15,20 @@ from prototype_v2.llm_ingestion.application.dto import (
     TeacherStatementIngestionResult,
 )
 from prototype_v2.llm_ingestion.engine.mappers import to_exercise_context
+from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
+    KNOWN_REGIME_TAGS,
+    resolve_rule_families_from_segments,
+)
 from prototype_v2.llm_ingestion.engine.response_parser import (
     StatementGiven,
     StatementExtraction,
+    StatementRegimeSegment,
+    StatementScopedQuantity,
     parse_statement_extraction_json,
+)
+from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
+    ScopedBuildResult,
+    build_quantity_ref,
 )
 from prototype_v2.subject_modules.physics.domain.quantities import gravity, segment, state
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
@@ -209,19 +219,21 @@ _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
 }
 
 
+# ── Legacy symbol normalization (kept for backward compat) ───────
+
 def _normalize_symbol(symbol: str) -> str:
     normalized = symbol.strip().lower()
     for source, target in (
         ("\\theta", "theta"),
-        ("Î¸", "theta"),
-        ("ÃŽÂ¸", "theta"),
-        ("Î¼", "mu"),
-        ("Âµ", "mu"),
-        ("â‚€", "0"),
-        ("Â²", "^2"),
-        ("Î´x", "dx"),
-        ("Î´y", "dy"),
-        ("Î´t", "dt"),
+        ("\u0398", "theta"),
+        ("\u00ce\u00b8", "theta"),
+        ("\u039c", "mu"),
+        ("\u00b5", "mu"),
+        ("\u2080", "0"),
+        ("\u00b2", "^2"),
+        ("\u03b4x", "dx"),
+        ("\u03b4y", "dy"),
+        ("\u03b4t", "dt"),
         (" ", ""),
     ):
         normalized = normalized.replace(source, target)
@@ -294,6 +306,8 @@ def _resolve_quantity_ref(
     return _ROLE_SCOPED_REF_MAPS.get(scenario_id, {}).get(role, {}).get(normalized_symbol)
 
 
+# ── Legacy exercise builder (kept as fallback) ───────────────────
+
 def _build_prepared_exercise(
     statement_text: str,
     candidate: ExerciseCandidate,
@@ -332,6 +346,187 @@ def _build_prepared_exercise(
     )
 
 
+# ── Νέα: regime segment validation ──────────────────────────────
+
+def _validate_regime_segments(
+    regime_segments: tuple[StatementRegimeSegment, ...],
+) -> list[IngestionIssue]:
+    """Validate regime segments and report unknown tags."""
+    issues: list[IngestionIssue] = []
+    for seg in regime_segments:
+        for tag in seg.tags:
+            if tag not in KNOWN_REGIME_TAGS:
+                issues.append(IngestionIssue(
+                    code="unknown_regime_tag",
+                    severity="warning",
+                    field=f"regime_segment:{seg.from_phase}_{seg.to_phase}",
+                    message=(
+                        f"Regime tag '{tag}' in segment "
+                        f"{seg.from_phase}\u2192{seg.to_phase} is not recognized."
+                    ),
+                ))
+    return issues
+
+
+# ── Νέα: resolve allowed rule families (dual path) ──────────────
+
+def _resolve_allowed_rule_families(
+    scenario_id: str,
+    regime_segments: tuple[StatementRegimeSegment, ...],
+) -> tuple[str, ...]:
+    """Resolve allowed rule families.
+
+    If regime_segments exist, use segment-based resolution.
+    Otherwise fall back to ScenarioDef (legacy path).
+    """
+    if regime_segments:
+        return resolve_rule_families_from_segments(regime_segments)
+
+    # Legacy fallback: use ScenarioDef
+    if scenario_id in SCENARIOS:
+        return resolve_scenario(scenario_id).allowed_rule_families
+
+    return ()
+
+
+# ── Νέα: scoped exercise builder ────────────────────────────────
+
+def _build_scoped_exercise(
+    statement_text: str,
+    extraction: StatementExtraction,
+    scenario_id: str,
+    allowed_rule_families: tuple[str, ...],
+) -> tuple[ExerciseDefinition | None, list[IngestionIssue]]:
+    """Build ExerciseDefinition from scoped quantities (new path).
+
+    Returns (exercise_or_none, issues).
+    """
+    issues: list[IngestionIssue] = []
+
+    if not extraction.scoped_givens or extraction.scoped_goal is None:
+        return None, issues
+
+    if not scenario_id:
+        return None, issues
+
+    # ── Segment-local tag lookup ──────────────────────────────────
+    # Instead of a global union of all regime tags, we resolve tags
+    # LOCAL to the segment(s) a quantity belongs to.  This prevents
+    # cross-regime canonicalization errors (e.g. a quantity in a
+    # rough_surface segment being influenced by a free_flight tag
+    # from a different segment).
+
+    def _segment_tags_for_phase(phase_id: str) -> frozenset[str]:
+        """Tags of segment(s) adjacent to a state-phase checkpoint."""
+        tags: set[str] = set()
+        for seg in extraction.regime_segments:
+            if seg.from_phase == phase_id or seg.to_phase == phase_id:
+                tags.update(seg.tags)
+        return frozenset(tags)
+
+    def _segment_tags_for_interval(
+        from_phase: str, to_phase: str,
+    ) -> frozenset[str]:
+        """Tags of the specific segment spanning from_phase \u2192 to_phase."""
+        for seg in extraction.regime_segments:
+            if seg.from_phase == from_phase and seg.to_phase == to_phase:
+                return frozenset(seg.tags)
+        # Multi-segment span: union only of the spanned segments
+        tags: set[str] = set()
+        collecting = False
+        for seg in extraction.regime_segments:
+            if seg.from_phase == from_phase:
+                collecting = True
+            if collecting:
+                tags.update(seg.tags)
+            if seg.to_phase == to_phase:
+                break
+        return frozenset(tags)
+
+    def _local_regime_tags(sq: StatementScopedQuantity) -> frozenset[str]:
+        """Resolve the regime tags relevant to a single scoped quantity."""
+        if sq.scope_kind == "state" and sq.phase:
+            return _segment_tags_for_phase(sq.phase)
+        if sq.scope_kind == "segment" and sq.from_phase and sq.to_phase:
+            return _segment_tags_for_interval(sq.from_phase, sq.to_phase)
+        # global / body_constant → no regime context needed
+        return frozenset()
+
+    # Build goal ref
+    goal_result = build_quantity_ref(
+        extraction.scoped_goal,
+        regime_tags=_local_regime_tags(extraction.scoped_goal),
+        field_prefix="goal",
+    )
+    if goal_result.issue:
+        issues.append(goal_result.issue)
+    if goal_result.ref is None:
+        return None, issues
+
+    # Build given refs
+    givens: dict[QuantityRef, float] = {}
+    for scoped_given in extraction.scoped_givens:
+        result = build_quantity_ref(
+            scoped_given,
+            regime_tags=_local_regime_tags(scoped_given),
+            field_prefix="given",
+        )
+        if result.issue:
+            issues.append(result.issue)
+            continue
+        if result.ref is None:
+            continue
+        if scoped_given.value is None:
+            issues.append(IngestionIssue(
+                code="missing_given_value",
+                severity="warning",
+                field=f"given:{scoped_given.symbol}",
+                message=f"Given '{scoped_given.symbol}' has no numeric value.",
+            ))
+            continue
+        if result.ref in givens and givens[result.ref] != scoped_given.value:
+            issues.append(IngestionIssue(
+                code="conflicting_given_value",
+                severity="error",
+                field=f"given:{scoped_given.symbol}",
+                message=(
+                    f"Given '{scoped_given.symbol}' maps to "
+                    f"{result.ref.render()} but conflicts with existing value."
+                ),
+            ))
+            return None, issues
+        givens[result.ref] = scoped_given.value
+
+    if not givens:
+        return None, issues
+
+    # Determine exercise-level allowed_rule_families override
+    exercise_families = ()  # empty = use scenario defaults
+    if allowed_rule_families and scenario_id in SCENARIOS:
+        # Only pass families that the scenario also allows
+        scenario = resolve_scenario(scenario_id)
+        scenario_set = set(scenario.allowed_rule_families)
+        exercise_families = tuple(
+            f for f in allowed_rule_families if f in scenario_set
+        )
+
+    try:
+        exercise = ExerciseDefinition(
+            id=f"ingested_{scenario_id}_{goal_result.ref.render()}",
+            title=f"Ingested teacher statement: {statement_text[:60].strip()}",
+            scenario_id=scenario_id,
+            givens=givens,
+            goal=goal_result.ref,
+            allowed_rule_families=exercise_families,
+        )
+    except Exception:
+        return None, issues
+
+    return exercise, issues
+
+
+# ── Scenario hint ────────────────────────────────────────────────
+
 def _scenario_hint(extraction: StatementExtraction) -> StatementScenarioHint:
     raw_scenario_id = extraction.scenario_id.strip()
     if raw_scenario_id in SCENARIOS:
@@ -355,6 +550,8 @@ def _scenario_hint(extraction: StatementExtraction) -> StatementScenarioHint:
         used_registered_shape=False,
     )
 
+
+# ── Candidate issues ─────────────────────────────────────────────
 
 def _candidate_issues(
     scenario: StatementScenarioHint,
@@ -468,13 +665,19 @@ def _exercise_candidate(
     )
 
 
+# ── Path preparation (modified to accept override_exercise) ──────
+
 def _path_preparation(
     statement_text: str,
     extraction: StatementExtraction,
     candidate: ExerciseCandidate,
     issues: tuple[IngestionIssue, ...],
+    *,
+    override_exercise: ExerciseDefinition | None = None,
 ) -> PathPreparation:
-    prepared_exercise = _build_prepared_exercise(statement_text, candidate)
+    prepared_exercise = override_exercise or _build_prepared_exercise(
+        statement_text, candidate,
+    )
 
     if candidate.scenario.resolved_scenario_id and candidate.goal and candidate.givens:
         warning_codes = tuple(issue.code for issue in issues if issue.severity in {"warning", "info"})
@@ -582,27 +785,64 @@ def _guarded_parse_failure(
     )
 
 
+# ── Main entry point ─────────────────────────────────────────────
+
 def ingest_exercise_statement(
     statement_text: str,
     extraction_payload: str,
 ) -> TeacherStatementIngestionResult:
-    """Parse one extracted statement payload into a stable application contract."""
+    """Parse one extracted statement payload into a stable application contract.
 
+    Supports both legacy (phase_count-based) and new (phase_events/regime_segments)
+    extraction formats. When new-format fields are present, they take priority.
+    """
     try:
         extraction = parse_statement_extraction_json(extraction_payload)
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         return _guarded_parse_failure(statement_text, extraction_payload, exc)
 
     scenario = _scenario_hint(extraction)
+
+    # ── Regime validation ──
+    regime_issues = _validate_regime_segments(extraction.regime_segments)
+
+    # ── Allowed rule families (new path or legacy fallback) ──
+    allowed_families = _resolve_allowed_rule_families(
+        scenario.resolved_scenario_id,
+        extraction.regime_segments,
+    )
+
+    # ── Symbol normalization (legacy path, still used for candidate) ──
     givens = _normalize_symbols(
         extraction.given_details,
         role="given",
         scenario_id=scenario.resolved_scenario_id,
     )
     goal = _normalize_goal(extraction.goal)
-    issues = _candidate_issues(scenario, givens, goal)
+
+    # ── Candidate + issues ──
+    base_issues = _candidate_issues(scenario, givens, goal)
+    all_issues = tuple(list(base_issues) + regime_issues)
+
     candidate = _exercise_candidate(scenario, givens, goal)
-    path_preparation = _path_preparation(statement_text, extraction, candidate, issues)
+
+    # ── Exercise building: try new scoped path first, fall back to legacy ──
+    scoped_exercise, scoped_issues = _build_scoped_exercise(
+        statement_text, extraction,
+        scenario.resolved_scenario_id,
+        allowed_families,
+    )
+    all_issues = tuple(list(all_issues) + scoped_issues)
+
+    prepared_exercise = scoped_exercise or _build_prepared_exercise(
+        statement_text, candidate,
+    )
+
+    path_preparation = _path_preparation(
+        statement_text, extraction, candidate, all_issues,
+        override_exercise=prepared_exercise,
+    )
+
     outcome_code = _overall_outcome_code(path_preparation)
 
     return TeacherStatementIngestionResult(
@@ -617,5 +857,5 @@ def ingest_exercise_statement(
         ),
         exercise_candidate=candidate,
         path_preparation=path_preparation,
-        issues=issues,
+        issues=all_issues,
     )

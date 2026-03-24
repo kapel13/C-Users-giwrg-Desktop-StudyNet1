@@ -40,6 +40,7 @@ class StatementScenarioHint:
     body_count: int = 1
     phase_count: int = 0
     used_registered_shape: bool = False
+    regime_segments_used: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,10 @@ class StatementExtractionSnapshot:
     scenario: StatementScenarioHint
     givens: tuple[StatementSymbolHint, ...] = field(default_factory=tuple)
     goal: StatementSymbolHint | None = None
+    # Νέα πεδία (Cycle 3)
+    phase_events: tuple = field(default_factory=tuple)
+    regime_segments: tuple = field(default_factory=tuple)
+    regime_derived_families: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)

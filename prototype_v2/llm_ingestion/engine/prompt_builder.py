@@ -4,6 +4,18 @@ from __future__ import annotations
 
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS
 
+_ALLOWED_EVENTS = (
+    "launch", "after_given_time", "apex", "impact",
+    "same_level_return", "lower_landing", "contact_start", "contact_end",
+)
+
+_ALLOWED_REGIME_TAGS = (
+    "free_flight", "constant_acceleration", "contact",
+    "rough_surface", "no_friction",
+)
+
+_ALLOWED_SCOPE_KINDS = ("global", "body_constant", "state", "segment")
+
 
 def _registered_scenarios_text() -> str:
     return ", ".join(sorted(SCENARIOS))
@@ -14,7 +26,7 @@ def build_statement_ingestion_prompt(
     *,
     restrict_to_registered_scenarios: bool = True,
 ) -> str:
-    """Build a strict prompt for extracting scenario/givens/goal hints."""
+    """Build a strict prompt for extracting physical structure from a statement."""
 
     if restrict_to_registered_scenarios:
         scenario_rule = (
@@ -27,40 +39,145 @@ def build_statement_ingestion_prompt(
     else:
         scenario_rule = (
             "- scenario_id: use a registered scenario id when clearly justified. "
-            "If none fits confidently, you may return a short descriptive scenario hint instead of forcing a registered id.\n"
+            "If none fits confidently, you may return a short descriptive scenario hint "
+            "instead of forcing a registered id.\n"
         )
         uncertainty_rule = (
-            "- If the scenario is unclear, prefer an empty scenario_id or a short descriptive hint over an invented registered id.\n"
+            "- If the scenario is unclear, prefer an empty scenario_id or a short "
+            "descriptive hint over an invented registered id.\n"
         )
 
+    events_list = ", ".join(_ALLOWED_EVENTS)
+    tags_list = ", ".join(_ALLOWED_REGIME_TAGS)
+    scope_kinds_list = ", ".join(_ALLOWED_SCOPE_KINDS)
+
     return (
-        "Read the physics exercise statement and return JSON only.\n\n"
+        "Read the physics exercise statement and return JSON only.\n"
+        "Your job is to describe the PHYSICAL STRUCTURE of the exercise.\n"
+        "Do NOT solve the exercise. Do NOT select equations. Do NOT output formulas.\n"
+        "Output only: checkpoints, regimes between checkpoints, given quantities with "
+        "scope, and the goal quantity with scope.\n\n"
+
         "Required JSON shape:\n"
-        '{\n'
+        "{\n"
         '  "scenario_id": "",\n'
         '  "body_count": 1,\n'
-        '  "phase_count": 0,\n'
+        '  "phase_events": [],\n'
+        '  "regime_segments": [],\n'
         '  "givens": [],\n'
-        '  "goal": ""\n'
-        '}\n\n'
-        "Field rules:\n"
+        '  "goal": {}\n'
+        "}\n\n"
+
+        "=== Field rules ===\n\n"
+
         f"{scenario_rule}"
-        "- body_count: conservative integer estimate; default to 1 when unclear.\n"
-        "- phase_count: conservative integer estimate; default to 0 when unclear.\n"
-        '- givens: array of symbols or objects like {"symbol":"y0","value":20,"unit":"m"}. '
-        "Prefer objects when numeric values or units are explicitly present.\n"
-        '- goal: plain symbol string such as "t", "x", "dy", or "vy". Use an empty string when missing.\n\n'
-        "Extraction rules:\n"
-        "- Preserve the teacher-facing symbol text instead of rewriting it into scoped canonical ids.\n"
-        "- Extract numeric values and units only when explicitly present in the statement.\n"
-        "- If a value or unit is missing, leave it missing instead of guessing.\n"
-        "- When a launch statement gives an initial height, prefer the school symbol y0 over free-form labels like height.\n"
+        "- body_count: conservative integer estimate; default to 1 when unclear.\n\n"
+
+        "- phase_events: array of checkpoints where the physical state changes.\n"
+        f"  Allowed event values: {events_list}.\n"
+        "  Create a new phase event ONLY when the physical state actually changes.\n"
+        "  Phase ids must be sequential: p0, p1, p2, ...\n"
+        '  Shape: {{"phase_id": "p0", "event": "launch"}}\n\n'
+
+        "- regime_segments: array describing the physical regime between two "
+        "consecutive checkpoints.\n"
+        f"  Allowed tag values: {tags_list}.\n"
+        "  Each segment connects two consecutive phase_events.\n"
+        "  Tags describe what physics applies in that interval.\n"
+        '  Shape: {{"from_phase": "p0", "to_phase": "p1", '
+        '"tags": ["free_flight", "constant_acceleration"]}}\n\n'
+
+        "- givens: array of scoped quantity objects.\n"
+        "  Each given must specify what physical quantity it is and WHERE it applies.\n"
+        f"  scope_kind must be one of: {scope_kinds_list}.\n"
+        "  - global: no phase/body needed (e.g. gravity g).\n"
+        "  - body_constant: needs body (e.g. mass m of body 1).\n"
+        "  - state: a quantity at a specific checkpoint. Needs phase, body.\n"
+        "  - segment: a quantity over an interval. Needs from_phase, to_phase, body.\n"
+        '  Shape: {{"symbol": "vy", "scope_kind": "state", "phase": "p0", '
+        '"body": 1, "value": 20, "unit": "m/s"}}\n'
+        '  Shape: {{"symbol": "dt", "scope_kind": "segment", "from_phase": "p0", '
+        '"to_phase": "p1", "body": 1}}\n'
+        '  Shape: {{"symbol": "g", "scope_kind": "global", "value": 10, '
+        '"unit": "m/s^2"}}\n\n'
+
+        "- goal: ONE scoped quantity object describing what the exercise asks to find.\n"
+        "  Same scope_kind rules as givens, but without value/unit.\n"
+        '  Shape: {{"symbol": "dt", "scope_kind": "segment", '
+        '"from_phase": "p0", "to_phase": "p2", "body": 1}}\n\n'
+
+        "=== Extraction rules ===\n\n"
+        "- Preserve the teacher-facing symbol text (v0, theta, y0, etc.) — "
+        "do NOT rewrite symbols into canonical ids.\n"
+        "- Extract numeric values and units only when explicitly present.\n"
+        "- If a value or unit is missing, omit it instead of guessing.\n"
+        "- When a launch statement gives an initial height, prefer the school "
+        "symbol y0 over free-form labels like height.\n"
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated.\n"
-        "- Prefer weak extraction over hallucinated completeness.\n\n"
-        "Example:\n"
-        '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
-        '"givens":[{"symbol":"y0","value":20,"unit":"m"},{"symbol":"g","value":10,"unit":"m/s^2"}],'
-        '"goal":"t"}\n\n'
+        "- Prefer weak extraction over hallucinated completeness.\n"
+        "- Do NOT output equations or useful formulas.\n\n"
+
+        "=== Examples ===\n\n"
+
+        "Example 1 — Horizontal launch (2 phases):\n"
+        "Statement: \"A body is launched horizontally from height 20 m with "
+        "g = 10 m/s^2. Find the time of flight.\"\n"
+        '{"scenario_id":"horizontal_launch","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"impact"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["free_flight","constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":20,"unit":"m"},'
+        '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
+
+        "Example 2 — Oblique launch full flight (3 phases):\n"
+        "Statement: \"A projectile is launched at 20 m/s at 45 degrees. "
+        "g = 10 m/s^2. Find the total time of flight.\"\n"
+        '{"scenario_id":"oblique_launch","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"apex"},'
+        '{"phase_id":"p2","event":"same_level_return"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["free_flight","constant_acceleration"]},'
+        '{"from_phase":"p1","to_phase":"p2",'
+        '"tags":["free_flight","constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":20,"unit":"m/s"},'
+        '{"symbol":"theta","scope_kind":"state","phase":"p0","body":1,'
+        '"value":45,"unit":"deg"},'
+        '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p2","body":1}}\n\n'
+
+        "Example 3 — 1D kinematics constant acceleration (2 phases):\n"
+        "Statement: \"A car starts from rest and accelerates at 5 m/s^2 "
+        "for 10 s. Find the displacement.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":0,"unit":"m/s"},'
+        '{"symbol":"a","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"m/s^2"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":10,"unit":"s"}],'
+        '"goal":{"symbol":"dx","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
+
         f"Statement:\n{statement_text.strip()}"
     )

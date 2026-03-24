@@ -74,9 +74,10 @@ def test_openai_statement_extraction_adapter_uses_responses_api_json_schema_cont
     assert text["format"]["type"] == "json_schema"
     assert text["format"]["name"] == "teacher_statement_extraction"
     assert text["format"]["strict"] is True
-    given_object_schema = text["format"]["schema"]["properties"]["givens"]["items"]["anyOf"][1]
-    assert given_object_schema["required"] == ["symbol", "value", "unit"]
-    assert given_object_schema["properties"]["value"]["type"] == ["number", "null"]
+    given_schema = text["format"]["schema"]["properties"]["givens"]["items"]
+    assert given_schema["required"] == ["symbol", "scope_kind"]
+    assert given_schema["properties"]["value"]["type"] == ["number", "null"]
+    assert given_schema["properties"]["scope_kind"]["type"] == "string"
 
 
 def test_openai_statement_extraction_adapter_can_disable_registered_scenario_limitation():
