@@ -83,7 +83,7 @@ def kinematics_1d_uniform_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(KINEMATICS_1D_UNIFORM.phase_ids, body)
-        + kinematics_1d_uniform_core_laws(body)
+        + kinematics_1d_uniform_core_laws(body=body)
         + kinematics_1d_uniform_constraints(body)
     )
 
@@ -93,7 +93,7 @@ def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
-        + kinematics_1d_const_accel_core_laws(body)
+        + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + weight_magnitude_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + kinematics_1d_no_friction_constraints(body)
@@ -116,7 +116,7 @@ def horizontal_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(HORIZONTAL_LAUNCH.phase_ids, body)
-        + kinematics_1d_const_accel_core_laws(body)
+        + kinematics_1d_const_accel_core_laws(body=body)
         + projectile_launch_pair_laws("p1", body)
         + vertical_throw_to_top_core_laws(body)
         + horizontal_launch_constraints(body)
@@ -141,7 +141,7 @@ def oblique_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_LAUNCH.phase_ids, body)
-        + kinematics_1d_const_accel_core_laws(body)
+        + kinematics_1d_const_accel_core_laws(body=body)
         + projectile_gravity_energy_laws(OBLIQUE_LAUNCH.phase_ids, body)
         + projectile_launch_core_laws(body)
         + projectile_vertical_motion_laws("p0", "p1", body)
@@ -155,7 +155,7 @@ def oblique_at_time_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_AT_TIME.phase_ids, body)
-        + kinematics_1d_const_accel_core_laws(body)
+        + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(OBLIQUE_AT_TIME.phase_ids, body)
         + weight_y_laws(OBLIQUE_AT_TIME.phase_ids, body)
         + projectile_gravity_energy_laws(OBLIQUE_AT_TIME.phase_ids, body)
@@ -170,7 +170,7 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_LOWER_LANDING.phase_ids, body)
-        + kinematics_1d_const_accel_core_laws(body)
+        + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
         + weight_y_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
         + projectile_gravity_energy_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
@@ -202,9 +202,10 @@ def all_physics_rules(
     rules.extend(structural_segment_composition_rules(phase_ids, body))
     rules.extend(state_segment_linking_rules(phase_ids, body))
 
-    # Kinematics rules
-    rules.extend(kinematics_1d_const_accel_core_laws(body))
-    rules.extend(kinematics_1d_uniform_core_laws(body))
+    # Kinematics rules — generated per consecutive phase pair
+    for i in range(len(phase_ids) - 1):
+        rules.extend(kinematics_1d_const_accel_core_laws(phase_ids[i], phase_ids[i + 1], body))
+        rules.extend(kinematics_1d_uniform_core_laws(phase_ids[i], phase_ids[i + 1], body))
 
     # Dynamics rules
     rules.extend(newton_axis_laws(phase_ids, body))

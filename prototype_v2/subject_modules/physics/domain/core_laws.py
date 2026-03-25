@@ -206,86 +206,90 @@ def vertical_throw_to_top_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
     return projectile_vertical_motion_laws("p0", "p1", body)
 
 
-def kinematics_1d_const_accel_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+def kinematics_1d_const_accel_core_laws(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
     """General 1D constant-acceleration x-axis laws for one segment."""
 
-    vx_p0 = state("vx", "p0", body)
-    vx_p1 = state("vx", "p1", body)
-    ax_p0_p1 = segment("ax", "p0", "p1", body)
-    dt_p0_p1 = segment("dt", "p0", "p1", body)
-    dx_p0_p1 = segment("dx", "p0", "p1", body)
+    vx_start = state("vx", start_phase, body)
+    vx_end = state("vx", end_phase, body)
+    ax = segment("ax", start_phase, end_phase, body)
+    dt = segment("dt", start_phase, end_phase, body)
+    dx = segment("dx", start_phase, end_phase, body)
 
     return (
         RuleVariant(
-            id="kin_vel_x_solve_vx_p1",
+            id=f"kin_vel_x_solve_vx_{end_phase}_{start_phase}_{end_phase}",
             family="kinematics.velocity_x",
-            needs=(vx_p0, ax_p0_p1, dt_p0_p1),
+            needs=(vx_start, ax, dt),
             input_names=("vx_start", "ax", "dt"),
-            produces=vx_p1,
-            formula_text="vx_p1 = vx_p0 + ax_p0_p1*dt_p0_p1",
+            produces=vx_end,
+            formula_text=f"{vx_end.render()} = {vx_start.render()} + {ax.render()}*{dt.render()}",
             compute_fn=lambda *, vx_start, ax, dt: vx_start + ax * dt,
         ),
         RuleVariant(
-            id="kin_vel_x_solve_vx_p0",
+            id=f"kin_vel_x_solve_vx_{start_phase}_{start_phase}_{end_phase}",
             family="kinematics.velocity_x",
-            needs=(vx_p1, ax_p0_p1, dt_p0_p1),
+            needs=(vx_end, ax, dt),
             input_names=("vx_end", "ax", "dt"),
-            produces=vx_p0,
-            formula_text="vx_p0 = vx_p1 - ax_p0_p1*dt_p0_p1",
+            produces=vx_start,
+            formula_text=f"{vx_start.render()} = {vx_end.render()} - {ax.render()}*{dt.render()}",
             compute_fn=lambda *, vx_end, ax, dt: vx_end - ax * dt,
         ),
         RuleVariant(
-            id="kin_vel_x_solve_ax_p0_p1",
+            id=f"kin_vel_x_solve_ax_{start_phase}_{end_phase}",
             family="kinematics.velocity_x",
-            needs=(vx_p0, vx_p1, dt_p0_p1),
+            needs=(vx_start, vx_end, dt),
             input_names=("vx_start", "vx_end", "dt"),
-            produces=ax_p0_p1,
-            formula_text="ax_p0_p1 = (vx_p1 - vx_p0) / dt_p0_p1",
+            produces=ax,
+            formula_text=f"{ax.render()} = ({vx_end.render()} - {vx_start.render()}) / {dt.render()}",
             compute_fn=lambda *, vx_start, vx_end, dt: _safe_div(vx_end - vx_start, dt),
         ),
         RuleVariant(
-            id="kin_vel_x_solve_dt_p0_p1",
+            id=f"kin_vel_x_solve_dt_{start_phase}_{end_phase}",
             family="kinematics.velocity_x",
-            needs=(vx_p0, vx_p1, ax_p0_p1),
+            needs=(vx_start, vx_end, ax),
             input_names=("vx_start", "vx_end", "ax"),
-            produces=dt_p0_p1,
-            formula_text="dt_p0_p1 = (vx_p1 - vx_p0) / ax_p0_p1",
+            produces=dt,
+            formula_text=f"{dt.render()} = ({vx_end.render()} - {vx_start.render()}) / {ax.render()}",
             compute_fn=lambda *, vx_start, vx_end, ax: _safe_div(vx_end - vx_start, ax),
         ),
         RuleVariant(
-            id="kin_disp_x_solve_dx_p0_p1",
+            id=f"kin_disp_x_solve_dx_{start_phase}_{end_phase}",
             family="kinematics.displacement_x",
-            needs=(vx_p0, ax_p0_p1, dt_p0_p1),
+            needs=(vx_start, ax, dt),
             input_names=("vx_start", "ax", "dt"),
-            produces=dx_p0_p1,
-            formula_text="dx_p0_p1 = vx_p0*dt_p0_p1 + 0.5*ax_p0_p1*dt_p0_p1^2",
+            produces=dx,
+            formula_text=f"{dx.render()} = {vx_start.render()}*{dt.render()} + 0.5*{ax.render()}*{dt.render()}^2",
             compute_fn=lambda *, vx_start, ax, dt: vx_start * dt + 0.5 * ax * dt * dt,
         ),
         RuleVariant(
-            id="kin_disp_x_solve_vx_p0",
+            id=f"kin_disp_x_solve_vx_{start_phase}_{start_phase}_{end_phase}",
             family="kinematics.displacement_x",
-            needs=(dx_p0_p1, ax_p0_p1, dt_p0_p1),
+            needs=(dx, ax, dt),
             input_names=("dx", "ax", "dt"),
-            produces=vx_p0,
-            formula_text="vx_p0 = (dx_p0_p1 - 0.5*ax_p0_p1*dt_p0_p1^2) / dt_p0_p1",
+            produces=vx_start,
+            formula_text=f"{vx_start.render()} = ({dx.render()} - 0.5*{ax.render()}*{dt.render()}^2) / {dt.render()}",
             compute_fn=lambda *, dx, ax, dt: _safe_div(dx - 0.5 * ax * dt * dt, dt),
         ),
         RuleVariant(
-            id="kin_disp_x_solve_ax_p0_p1",
+            id=f"kin_disp_x_solve_ax_{start_phase}_{end_phase}",
             family="kinematics.displacement_x",
-            needs=(dx_p0_p1, vx_p0, dt_p0_p1),
+            needs=(dx, vx_start, dt),
             input_names=("dx", "vx_start", "dt"),
-            produces=ax_p0_p1,
-            formula_text="ax_p0_p1 = 2*(dx_p0_p1 - vx_p0*dt_p0_p1) / dt_p0_p1^2",
+            produces=ax,
+            formula_text=f"{ax.render()} = 2*({dx.render()} - {vx_start.render()}*{dt.render()}) / {dt.render()}^2",
             compute_fn=lambda *, dx, vx_start, dt: _safe_div(2.0 * (dx - vx_start * dt), dt * dt),
         ),
         RuleVariant(
-            id="kin_disp_x_solve_dt_p0_p1",
+            id=f"kin_disp_x_solve_dt_{start_phase}_{end_phase}",
             family="kinematics.displacement_x",
-            needs=(dx_p0_p1, vx_p0, ax_p0_p1),
+            needs=(dx, vx_start, ax),
             input_names=("dx", "vx_start", "ax"),
-            produces=dt_p0_p1,
-            formula_text="dt_p0_p1 = solve(dx_p0_p1 = vx_p0*t + 0.5*ax_p0_p1*t^2)",
+            produces=dt,
+            formula_text=f"{dt.render()} = solve({dx.render()} = {vx_start.render()}*t + 0.5*{ax.render()}*t^2)",
             compute_fn=lambda *, dx, vx_start, ax: _solve_forward_time(
                 disp=dx,
                 vel=vx_start,
@@ -293,101 +297,105 @@ def kinematics_1d_const_accel_core_laws(body: int = 1) -> tuple[RuleVariant, ...
             ),
         ),
         RuleVariant(
-            id="kin_vsq_x_solve_ax_p0_p1",
+            id=f"kin_vsq_x_solve_ax_{start_phase}_{end_phase}",
             family="kinematics.v_squared_x",
-            needs=(vx_p0, vx_p1, dx_p0_p1),
+            needs=(vx_start, vx_end, dx),
             input_names=("vx_start", "vx_end", "dx"),
-            produces=ax_p0_p1,
-            formula_text="ax_p0_p1 = (vx_p1^2 - vx_p0^2) / (2*dx_p0_p1)",
+            produces=ax,
+            formula_text=f"{ax.render()} = ({vx_end.render()}^2 - {vx_start.render()}^2) / (2*{dx.render()})",
             compute_fn=lambda *, vx_start, vx_end, dx: _safe_div(
                 vx_end * vx_end - vx_start * vx_start,
                 2.0 * dx,
             ),
         ),
         RuleVariant(
-            id="kin_vsq_x_solve_dx_p0_p1",
+            id=f"kin_vsq_x_solve_dx_{start_phase}_{end_phase}",
             family="kinematics.v_squared_x",
-            needs=(vx_p0, vx_p1, ax_p0_p1),
+            needs=(vx_start, vx_end, ax),
             input_names=("vx_start", "vx_end", "ax"),
-            produces=dx_p0_p1,
-            formula_text="dx_p0_p1 = (vx_p1^2 - vx_p0^2) / (2*ax_p0_p1)",
+            produces=dx,
+            formula_text=f"{dx.render()} = ({vx_end.render()}^2 - {vx_start.render()}^2) / (2*{ax.render()})",
             compute_fn=lambda *, vx_start, vx_end, ax: _safe_div(
                 vx_end * vx_end - vx_start * vx_start,
                 2.0 * ax,
             ),
         ),
         RuleVariant(
-            id="kin_avg_x_solve_dx_p0_p1",
+            id=f"kin_avg_x_solve_dx_{start_phase}_{end_phase}",
             family="kinematics.avg_velocity_x",
-            needs=(vx_p0, vx_p1, dt_p0_p1),
+            needs=(vx_start, vx_end, dt),
             input_names=("vx_start", "vx_end", "dt"),
-            produces=dx_p0_p1,
-            formula_text="dx_p0_p1 = ((vx_p0 + vx_p1) / 2) * dt_p0_p1",
+            produces=dx,
+            formula_text=f"{dx.render()} = (({vx_start.render()} + {vx_end.render()}) / 2) * {dt.render()}",
             compute_fn=lambda *, vx_start, vx_end, dt: ((vx_start + vx_end) / 2.0) * dt,
         ),
         RuleVariant(
-            id="kin_avg_x_solve_vx_p0",
+            id=f"kin_avg_x_solve_vx_{start_phase}_{start_phase}_{end_phase}",
             family="kinematics.avg_velocity_x",
-            needs=(dx_p0_p1, vx_p1, dt_p0_p1),
+            needs=(dx, vx_end, dt),
             input_names=("dx", "vx_end", "dt"),
-            produces=vx_p0,
-            formula_text="vx_p0 = 2*dx_p0_p1/dt_p0_p1 - vx_p1",
+            produces=vx_start,
+            formula_text=f"{vx_start.render()} = 2*{dx.render()}/{dt.render()} - {vx_end.render()}",
             compute_fn=lambda *, dx, vx_end, dt: _safe_div(2.0 * dx, dt) - vx_end,
         ),
         RuleVariant(
-            id="kin_avg_x_solve_vx_p1",
+            id=f"kin_avg_x_solve_vx_{end_phase}_{start_phase}_{end_phase}",
             family="kinematics.avg_velocity_x",
-            needs=(dx_p0_p1, vx_p0, dt_p0_p1),
+            needs=(dx, vx_start, dt),
             input_names=("dx", "vx_start", "dt"),
-            produces=vx_p1,
-            formula_text="vx_p1 = 2*dx_p0_p1/dt_p0_p1 - vx_p0",
+            produces=vx_end,
+            formula_text=f"{vx_end.render()} = 2*{dx.render()}/{dt.render()} - {vx_start.render()}",
             compute_fn=lambda *, dx, vx_start, dt: _safe_div(2.0 * dx, dt) - vx_start,
         ),
         RuleVariant(
-            id="kin_avg_x_solve_dt_p0_p1",
+            id=f"kin_avg_x_solve_dt_{start_phase}_{end_phase}",
             family="kinematics.avg_velocity_x",
-            needs=(dx_p0_p1, vx_p0, vx_p1),
+            needs=(dx, vx_start, vx_end),
             input_names=("dx", "vx_start", "vx_end"),
-            produces=dt_p0_p1,
-            formula_text="dt_p0_p1 = 2*dx_p0_p1 / (vx_p0 + vx_p1)",
+            produces=dt,
+            formula_text=f"{dt.render()} = 2*{dx.render()} / ({vx_start.render()} + {vx_end.render()})",
             compute_fn=lambda *, dx, vx_start, vx_end: _safe_div(2.0 * dx, vx_start + vx_end),
         ),
     )
 
 
-def kinematics_1d_uniform_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+def kinematics_1d_uniform_core_laws(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
     """Uniform-motion law: dx = v * t (a=0 special case)."""
 
-    vx_p0 = state("vx", "p0", body)
-    dt_p0_p1 = segment("dt", "p0", "p1", body)
-    dx_p0_p1 = segment("dx", "p0", "p1", body)
+    vx_start = state("vx", start_phase, body)
+    dt = segment("dt", start_phase, end_phase, body)
+    dx = segment("dx", start_phase, end_phase, body)
 
     return (
         RuleVariant(
-            id="kin_uniform_solve_dx_p0_p1",
+            id=f"kin_uniform_solve_dx_{start_phase}_{end_phase}",
             family="kinematics.uniform_dx",
-            needs=(vx_p0, dt_p0_p1),
+            needs=(vx_start, dt),
             input_names=("vx", "dt"),
-            produces=dx_p0_p1,
-            formula_text="dx_p0_p1 = vx_p0 * dt_p0_p1",
+            produces=dx,
+            formula_text=f"{dx.render()} = {vx_start.render()} * {dt.render()}",
             compute_fn=lambda *, vx, dt: vx * dt,
         ),
         RuleVariant(
-            id="kin_uniform_solve_vx_p0_p1",
+            id=f"kin_uniform_solve_vx_{start_phase}_{end_phase}",
             family="kinematics.uniform_dx",
-            needs=(dx_p0_p1, dt_p0_p1),
+            needs=(dx, dt),
             input_names=("dx", "dt"),
-            produces=vx_p0,
-            formula_text="vx_p0 = dx_p0_p1 / dt_p0_p1",
+            produces=vx_start,
+            formula_text=f"{vx_start.render()} = {dx.render()} / {dt.render()}",
             compute_fn=lambda *, dx, dt: _safe_div(dx, dt),
         ),
         RuleVariant(
-            id="kin_uniform_solve_dt_p0_p1",
+            id=f"kin_uniform_solve_dt_{start_phase}_{end_phase}",
             family="kinematics.uniform_dx",
-            needs=(dx_p0_p1, vx_p0),
+            needs=(dx, vx_start),
             input_names=("dx", "vx"),
-            produces=dt_p0_p1,
-            formula_text="dt_p0_p1 = dx_p0_p1 / vx_p0",
+            produces=dt,
+            formula_text=f"{dt.render()} = {dx.render()} / {vx_start.render()}",
             compute_fn=lambda *, dx, vx: _safe_div(dx, vx),
         ),
     )

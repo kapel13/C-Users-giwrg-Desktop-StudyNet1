@@ -20,7 +20,7 @@ from prototype_v2.subject_modules.physics.domain.skill_rules import (
 def test_kinematics_1d_simple_velocity_has_direct_velocity_path():
     tree = discover_paths(simple_velocity_find_vx, kinematics_1d_const_accel_rules())
 
-    assert "kin_vel_x_solve_vx_p1" in {path.signature for path in tree.paths}
+    assert "kin_vel_x_solve_vx_p1_p0_p1" in {path.signature for path in tree.paths}
 
 
 def test_kinematics_1d_stopping_time_has_direct_velocity_time_path():

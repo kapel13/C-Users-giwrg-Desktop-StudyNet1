@@ -32,7 +32,6 @@ from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
     ScopedBuildResult,
     build_quantity_ref,
 )
-from prototype_v2.subject_modules.physics.domain.quantities import body_constant, gravity, segment, state
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS, resolve_scenario
 
@@ -71,42 +70,6 @@ _KNOWN_SYMBOLS = {
     "y0",
 }
 
-_SCENARIO_SYMBOL_ALIASES: dict[str, dict[str, dict[str, str]]] = {
-    "horizontal_launch": {
-        "given": {
-            "height": "y0",
-            "initialheight": "y0",
-            "launchheight": "y0",
-        },
-    },
-    "oblique_at_time": {
-        "given": {
-            "height": "y0",
-            "initialheight": "y0",
-            "launchheight": "y0",
-        },
-    },
-    "oblique_lower_landing": {
-        "given": {
-            "height": "y0",
-            "initialheight": "y0",
-            "launchheight": "y0",
-        },
-    },
-    "vertical_throw_to_top": {
-        "given": {
-            "height": "y0",
-            "initialheight": "y0",
-        },
-    },
-    "free_fall": {
-        "given": {
-            "height": "y0",
-            "initialheight": "y0",
-        },
-    },
-}
-
 _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
     "horizontal_launch": {
         "launch": ("projectile.constraint_horizontal_launch",),
@@ -133,173 +96,8 @@ _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
-_ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
-    "kinematics_1d_uniform": {
-        "given": {
-            "v": state("vx", "p0", 1),
-            "v0": state("vx", "p0", 1),
-            "vx": state("vx", "p0", 1),
-            "vx0": state("vx", "p0", 1),
-            "u": state("vx", "p0", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-        },
-        "goal": {
-            "v": state("vx", "p0", 1),
-            "vx": state("vx", "p0", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-        },
-    },
-    "kinematics_1d_const_accel": {
-        "given": {
-            "x0": state("x", "p0", 1),
-            "x": state("x", "p1", 1),
-            "v0": state("vx", "p0", 1),
-            "vx0": state("vx", "p0", 1),
-            "u": state("vx", "p0", 1),
-            "v": state("vx", "p1", 1),
-            "vx": state("vx", "p1", 1),
-            "a": segment("ax", "p0", "p1", 1),
-            "ax": segment("ax", "p0", "p1", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-            "g": gravity(),
-            "m": body_constant("m", 1),
-            "fx": segment("fx", "p0", "p1", 1),
-            "fnx": segment("fnx", "p0", "p1", 1),
-            "w": segment("w", "p0", "p1", 1),
-        },
-        "goal": {
-            "x": state("x", "p1", 1),
-            "v": state("vx", "p1", 1),
-            "vx": state("vx", "p1", 1),
-            "a": segment("ax", "p0", "p1", 1),
-            "ax": segment("ax", "p0", "p1", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-            "fx": segment("fx", "p0", "p1", 1),
-            "fnx": segment("fnx", "p0", "p1", 1),
-            "w": segment("w", "p0", "p1", 1),
-        },
-    },
-    "vertical_throw_to_top": {
-        "given": {
-            "g": gravity(),
-            "y0": state("y", "p0", 1),
-            "v0": state("vy", "p0", 1),
-            "vy0": state("vy", "p0", 1),
-            "u": state("vy", "p0", 1),
-            "vm0": state("vm", "p0", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-        },
-        "goal": {
-            "y": state("y", "p1", 1),
-            "vy": state("vy", "p1", 1),
-            "vm": state("vm", "p1", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-        },
-    },
-    "horizontal_launch": {
-        "given": {
-            "g": gravity(),
-            "y0": state("y", "p0", 1),
-            "vx0": state("vx", "p0", 1),
-            "v0": state("vx", "p0", 1),
-            "u": state("vx", "p0", 1),
-            "vy0": state("vy", "p0", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-        },
-        "goal": {
-            "vx": state("vx", "p0", 1),
-            "vy": state("vy", "p1", 1),
-            "y": state("y", "p1", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-        },
-    },
-    "oblique_at_time": {
-        "given": {
-            "g": gravity(),
-            "y0": state("y", "p0", 1),
-            "v0": state("vm", "p0", 1),
-            "vm0": state("vm", "p0", 1),
-            "u": state("vm", "p0", 1),
-            "v": state("vm", "p0", 1),
-            "theta": state("th", "p0", 1),
-            "th": state("th", "p0", 1),
-            "vx0": state("vx", "p0", 1),
-            "vy0": state("vy", "p0", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-        },
-        "goal": {
-            "x": segment("dx", "p0", "p1", 1),
-            "dx": segment("dx", "p0", "p1", 1),
-            "y": segment("dy", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-            "vy": state("vy", "p1", 1),
-            "vm": state("vm", "p1", 1),
-            "v": state("vm", "p1", 1),
-        },
-    },
-    "oblique_lower_landing": {
-        "given": {
-            "g": gravity(),
-            "y0": state("y", "p0", 1),
-            "v0": state("vm", "p0", 1),
-            "vm0": state("vm", "p0", 1),
-            "u": state("vm", "p0", 1),
-            "v": state("vm", "p0", 1),
-            "theta": state("th", "p0", 1),
-            "th": state("th", "p0", 1),
-            "vx0": state("vx", "p0", 1),
-            "vy0": state("vy", "p0", 1),
-        },
-        "goal": {
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "vy": state("vy", "p1", 1),
-            "vm": state("vm", "p1", 1),
-            "v": state("vm", "p1", 1),
-        },
-    },
-    "free_fall": {
-        "given": {
-            "g": gravity(),
-            "y0": state("y", "p0", 1),
-            "vy0": state("vy", "p0", 1),
-            "v0": state("vy", "p0", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "m": body_constant("m", 1),
-        },
-        "goal": {
-            "vy": state("vy", "p1", 1),
-            "v": state("vy", "p1", 1),
-            "y": state("y", "p1", 1),
-            "t": segment("dt", "p0", "p1", 1),
-            "dt": segment("dt", "p0", "p1", 1),
-            "dy": segment("dy", "p0", "p1", 1),
-        },
-    },
-}
 
-
-# ── Legacy symbol normalization (kept for backward compat) ───────
+# ── Symbol normalization ─────────────────────────────────────────
 
 def _normalize_symbol(symbol: str) -> str:
     normalized = symbol.strip().lower()
@@ -320,35 +118,14 @@ def _normalize_symbol(symbol: str) -> str:
     return normalized
 
 
-def _apply_scenario_symbol_alias(
-    normalized_symbol: str,
-    *,
-    role: str,
-    scenario_id: str,
-) -> str:
-    if not scenario_id:
-        return normalized_symbol
-    return (
-        _SCENARIO_SYMBOL_ALIASES.get(scenario_id, {})
-        .get(role, {})
-        .get(normalized_symbol, normalized_symbol)
-    )
-
-
 def _normalize_symbols(
     raw_symbols: tuple[StatementGiven, ...],
     role: str,
-    *,
-    scenario_id: str,
 ) -> tuple[StatementSymbolHint, ...]:
     hints: list[StatementSymbolHint] = []
     seen: set[str] = set()
     for raw_symbol in raw_symbols:
-        normalized = _apply_scenario_symbol_alias(
-            _normalize_symbol(raw_symbol.symbol),
-            role=role,
-            scenario_id=scenario_id,
-        )
+        normalized = _normalize_symbol(raw_symbol.symbol)
         if not normalized or normalized in seen:
             continue
         seen.add(normalized)
@@ -377,56 +154,8 @@ def _normalize_goal(raw_goal: str) -> StatementSymbolHint | None:
     )
 
 
-def _resolve_quantity_ref(
-    scenario_id: str,
-    *,
-    normalized_symbol: str,
-    role: str,
-) -> QuantityRef | None:
-    return _ROLE_SCOPED_REF_MAPS.get(scenario_id, {}).get(role, {}).get(normalized_symbol)
 
-
-# ── Legacy exercise builder (kept as fallback) ───────────────────
-
-def _build_prepared_exercise(
-    statement_text: str,
-    candidate: ExerciseCandidate,
-) -> ExerciseDefinition | None:
-    scenario_id = candidate.scenario.resolved_scenario_id
-    if not scenario_id or candidate.goal is None or not candidate.givens:
-        return None
-
-    goal_ref = _resolve_quantity_ref(
-        scenario_id,
-        normalized_symbol=candidate.goal.normalized_symbol,
-        role="goal",
-    )
-    if goal_ref is None:
-        return None
-
-    givens: dict[QuantityRef, float] = {}
-    for hint in candidate.givens:
-        given_ref = _resolve_quantity_ref(
-            scenario_id,
-            normalized_symbol=hint.normalized_symbol,
-            role="given",
-        )
-        if given_ref is None or hint.numeric_value is None:
-            return None
-        if given_ref in givens and givens[given_ref] != hint.numeric_value:
-            return None
-        givens[given_ref] = hint.numeric_value
-
-    return ExerciseDefinition(
-        id=f"ingested_{scenario_id}_{goal_ref.name}",
-        title=f"Ingested teacher statement: {statement_text[:60].strip()}",
-        scenario_id=scenario_id,
-        givens=givens,
-        goal=goal_ref,
-    )
-
-
-# ── Νέα: regime segment validation ──────────────────────────────
+# ── Regime segment validation ────────────────────────────────────
 
 def _validate_regime_segments(
     regime_segments: tuple[StatementRegimeSegment, ...],
@@ -448,7 +177,7 @@ def _validate_regime_segments(
     return issues
 
 
-# ── Νέα: resolve allowed rule families (dual path) ──────────────
+# ── Resolve allowed rule families ────────────────────────────────
 
 def _resolve_allowed_rule_families(
     scenario_id: str,
@@ -474,7 +203,7 @@ def _resolve_allowed_rule_families(
     return ()
 
 
-# ── Νέα: scoped exercise builder ────────────────────────────────
+# ── Scoped exercise builder ──────────────────────────────────────
 
 def _build_scoped_exercise(
     statement_text: str,
@@ -491,19 +220,39 @@ def _build_scoped_exercise(
     if not extraction.scoped_givens or extraction.scoped_goal is None:
         return None, issues
 
-    # Dynamic scenario: no registered scenario but phase_events + regime_segments exist
     dynamic_scenario = None
-    if not scenario_id:
-        if extraction.regime_segments and extraction.phase_events:
+    extraction_phase_count = len(extraction.phase_events)
+
+    if scenario_id and scenario_id in SCENARIOS:
+        registered = resolve_scenario(scenario_id)
+        if extraction_phase_count > 0 and extraction_phase_count != registered.phase_count:
+            # Registered scenario doesn't fit the structural data — use dynamic
+            if extraction.phase_events and extraction.regime_segments:
+                try:
+                    dynamic_scenario = build_dynamic_scenario_def(
+                        extraction.phase_events,
+                        extraction.regime_segments,
+                        extraction.body_count,
+                    )
+                    scenario_id = "_dynamic"
+                except Exception:
+                    return None, issues
+            else:
+                return None, issues
+        # else: registered scenario fits, use it as-is
+    elif extraction.phase_events and extraction.regime_segments:
+        # No registered scenario but structural data exists — build dynamic
+        try:
             dynamic_scenario = build_dynamic_scenario_def(
                 extraction.phase_events,
                 extraction.regime_segments,
-                body_count=max(extraction.body_count, 1),
+                extraction.body_count,
             )
-            scenario_id = dynamic_scenario.id
-            allowed_rule_families = dynamic_scenario.allowed_rule_families
-        else:
+            scenario_id = "_dynamic"
+        except Exception:
             return None, issues
+    else:
+        return None, issues
 
     # ── Segment-local tag lookup ──────────────────────────────────
     # Instead of a global union of all regime tags, we resolve tags
@@ -777,9 +526,7 @@ def _path_preparation(
     override_exercise: ExerciseDefinition | None = None,
     scoped_path_used: bool = False,
 ) -> PathPreparation:
-    prepared_exercise = override_exercise or _build_prepared_exercise(
-        statement_text, candidate,
-    )
+    prepared_exercise = override_exercise
 
     # Dynamic scenario: override_exercise has scenario_override → treat as resolved
     is_dynamic = (
@@ -916,11 +663,7 @@ def ingest_exercise_statement(
     statement_text: str,
     extraction_payload: str,
 ) -> TeacherStatementIngestionResult:
-    """Parse one extracted statement payload into a stable application contract.
-
-    Supports both legacy (phase_count-based) and new (phase_events/regime_segments)
-    extraction formats. When new-format fields are present, they take priority.
-    """
+    """Parse one extracted statement payload into a stable application contract."""
     try:
         extraction = parse_statement_extraction_json(extraction_payload)
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
@@ -942,7 +685,6 @@ def ingest_exercise_statement(
     givens = _normalize_symbols(
         extraction.given_details,
         role="given",
-        scenario_id=scenario.resolved_scenario_id,
     )
     goal = _normalize_goal(extraction.goal)
 
@@ -952,7 +694,7 @@ def ingest_exercise_statement(
 
     candidate = _exercise_candidate(scenario, givens, goal)
 
-    # ── Exercise building: try new scoped path first, fall back to legacy ──
+    # ── Exercise building: scoped path ──
     scoped_exercise, scoped_issues = _build_scoped_exercise(
         statement_text, extraction,
         scenario.resolved_scenario_id,
@@ -960,9 +702,7 @@ def ingest_exercise_statement(
     )
     all_issues = tuple(list(all_issues) + scoped_issues)
 
-    prepared_exercise = scoped_exercise or _build_prepared_exercise(
-        statement_text, candidate,
-    )
+    prepared_exercise = scoped_exercise
     scoped_path_used = scoped_exercise is not None
 
     path_preparation = _path_preparation(

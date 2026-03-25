@@ -60,7 +60,7 @@ def test_oblique_at_time_find_vmag_composes_x_and_y_components_at_same_phase():
         and "proj_decomp_y_p0" in signature
         and (
             "proj_vel_update_x_p0_p1" in signature
-            or "kin_vel_x_solve_vx_p1" in signature
+            or "kin_vel_x_solve_vx_p1_p0_p1" in signature
         )
         and "proj_vel_update_y_p0_p1" in signature
         and "proj_vmag_comp_p1" in signature

@@ -211,14 +211,9 @@ def test_ingest_exercise_statement_exposes_numeric_given_values_when_present():
     assert result.exercise_candidate.givens[0].unit == "m"
     assert result.exercise_candidate.givens[1].numeric_value == 10.0
     assert result.exercise_candidate.givens[1].unit == "m/s^2"
-    assert result.path_preparation.prepared_exercise is not None
-    assert result.path_preparation.has_prepared_exercise is True
-    assert result.path_preparation.prepared_exercise.scenario_id == "horizontal_launch"
-    assert result.path_preparation.prepared_exercise.goal.render() == "dt_p0_p1_b1"
-    assert {
-        ref.render(): value
-        for ref, value in result.path_preparation.prepared_exercise.givens.items()
-    } == {"y_p0_b1": 20.0, "g": 10.0}
+    # Legacy path removed — old-format payloads no longer produce a prepared exercise
+    assert result.path_preparation.prepared_exercise is None
+    assert result.path_preparation.has_prepared_exercise is False
 
 
 def test_ingest_exercise_statement_maps_height_given_to_y0_for_launch_scenarios():
@@ -231,15 +226,10 @@ def test_ingest_exercise_statement_maps_height_given_to_y0_for_launch_scenarios(
         ),
     )
 
-    exercise = result.path_preparation.prepared_exercise
-
-    assert result.outcome_code == "usable"
-    assert tuple(item.normalized_symbol for item in result.exercise_candidate.givens) == ("y0", "g")
-    assert exercise is not None
-    assert {
-        ref.render(): value
-        for ref, value in exercise.givens.items()
-    } == {"y_p0_b1": 20.0, "g": 10.0}
+    # Legacy alias removed — "height" stays as-is (unrecognized)
+    assert result.outcome_code == "weak"
+    assert tuple(item.normalized_symbol for item in result.exercise_candidate.givens) == ("height", "g")
+    assert result.path_preparation.prepared_exercise is None
 
 
 def test_ingest_exercise_statement_can_prepare_teacher_exercise_for_oblique_lower_landing():
@@ -256,25 +246,10 @@ def test_ingest_exercise_statement_can_prepare_teacher_exercise_for_oblique_lowe
         ),
     )
 
-    exercise = result.path_preparation.prepared_exercise
-
-    assert exercise is not None
-    assert result.path_preparation.has_prepared_exercise is True
-    assert exercise.scenario_id == "oblique_lower_landing"
-    assert exercise.goal.render() == "dt_p0_p1_b1"
-    assert {
-        ref.render(): value
-        for ref, value in exercise.givens.items()
-    } == {
-        "vm_p0_b1": 20.0,
-        "th_p0_b1": 30.0,
-        "g": 10.0,
-        "y_p0_b1": 15.0,
-    }
-
-    teacher_paths = generate_teacher_paths(exercise)
-    assert teacher_paths.is_usable is True
-    assert teacher_paths.has_paths is True
+    # Legacy path removed — old-format payloads no longer produce a prepared exercise
+    assert result.path_preparation.prepared_exercise is None
+    assert result.path_preparation.has_prepared_exercise is False
+    assert result.outcome_code == "usable"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -608,7 +583,7 @@ def test_ingest_reports_unknown_regime_tag():
 # ── Test: Legacy ingest still works ──
 
 def test_legacy_ingest_still_works_with_old_format():
-    """Existing tests keep passing with the old payload format."""
+    """Old-format payloads don't crash but no longer produce exercises."""
     result = ingest_exercise_statement(
         "A horizontal launch starts from height 20 m with g = 10 m/s^2.",
         (
@@ -619,9 +594,8 @@ def test_legacy_ingest_still_works_with_old_format():
     )
 
     assert result.outcome_code == "usable"
-    assert result.path_preparation.has_prepared_exercise is True
-    exercise = result.path_preparation.prepared_exercise
-    assert exercise.goal.render() == "dt_p0_p1_b1"
+    assert result.path_preparation.has_prepared_exercise is False
+    assert result.path_preparation.prepared_exercise is None
 
 
 # ── Test: Ambiguous symbol without regime context ──
@@ -952,3 +926,150 @@ def test_all_physics_rules_includes_kinematics_and_structural():
     assert "structural.state_segment_link_x" in families
     # Should include dynamics
     assert "dynamics.newton_x" in families
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — Parameterized kinematics for multi-segment
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_dynamic_3phase_exercise_solves_both_segments():
+    """A 3-phase exercise (const accel then uniform velocity) should
+    solve across both segments, finding velocity at end of phase 1."""
+    from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
+        generate_teacher_paths,
+    )
+
+    payload = json.dumps({
+        "scenario_id": "",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+            {"phase_id": "p2", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["constant_acceleration"]},
+            {"from_phase": "p1", "to_phase": "p2",
+             "tags": ["uniform_velocity"]},
+        ],
+        "givens": [
+            {"symbol": "v0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 0, "unit": "m/s"},
+            {"symbol": "a", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 2, "unit": "m/s^2"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "s"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p1",
+             "to_phase": "p2", "body": 1, "value": 10, "unit": "s"},
+        ],
+        "goal": {
+            "symbol": "v", "scope_kind": "state",
+            "phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Accelerate from rest at 2 m/s^2 for 10s, then uniform for 10s. Find v at p1.",
+        payload,
+    )
+
+    assert result.path_preparation.has_prepared_exercise
+    exercise = result.path_preparation.prepared_exercise
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+    assert teacher_paths.path_count > 0
+
+
+def test_parameterized_kinematics_rules_work_for_p1_p2():
+    """Kinematics rules generated for p1->p2 should use p1/p2 quantities."""
+    from prototype_v2.subject_modules.physics.domain.core_laws import (
+        kinematics_1d_const_accel_core_laws,
+    )
+
+    rules = kinematics_1d_const_accel_core_laws("p1", "p2", body=1)
+
+    # All rules should reference p1 and/or p2, never p0
+    for rule in rules:
+        for ref in rule.needs:
+            if ref.phase is not None:
+                assert ref.phase in ("p1", "p2"), (
+                    f"Rule {rule.id} references unexpected phase {ref.phase}"
+                )
+            if ref.end_phase is not None:
+                assert ref.end_phase == "p2", (
+                    f"Rule {rule.id} references unexpected end_phase {ref.end_phase}"
+                )
+        if rule.produces.phase is not None:
+            assert rule.produces.phase in ("p1", "p2")
+
+
+def test_default_parameters_backward_compatible():
+    """Calling without phase args should give p0/p1 rules (backward compat)."""
+    from prototype_v2.subject_modules.physics.domain.core_laws import (
+        kinematics_1d_const_accel_core_laws,
+    )
+
+    rules_default = kinematics_1d_const_accel_core_laws(body=1)
+    rules_explicit = kinematics_1d_const_accel_core_laws("p0", "p1", body=1)
+
+    # Same number of rules
+    assert len(rules_default) == len(rules_explicit)
+
+    # Same quantity references
+    for r_def, r_exp in zip(rules_default, rules_explicit):
+        assert r_def.produces == r_exp.produces
+        assert r_def.needs == r_exp.needs
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — Registered scenario overridden by dynamic when phases don't match
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_registered_scenario_overridden_by_dynamic_when_phases_dont_match():
+    """When LLM picks a registered scenario but extracts more phases than
+    it supports, the system should build a dynamic scenario instead."""
+    payload = json.dumps({
+        "scenario_id": "kinematics_1d_const_accel",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+            {"phase_id": "p2", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["constant_acceleration"]},
+            {"from_phase": "p1", "to_phase": "p2",
+             "tags": ["uniform_velocity"]},
+        ],
+        "givens": [
+            {"symbol": "v0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 0, "unit": "m/s"},
+            {"symbol": "a", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 2, "unit": "m/s^2"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "s"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p1",
+             "to_phase": "p2", "body": 1, "value": 10, "unit": "s"},
+        ],
+        "goal": {
+            "symbol": "v", "scope_kind": "state",
+            "phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Accelerate then uniform. LLM guessed wrong scenario.",
+        payload,
+    )
+
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    # Should be dynamic, not the registered kinematics_1d_const_accel
+    assert exercise.scenario_id == "_dynamic"
+    assert exercise.scenario_override is not None
+    assert len(exercise.scenario_override.phases) == 3

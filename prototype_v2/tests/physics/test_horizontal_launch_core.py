@@ -52,7 +52,7 @@ def test_horizontal_launch_find_vx_can_reverse_x_motion_after_solving_vertical_t
         "hlaunch_constraint_ax_zero_p0_p1 -> hlaunch_constraint_ay_free_flight_p0_p1"
         " -> hlaunch_constraint_vy0_zero_p0 -> hlaunch_constraint_y_ground_p1"
         " -> y_link_solve_d_p0_p1 -> proj_disp_update_y_solve_dt_p0_p1"
-        " -> kin_disp_x_solve_vx_p0"
+        " -> kin_disp_x_solve_vx_p0_p0_p1"
     ) in {path.signature for path in tree.paths}
 
 
@@ -106,7 +106,7 @@ def test_horizontal_launch_can_solve_final_speed_magnitude_when_time_is_given():
     assert (
         "hlaunch_constraint_ax_zero_p0_p1"
         " -> hlaunch_constraint_ay_free_flight_p0_p1"
-        " -> kin_vel_x_solve_vx_p1"
+        " -> kin_vel_x_solve_vx_p1_p0_p1"
         " -> proj_vel_update_y_p0_p1"
         " -> proj_vmag_comp_p1"
     ) in {path.signature for path in tree.paths}

@@ -166,6 +166,37 @@ def _single_symbol_row(symbol: Any | None) -> list[dict[str, Any]]:
     return _symbol_hint_rows((symbol,))
 
 
+def _scoped_given_rows(scoped_givens: tuple[Any, ...]) -> list[dict[str, Any]]:
+    """Build display rows from scoped quantity objects."""
+    return [
+        {
+            "symbol": sq.symbol,
+            "scope_kind": sq.scope_kind,
+            "phase": sq.phase or "",
+            "from_phase": sq.from_phase or "",
+            "to_phase": sq.to_phase or "",
+            "body": sq.body,
+            "value": sq.value,
+            "unit": sq.unit or "",
+        }
+        for sq in scoped_givens
+    ]
+
+
+def _scoped_goal_row(scoped_goal: Any | None) -> list[dict[str, Any]]:
+    """Build display row from scoped goal object."""
+    if scoped_goal is None:
+        return []
+    return [{
+        "symbol": scoped_goal.symbol,
+        "scope_kind": scoped_goal.scope_kind,
+        "phase": scoped_goal.phase or "",
+        "from_phase": scoped_goal.from_phase or "",
+        "to_phase": scoped_goal.to_phase or "",
+        "body": scoped_goal.body,
+    }]
+
+
 def _scenario_hint_payload(scenario: Any) -> dict[str, Any]:
     return {
         "raw_scenario_id": scenario.raw_scenario_id,
@@ -699,8 +730,26 @@ def _render_llm_result(
     col4.metric("Scenario", scenario_label)
     col5.metric("Checkpoints", len(snapshot.phase_events) or scenario.phase_count)
 
+    if not path_preparation.scoped_path_used and not path_preparation.has_prepared_exercise:
+        st.warning(
+            "The scoped path did not produce an exercise. "
+            "Check the extraction output and ingestion issues below."
+        )
+
     st.write("Scenario resolution")
-    st.table([_scenario_hint_payload(scenario)])
+    scenario_payload = _scenario_hint_payload(scenario)
+    if path_preparation.scoped_path_used and path_preparation.has_prepared_exercise:
+        exercise = path_preparation.prepared_exercise
+        if getattr(exercise, "scenario_override", None) is not None:
+            scenario_payload = {
+                "raw_scenario_id": scenario.raw_scenario_id,
+                "resolved": "Dynamic",
+                "body_count": exercise.scenario_override.body_count,
+                "phase_count": exercise.scenario_override.phase_count,
+                "used_registered_shape": False,
+                "regime_segments_used": True,
+            }
+    st.table([scenario_payload])
 
     col_left, col_right = st.columns(2)
     with col_left:
@@ -725,19 +774,50 @@ def _render_llm_result(
     else:
         st.info("No regime-derived rule families are available.")
 
-    st.write("Extracted and normalized givens")
-    given_rows = _symbol_hint_rows(snapshot.givens)
-    if given_rows:
-        st.table(given_rows)
-    else:
-        st.info("No givens were extracted.")
+    extraction = teacher_flow.ingestion
+    if snapshot.phase_events:
+        st.write("Extracted givens (scoped)")
+        try:
+            parsed_payload = _json.loads(extraction.raw_extraction_payload)
+            raw_givens = parsed_payload.get("givens", [])
+            if raw_givens:
+                st.table(raw_givens)
+            else:
+                st.info("No givens were extracted.")
+        except Exception:
+            given_rows = _symbol_hint_rows(snapshot.givens)
+            if given_rows:
+                st.table(given_rows)
+            else:
+                st.info("No givens were extracted.")
 
-    st.write("Extracted goal")
-    goal_rows = _single_symbol_row(snapshot.goal)
-    if goal_rows:
-        st.table(goal_rows)
+        st.write("Extracted goal (scoped)")
+        try:
+            raw_goal = parsed_payload.get("goal", {})
+            if raw_goal:
+                st.table([raw_goal])
+            else:
+                st.info("No explicit goal was extracted.")
+        except Exception:
+            goal_rows = _single_symbol_row(snapshot.goal)
+            if goal_rows:
+                st.table(goal_rows)
+            else:
+                st.info("No explicit goal was extracted.")
     else:
-        st.info("No explicit goal was extracted.")
+        st.write("Extracted and normalized givens")
+        given_rows = _symbol_hint_rows(snapshot.givens)
+        if given_rows:
+            st.table(given_rows)
+        else:
+            st.info("No givens were extracted.")
+
+        st.write("Extracted goal")
+        goal_rows = _single_symbol_row(snapshot.goal)
+        if goal_rows:
+            st.table(goal_rows)
+        else:
+            st.info("No explicit goal was extracted.")
 
     with st.expander("Exercise candidate", expanded=False):
         st.write(
@@ -766,10 +846,20 @@ def _render_llm_result(
 
     st.write("Prepared downstream input")
     st.write({"summary": path_preparation.summary})
-    prepared_context = _prepared_context_payload(path_preparation)
-    if prepared_context is not None:
+    if path_preparation.has_prepared_exercise:
+        exercise = path_preparation.prepared_exercise
+        actual_scenario = exercise.scenario
         st.write("Prepared context")
-        st.table([prepared_context])
+        st.table([{
+            "scenario_id": exercise.scenario_id,
+            "body_count": actual_scenario.body_count,
+            "phase_count": actual_scenario.phase_count,
+        }])
+    else:
+        prepared_context = _prepared_context_payload(path_preparation)
+        if prepared_context is not None:
+            st.write("Prepared context")
+            st.table([prepared_context])
     prepared_exercise = _prepared_exercise_payload(path_preparation)
     if prepared_exercise is not None:
         st.write("Prepared exercise")
