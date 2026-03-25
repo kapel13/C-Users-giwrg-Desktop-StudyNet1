@@ -53,6 +53,31 @@ def test_teacher_statement_flow_accepts_height_alias_for_horizontal_launch():
     assert result.teacher_paths.outcome_code is TeacherPathGenerationOutcomeCode.READY
 
 
+def test_teacher_statement_flow_returns_ready_result_with_phase_and_regime_payload():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally from a height of 20 m with g = 10 m/s^2; find the impact time.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}'
+        ),
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code is TeacherPathGenerationOutcomeCode.READY
+    assert result.teacher_paths.has_paths is True
+
+
 def test_teacher_statement_flow_is_guarded_when_candidate_is_not_fully_prepared():
     result = generate_teacher_paths_from_statement(
         "A projectile is launched and later lands at the same level.",

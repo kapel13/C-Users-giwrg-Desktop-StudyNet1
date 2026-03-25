@@ -355,6 +355,44 @@ def kinematics_1d_const_accel_core_laws(body: int = 1) -> tuple[RuleVariant, ...
     )
 
 
+def kinematics_1d_uniform_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Uniform-motion law: dx = v * t (a=0 special case)."""
+
+    vx_p0 = state("vx", "p0", body)
+    dt_p0_p1 = segment("dt", "p0", "p1", body)
+    dx_p0_p1 = segment("dx", "p0", "p1", body)
+
+    return (
+        RuleVariant(
+            id="kin_uniform_solve_dx_p0_p1",
+            family="kinematics.uniform_dx",
+            needs=(vx_p0, dt_p0_p1),
+            input_names=("vx", "dt"),
+            produces=dx_p0_p1,
+            formula_text="dx_p0_p1 = vx_p0 * dt_p0_p1",
+            compute_fn=lambda *, vx, dt: vx * dt,
+        ),
+        RuleVariant(
+            id="kin_uniform_solve_vx_p0_p1",
+            family="kinematics.uniform_dx",
+            needs=(dx_p0_p1, dt_p0_p1),
+            input_names=("dx", "dt"),
+            produces=vx_p0,
+            formula_text="vx_p0 = dx_p0_p1 / dt_p0_p1",
+            compute_fn=lambda *, dx, dt: _safe_div(dx, dt),
+        ),
+        RuleVariant(
+            id="kin_uniform_solve_dt_p0_p1",
+            family="kinematics.uniform_dx",
+            needs=(dx_p0_p1, vx_p0),
+            input_names=("dx", "vx"),
+            produces=dt_p0_p1,
+            formula_text="dt_p0_p1 = dx_p0_p1 / vx_p0",
+            compute_fn=lambda *, dx, vx: _safe_div(dx, vx),
+        ),
+    )
+
+
 def projectile_gravity_energy_laws(
     phases: tuple[str, ...],
     body: int = 1,

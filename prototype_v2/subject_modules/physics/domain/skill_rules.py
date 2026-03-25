@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
+    free_fall_constraints,
     horizontal_launch_constraints,
     horizontal_rough_surface_constraints,
+    kinematics_1d_no_friction_constraints,
+    kinematics_1d_uniform_constraints,
     oblique_at_time_constraints,
     oblique_lower_landing_constraints,
     oblique_launch_constraints,
@@ -13,6 +16,7 @@ from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
 )
 from prototype_v2.subject_modules.physics.domain.core_laws import (
     kinematics_1d_const_accel_core_laws,
+    kinematics_1d_uniform_core_laws,
     projectile_gravity_energy_laws,
     projectile_launch_core_laws,
     projectile_launch_pair_laws,
@@ -31,9 +35,11 @@ from prototype_v2.subject_modules.physics.domain.linking_laws import (
 )
 from prototype_v2.subject_modules.physics.domain.rule_models import RuleVariant
 from prototype_v2.subject_modules.physics.domain.scenario import (
+    FREE_FALL,
     HORIZONTAL_LAUNCH,
     HORIZONTAL_ROUGH_SURFACE,
     KINEMATICS_1D_CONST_ACCEL,
+    KINEMATICS_1D_UNIFORM,
     OBLIQUE_AT_TIME,
     OBLIQUE_LOWER_LANDING,
     OBLIQUE_LAUNCH,
@@ -72,12 +78,25 @@ def vertical_throw_to_top_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def kinematics_1d_uniform_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the 1D uniform-motion rule slice (v=const, a=0)."""
+
+    return (
+        state_segment_linking_rules(KINEMATICS_1D_UNIFORM.phase_ids, body)
+        + kinematics_1d_uniform_core_laws(body)
+        + kinematics_1d_uniform_constraints(body)
+    )
+
+
 def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
-    """Return the first 1D constant-acceleration x-axis rule slice."""
+    """Return the 1D constant-acceleration rule slice (kinematics + dynamics)."""
 
     return (
         state_segment_linking_rules(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body)
+        + newton_axis_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
+        + weight_magnitude_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
+        + kinematics_1d_no_friction_constraints(body)
     )
 
 
@@ -98,8 +117,22 @@ def horizontal_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     return (
         state_segment_linking_rules(HORIZONTAL_LAUNCH.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body)
+        + projectile_launch_pair_laws("p1", body)
         + vertical_throw_to_top_core_laws(body)
         + horizontal_launch_constraints(body)
+    )
+
+
+def free_fall_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the free-fall rule slice (drop from height to ground impact)."""
+
+    return (
+        state_segment_linking_rules(FREE_FALL.phase_ids, body)
+        + vertical_throw_to_top_core_laws(body)
+        + newton_axis_laws(FREE_FALL.phase_ids, body)
+        + weight_y_laws(FREE_FALL.phase_ids, body)
+        + projectile_gravity_energy_laws(FREE_FALL.phase_ids, body)
+        + free_fall_constraints(body)
     )
 
 
@@ -154,6 +187,8 @@ def rules_for_scenario(scenario_id: str, body: int = 1) -> tuple[RuleVariant, ..
         return projectile_same_level_rules(body)
     if scenario_id == VERTICAL_THROW_TO_TOP.id:
         return vertical_throw_to_top_rules(body)
+    if scenario_id == KINEMATICS_1D_UNIFORM.id:
+        return kinematics_1d_uniform_rules(body)
     if scenario_id == KINEMATICS_1D_CONST_ACCEL.id:
         return kinematics_1d_const_accel_rules(body)
     if scenario_id == HORIZONTAL_ROUGH_SURFACE.id:
@@ -166,4 +201,6 @@ def rules_for_scenario(scenario_id: str, body: int = 1) -> tuple[RuleVariant, ..
         return oblique_at_time_rules(body)
     if scenario_id == OBLIQUE_LOWER_LANDING.id:
         return oblique_lower_landing_rules(body)
+    if scenario_id == FREE_FALL.id:
+        return free_fall_rules(body)
     raise ValueError(f"Unsupported scenario for physics rules: {scenario_id}")

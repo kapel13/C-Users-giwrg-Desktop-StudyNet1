@@ -94,6 +94,19 @@ VERTICAL_THROW_TO_TOP = ScenarioDef(
 )
 
 
+KINEMATICS_1D_UNIFORM = ScenarioDef(
+    id="kinematics_1d_uniform",
+    phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+    body_count=1,
+    allowed_rule_families=(
+        "structural.state_segment_link_x",
+        "kinematics.uniform_dx",
+        "kinematics.constraint_uniform_zero_accel",
+        "kinematics.constraint_uniform_velocity",
+    ),
+)
+
+
 KINEMATICS_1D_CONST_ACCEL = ScenarioDef(
     id="kinematics_1d_const_accel",
     phases=(PhaseIndex("p0"), PhaseIndex("p1")),
@@ -104,6 +117,9 @@ KINEMATICS_1D_CONST_ACCEL = ScenarioDef(
         "kinematics.displacement_x",
         "kinematics.v_squared_x",
         "kinematics.avg_velocity_x",
+        "dynamics.newton_x",
+        "dynamics.weight_magnitude",
+        "kinematics.constraint_net_equals_applied",
     ),
 )
 
@@ -137,6 +153,7 @@ HORIZONTAL_LAUNCH = ScenarioDef(
         "projectile.constraint_vertical_free_flight",
         "projectile.constraint_horizontal_launch",
         "projectile.constraint_ground_impact_height",
+        "projectile.magnitude_composition",
     ),
 )
 
@@ -224,7 +241,27 @@ OBLIQUE_LAUNCH = ScenarioDef(
 )
 
 
+FREE_FALL = ScenarioDef(
+    id="free_fall",
+    phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+    body_count=1,
+    allowed_rule_families=(
+        "structural.state_segment_link_y",
+        "dynamics.newton_y",
+        "dynamics.weight_y",
+        "energy.gravity_conservation",
+        "projectile.displacement_update_y",
+        "projectile.velocity_update_y",
+        "projectile.constraint_vertical_free_flight",
+        "projectile.constraint_vertical_force_balance",
+        "projectile.constraint_free_fall_drop",
+        "projectile.constraint_ground_impact_height",
+    ),
+)
+
+
 SCENARIOS: dict[str, ScenarioDef] = {
+    KINEMATICS_1D_UNIFORM.id: KINEMATICS_1D_UNIFORM,
     KINEMATICS_1D_CONST_ACCEL.id: KINEMATICS_1D_CONST_ACCEL,
     HORIZONTAL_ROUGH_SURFACE.id: HORIZONTAL_ROUGH_SURFACE,
     HORIZONTAL_LAUNCH.id: HORIZONTAL_LAUNCH,
@@ -233,6 +270,7 @@ SCENARIOS: dict[str, ScenarioDef] = {
     OBLIQUE_LAUNCH.id: OBLIQUE_LAUNCH,
     PROJECTILE_SAME_LEVEL.id: PROJECTILE_SAME_LEVEL,
     VERTICAL_THROW_TO_TOP.id: VERTICAL_THROW_TO_TOP,
+    FREE_FALL.id: FREE_FALL,
 }
 
 

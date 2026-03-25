@@ -22,6 +22,7 @@ from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
 from prototype_v2.llm_ingestion.engine.response_parser import (
     StatementGiven,
     StatementExtraction,
+    StatementPhaseEvent,
     StatementRegimeSegment,
     StatementScopedQuantity,
     parse_statement_extraction_json,
@@ -30,7 +31,7 @@ from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
     ScopedBuildResult,
     build_quantity_ref,
 )
-from prototype_v2.subject_modules.physics.domain.quantities import gravity, segment, state
+from prototype_v2.subject_modules.physics.domain.quantities import body_constant, gravity, segment, state
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS, resolve_scenario
 
@@ -97,9 +98,60 @@ _SCENARIO_SYMBOL_ALIASES: dict[str, dict[str, dict[str, str]]] = {
             "initialheight": "y0",
         },
     },
+    "free_fall": {
+        "given": {
+            "height": "y0",
+            "initialheight": "y0",
+        },
+    },
+}
+
+_SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
+    "horizontal_launch": {
+        "launch": ("projectile.constraint_horizontal_launch",),
+        "impact": ("projectile.constraint_ground_impact_height",),
+    },
+    "oblique_launch": {
+        "apex": ("projectile.constraint_top_vertical_velocity",),
+    },
+    "oblique_lower_landing": {
+        "impact": ("projectile.constraint_ground_impact_height",),
+        "lower_landing": ("projectile.constraint_ground_impact_height",),
+    },
+    "projectile_same_level": {
+        "same_level_return": ("projectile.constraint_same_level",),
+    },
+    "vertical_throw_to_top": {
+        "apex": (
+            "projectile.constraint_top_vertical_velocity",
+            "projectile.constraint_top_speed_zero",
+        ),
+    },
+    "free_fall": {
+        "impact": ("projectile.constraint_ground_impact_height",),
+    },
 }
 
 _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
+    "kinematics_1d_uniform": {
+        "given": {
+            "v": state("vx", "p0", 1),
+            "v0": state("vx", "p0", 1),
+            "vx": state("vx", "p0", 1),
+            "vx0": state("vx", "p0", 1),
+            "u": state("vx", "p0", 1),
+            "t": segment("dt", "p0", "p1", 1),
+            "dt": segment("dt", "p0", "p1", 1),
+            "dx": segment("dx", "p0", "p1", 1),
+        },
+        "goal": {
+            "v": state("vx", "p0", 1),
+            "vx": state("vx", "p0", 1),
+            "t": segment("dt", "p0", "p1", 1),
+            "dt": segment("dt", "p0", "p1", 1),
+            "dx": segment("dx", "p0", "p1", 1),
+        },
+    },
     "kinematics_1d_const_accel": {
         "given": {
             "x0": state("x", "p0", 1),
@@ -114,6 +166,11 @@ _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
             "t": segment("dt", "p0", "p1", 1),
             "dt": segment("dt", "p0", "p1", 1),
             "dx": segment("dx", "p0", "p1", 1),
+            "g": gravity(),
+            "m": body_constant("m", 1),
+            "fx": segment("fx", "p0", "p1", 1),
+            "fnx": segment("fnx", "p0", "p1", 1),
+            "w": segment("w", "p0", "p1", 1),
         },
         "goal": {
             "x": state("x", "p1", 1),
@@ -124,6 +181,9 @@ _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
             "t": segment("dt", "p0", "p1", 1),
             "dt": segment("dt", "p0", "p1", 1),
             "dx": segment("dx", "p0", "p1", 1),
+            "fx": segment("fx", "p0", "p1", 1),
+            "fnx": segment("fnx", "p0", "p1", 1),
+            "w": segment("w", "p0", "p1", 1),
         },
     },
     "vertical_throw_to_top": {
@@ -214,6 +274,25 @@ _ROLE_SCOPED_REF_MAPS: dict[str, dict[str, dict[str, QuantityRef]]] = {
             "vy": state("vy", "p1", 1),
             "vm": state("vm", "p1", 1),
             "v": state("vm", "p1", 1),
+        },
+    },
+    "free_fall": {
+        "given": {
+            "g": gravity(),
+            "y0": state("y", "p0", 1),
+            "vy0": state("vy", "p0", 1),
+            "v0": state("vy", "p0", 1),
+            "dy": segment("dy", "p0", "p1", 1),
+            "dt": segment("dt", "p0", "p1", 1),
+            "m": body_constant("m", 1),
+        },
+        "goal": {
+            "vy": state("vy", "p1", 1),
+            "v": state("vy", "p1", 1),
+            "y": state("y", "p1", 1),
+            "t": segment("dt", "p0", "p1", 1),
+            "dt": segment("dt", "p0", "p1", 1),
+            "dy": segment("dy", "p0", "p1", 1),
         },
     },
 }
@@ -373,6 +452,7 @@ def _validate_regime_segments(
 def _resolve_allowed_rule_families(
     scenario_id: str,
     regime_segments: tuple[StatementRegimeSegment, ...],
+    phase_events: tuple[StatementPhaseEvent, ...] = (),
 ) -> tuple[str, ...]:
     """Resolve allowed rule families.
 
@@ -380,7 +460,11 @@ def _resolve_allowed_rule_families(
     Otherwise fall back to ScenarioDef (legacy path).
     """
     if regime_segments:
-        return resolve_rule_families_from_segments(regime_segments)
+        allowed = set(resolve_rule_families_from_segments(regime_segments))
+        scenario_event_rules = _SCENARIO_EVENT_RULE_FAMILIES.get(scenario_id, {})
+        for event in phase_events:
+            allowed.update(scenario_event_rules.get(event.event, ()))
+        return tuple(sorted(allowed))
 
     # Legacy fallback: use ScenarioDef
     if scenario_id in SCENARIOS:
@@ -540,6 +624,7 @@ def _scenario_hint(extraction: StatementExtraction) -> StatementScenarioHint:
                 extraction.body_count != scenario.body_count
                 or extraction.phase_count != scenario.phase_count
             ),
+            regime_segments_used=bool(extraction.regime_segments),
         )
 
     return StatementScenarioHint(
@@ -548,6 +633,7 @@ def _scenario_hint(extraction: StatementExtraction) -> StatementScenarioHint:
         body_count=max(extraction.body_count, 1),
         phase_count=max(extraction.phase_count, 0),
         used_registered_shape=False,
+        regime_segments_used=bool(extraction.regime_segments),
     )
 
 
@@ -810,6 +896,7 @@ def ingest_exercise_statement(
     allowed_families = _resolve_allowed_rule_families(
         scenario.resolved_scenario_id,
         extraction.regime_segments,
+        extraction.phase_events,
     )
 
     # ── Symbol normalization (legacy path, still used for candidate) ──
@@ -854,6 +941,9 @@ def ingest_exercise_statement(
             scenario=scenario,
             givens=givens,
             goal=goal,
+            phase_events=extraction.phase_events,
+            regime_segments=extraction.regime_segments,
+            regime_derived_families=allowed_families,
         ),
         exercise_candidate=candidate,
         path_preparation=path_preparation,

@@ -55,9 +55,12 @@ class _RecordingAdapter:
 
 def test_openai_statement_extraction_adapter_uses_responses_api_json_schema_contract():
     client = _FakeOpenAIClient(
-        '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
-        '"givens":[{"symbol":"y0","value":20,"unit":"m"},{"symbol":"g","value":10,"unit":"m/s^2"}],'
-        '"goal":"t"}'
+        '{"scenario_id":"horizontal_launch","body_count":1,'
+        '"phase_events":[{"phase_id":"p0","event":"launch"},{"phase_id":"p1","event":"impact"}],'
+        '"regime_segments":[{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+        '"givens":[{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+        '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+        '"goal":{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}'
     )
     adapter = OpenAIStatementExtractionAdapter(client=client, model="gpt-5-mini")
 
@@ -75,14 +78,24 @@ def test_openai_statement_extraction_adapter_uses_responses_api_json_schema_cont
     assert text["format"]["name"] == "teacher_statement_extraction"
     assert text["format"]["strict"] is True
     given_schema = text["format"]["schema"]["properties"]["givens"]["items"]
-    assert given_schema["required"] == ["symbol", "scope_kind"]
+    assert given_schema["required"] == [
+        "symbol",
+        "scope_kind",
+        "phase",
+        "from_phase",
+        "to_phase",
+        "body",
+        "value",
+        "unit",
+    ]
     assert given_schema["properties"]["value"]["type"] == ["number", "null"]
     assert given_schema["properties"]["scope_kind"]["type"] == "string"
 
 
 def test_openai_statement_extraction_adapter_can_disable_registered_scenario_limitation():
     client = _FakeOpenAIClient(
-        '{"scenario_id":"custom_motion","body_count":1,"phase_count":2,"givens":[],"goal":""}'
+        '{"scenario_id":"custom_motion","body_count":1,"phase_events":[],"regime_segments":[],"givens":[],'
+        '"goal":{"symbol":"","scope_kind":"","phase":"","from_phase":"","to_phase":"","body":null,"value":null,"unit":""}}'
     )
     adapter = OpenAIStatementExtractionAdapter(client=client, model="gpt-5-mini")
 
@@ -98,9 +111,12 @@ def test_openai_statement_extraction_adapter_can_disable_registered_scenario_lim
 
 def test_generate_teacher_paths_from_live_statement_returns_ready_flow_with_fake_client():
     client = _FakeOpenAIClient(
-        '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
-        '"givens":[{"symbol":"y0","value":20,"unit":"m"},{"symbol":"g","value":10,"unit":"m/s^2"}],'
-        '"goal":"t"}'
+        '{"scenario_id":"horizontal_launch","body_count":1,'
+        '"phase_events":[{"phase_id":"p0","event":"launch"},{"phase_id":"p1","event":"impact"}],'
+        '"regime_segments":[{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+        '"givens":[{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+        '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+        '"goal":{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}'
     )
 
     result = generate_teacher_paths_from_live_statement(
@@ -122,8 +138,8 @@ def test_generate_teacher_paths_from_live_statement_returns_ready_flow_with_fake
 
 def test_generate_teacher_paths_from_live_statement_forwards_scenario_limitation_toggle():
     adapter = _RecordingAdapter(
-        '{"scenario_id":"mystery_launch","body_count":2,"phase_count":4,'
-        '"givens":["v","g"],"goal":"y"}'
+        '{"scenario_id":"mystery_launch","body_count":2,"phase_events":[],"regime_segments":[],"givens":[],'
+        '"goal":{"symbol":"","scope_kind":"","phase":"","from_phase":"","to_phase":"","body":null,"value":null,"unit":""}}'
     )
 
     result = generate_teacher_paths_from_live_statement(

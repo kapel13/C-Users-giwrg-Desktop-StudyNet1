@@ -314,6 +314,118 @@ def oblique_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def kinematics_1d_no_friction_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+    """No-friction bridge: net force equals applied force (fnx = fx)."""
+
+    fx_p0_p1 = segment("fx", "p0", "p1", body)
+    fnx_p0_p1 = segment("fnx", "p0", "p1", body)
+
+    return (
+        RuleVariant(
+            id="kin1d_constraint_fnx_eq_fx_p0_p1",
+            family="kinematics.constraint_net_equals_applied",
+            needs=(fx_p0_p1,),
+            input_names=("fx",),
+            produces=fnx_p0_p1,
+            formula_text=f"{fnx_p0_p1.render()} = {fx_p0_p1.render()}",
+            compute_fn=lambda *, fx: fx,
+        ),
+        RuleVariant(
+            id="kin1d_constraint_fx_eq_fnx_p0_p1",
+            family="kinematics.constraint_net_equals_applied",
+            needs=(fnx_p0_p1,),
+            input_names=("fnx",),
+            produces=fx_p0_p1,
+            formula_text=f"{fx_p0_p1.render()} = {fnx_p0_p1.render()}",
+            compute_fn=lambda *, fnx: fnx,
+        ),
+    )
+
+
+def kinematics_1d_uniform_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Constraints for uniform motion: ax=0, velocity preserved."""
+
+    ax_p0_p1 = segment("ax", "p0", "p1", body)
+    vx_p0 = state("vx", "p0", body)
+    vx_p1 = state("vx", "p1", body)
+
+    return (
+        RuleVariant(
+            id="uniform_constraint_ax_zero_p0_p1",
+            family="kinematics.constraint_uniform_zero_accel",
+            needs=(),
+            produces=ax_p0_p1,
+            formula_text="ax_p0_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="uniform_constraint_vx_preserved_fwd_p0_p1",
+            family="kinematics.constraint_uniform_velocity",
+            needs=(vx_p0,),
+            input_names=("vx_start",),
+            produces=vx_p1,
+            formula_text=f"{vx_p1.render()} = {vx_p0.render()}",
+            compute_fn=lambda *, vx_start: vx_start,
+        ),
+        RuleVariant(
+            id="uniform_constraint_vx_preserved_bwd_p0_p1",
+            family="kinematics.constraint_uniform_velocity",
+            needs=(vx_p1,),
+            input_names=("vx_end",),
+            produces=vx_p0,
+            formula_text=f"{vx_p0.render()} = {vx_p1.render()}",
+            compute_fn=lambda *, vx_end: vx_end,
+        ),
+    )
+
+
+def free_fall_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Scenario facts for a pure free-fall from height to ground impact."""
+
+    g = gravity()
+    ay_p0_p1 = segment("ay", "p0", "p1", body)
+    fny_p0_p1 = segment("fny", "p0", "p1", body)
+    wy_p0_p1 = segment("wy", "p0", "p1", body)
+    vy_p0 = state("vy", "p0", body)
+    y_p1 = state("y", "p1", body)
+
+    return (
+        RuleVariant(
+            id="ffall_constraint_ay_free_flight_p0_p1",
+            family="projectile.constraint_vertical_free_flight",
+            needs=(g,),
+            produces=ay_p0_p1,
+            formula_text="ay_p0_p1 = -g",
+            compute_fn=lambda *, g: -g,
+        ),
+        RuleVariant(
+            id="ffall_constraint_fny_is_weight_p0_p1",
+            family="projectile.constraint_vertical_force_balance",
+            needs=(wy_p0_p1,),
+            input_names=("wy",),
+            produces=fny_p0_p1,
+            formula_text=f"{fny_p0_p1.render()} = {wy_p0_p1.render()}",
+            compute_fn=lambda *, wy: wy,
+        ),
+        RuleVariant(
+            id="ffall_constraint_vy0_zero_p0",
+            family="projectile.constraint_free_fall_drop",
+            needs=(),
+            produces=vy_p0,
+            formula_text="vy_p0 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="ffall_constraint_y_ground_p1",
+            family="projectile.constraint_ground_impact_height",
+            needs=(),
+            produces=y_p1,
+            formula_text="y_p1 = 0",
+            compute_fn=lambda: 0.0,
+        ),
+    )
+
+
 def oblique_lower_landing_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     """Scenario facts for the first lower-landing oblique slice."""
 

@@ -43,6 +43,15 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
         ),
     ),
 
+    "uniform_velocity": RegimeRuleEffect(
+        includes=(
+            "kinematics.uniform_dx",
+            "kinematics.constraint_uniform_zero_accel",
+            "kinematics.constraint_uniform_velocity",
+            "structural.state_segment_link_x",
+        ),
+    ),
+
     "constant_acceleration": RegimeRuleEffect(
         includes=(
             "kinematics.velocity_x",
@@ -54,6 +63,9 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
             "structural.segment_time_composition",
             "structural.segment_dx_composition",
             "structural.segment_dy_composition",
+            "dynamics.newton_x",
+            "dynamics.weight_magnitude",
+            "kinematics.constraint_net_equals_applied",
         ),
     ),
 

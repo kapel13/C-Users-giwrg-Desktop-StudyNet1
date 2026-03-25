@@ -7,6 +7,7 @@ from enum import Enum
 from pathlib import Path
 import sys
 from typing import Any
+from collections import Counter
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(PROJECT_ROOT) not in sys.path:
@@ -35,6 +36,7 @@ from prototype_v2.submission_evaluation.application.use_cases.evaluate_submissio
 
 _MODE_FIXTURE = "Standard exercise"
 _MODE_CUSTOM = "Custom teacher statement"
+_MAX_PATH_OPTIONS = (20, 80, 240, 560, 1250, 3000, 40000)
 
 
 def _jsonable(value: Any) -> Any:
@@ -77,21 +79,65 @@ def _exercise_context(exercise: ExerciseDefinition) -> ExerciseContext:
     )
 
 
-def _teacher_path_rows(result: TeacherPathGenerationResult) -> list[dict[str, Any]]:
+def _teacher_path_rows(
+    result: TeacherPathGenerationResult,
+    *,
+    include_signature: bool = True,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for preview in result.path_previews:
-        signature = ""
-        if result.path_tree is not None and preview.index - 1 < len(result.path_tree.paths):
-            signature = result.path_tree.paths[preview.index - 1].signature
-        rows.append(
-            {
-                "index": preview.index,
-                "step_count": preview.step_count,
-                "summary": preview.summary,
-                "signature": signature,
-            }
-        )
+        row = {
+            "index": preview.index,
+            "step_count": preview.step_count,
+            "summary": preview.summary,
+        }
+        if include_signature:
+            signature = ""
+            if result.path_tree is not None and preview.index - 1 < len(result.path_tree.paths):
+                signature = result.path_tree.paths[preview.index - 1].signature
+            row["signature"] = signature
+        rows.append(row)
     return rows
+
+
+def _format_goal_value(value: float | None) -> str:
+    if value is None:
+        return "unknown"
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:.6g}"
+
+
+def _path_goal_value(path: Any, goal: Any, givens: dict[Any, float] | None = None) -> float | None:
+    for step in reversed(path.steps):
+        if step.produced == goal:
+            return step.produced_value
+    if givens is not None and goal in givens:
+        return givens[goal]
+    return None
+
+
+def _teacher_goal_result_rows(
+    result: TeacherPathGenerationResult,
+    goal: Any,
+    *,
+    givens: dict[Any, float] | None = None,
+) -> list[dict[str, Any]]:
+    if result.path_tree is None:
+        return []
+
+    counter: Counter[str] = Counter()
+    for path in result.path_tree.paths:
+        counter[_format_goal_value(_path_goal_value(path, goal, givens))] += 1
+
+    ordered = sorted(counter.items(), key=lambda item: (-item[1], item[0]))
+    return [
+        {
+            "goal_value": goal_value,
+            "path_count": count,
+        }
+        for goal_value, count in ordered
+    ]
 
 
 def _symbol_hint_rows(symbols: tuple[Any, ...]) -> list[dict[str, Any]]:
@@ -121,7 +167,33 @@ def _scenario_hint_payload(scenario: Any) -> dict[str, Any]:
         "body_count": scenario.body_count,
         "phase_count": scenario.phase_count,
         "used_registered_shape": scenario.used_registered_shape,
+        "regime_segments_used": scenario.regime_segments_used,
     }
+
+
+def _phase_event_rows(phase_events: tuple[Any, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "phase_id": event.phase_id,
+            "event": event.event,
+        }
+        for event in phase_events
+    ]
+
+
+def _regime_segment_rows(regime_segments: tuple[Any, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "from_phase": segment.from_phase,
+            "to_phase": segment.to_phase,
+            "tags": ", ".join(segment.tags),
+        }
+        for segment in regime_segments
+    ]
+
+
+def _rule_family_rows(families: tuple[str, ...]) -> list[dict[str, Any]]:
+    return [{"rule_family": family} for family in families]
 
 
 def _prepared_context_payload(path_preparation: Any) -> dict[str, Any] | None:
@@ -145,6 +217,26 @@ def _prepared_exercise_payload(path_preparation: Any) -> dict[str, Any] | None:
         "goal": exercise.goal.render(),
         "givens": {ref.render(): value for ref, value in exercise.givens.items()},
     }
+
+
+def _prepared_given_rows(path_preparation: Any) -> list[dict[str, Any]]:
+    exercise = path_preparation.prepared_exercise
+    if exercise is None:
+        return []
+    return [
+        {
+            "quantity": ref.render(),
+            "value": value,
+        }
+        for ref, value in exercise.givens.items()
+    ]
+
+
+def _prepared_rule_family_rows(path_preparation: Any) -> list[dict[str, Any]]:
+    exercise = path_preparation.prepared_exercise
+    if exercise is None:
+        return []
+    return _rule_family_rows(exercise.active_rule_families)
 
 
 def _field_name_rows(values: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -293,12 +385,17 @@ def _render_teacher_fixture_result(
 
     st.write("Path-space summary")
     st.table(_teacher_metric_rows(teacher_paths))
+    goal_result_rows = _teacher_goal_result_rows(
+        teacher_paths,
+        exercise.goal,
+        givens=exercise.givens,
+    )
+    if goal_result_rows:
+        st.write("Goal result distribution")
+        st.table(goal_result_rows)
     if teacher_paths.issues:
         st.write("Teacher path issues")
         st.table(_teacher_issue_rows(teacher_paths))
-    if teacher_paths.path_previews:
-        st.write("Teacher path previews")
-        st.table(_teacher_path_rows(teacher_paths))
     _render_teacher_path_details(teacher_paths)
 
 
@@ -315,12 +412,19 @@ def _render_teacher_custom_result(result: TeacherStatementPathFlowResult) -> Non
 
     st.write("Path-space summary")
     st.table(_teacher_metric_rows(result.teacher_paths))
+    prepared_exercise = result.ingestion.path_preparation.prepared_exercise
+    if prepared_exercise is not None:
+        goal_result_rows = _teacher_goal_result_rows(
+            result.teacher_paths,
+            prepared_exercise.goal,
+            givens=prepared_exercise.givens,
+        )
+        if goal_result_rows:
+            st.write("Goal result distribution")
+            st.table(goal_result_rows)
     if result.teacher_paths.issues:
         st.write("Teacher path issues")
         st.table(_teacher_issue_rows(result.teacher_paths))
-    if result.teacher_paths.path_previews:
-        st.write("Teacher path previews")
-        st.table(_teacher_path_rows(result.teacher_paths))
     _render_teacher_path_details(result.teacher_paths)
 
 
@@ -333,6 +437,7 @@ def _render_llm_result(
         return
 
     scenario = teacher_flow.ingestion.extraction_snapshot.scenario
+    snapshot = teacher_flow.ingestion.extraction_snapshot
     path_preparation = teacher_flow.ingestion.path_preparation
 
     st.write(
@@ -352,49 +457,72 @@ def _render_llm_result(
         "Scenario",
         scenario.resolved_scenario_id or scenario.raw_scenario_id or "-",
     )
-    col4.metric("Phases", scenario.phase_count)
+    col4.metric("Checkpoints", len(snapshot.phase_events) or scenario.phase_count)
 
     st.write("Scenario resolution")
     st.table([_scenario_hint_payload(scenario)])
 
-    st.write("Extracted givens")
-    given_rows = _symbol_hint_rows(teacher_flow.ingestion.extraction_snapshot.givens)
+    col_left, col_right = st.columns(2)
+    with col_left:
+        st.write("Checkpoint events")
+        phase_rows = _phase_event_rows(snapshot.phase_events)
+        if phase_rows:
+            st.table(phase_rows)
+        else:
+            st.info("No checkpoint events were extracted.")
+    with col_right:
+        st.write("Regime segments")
+        regime_rows = _regime_segment_rows(snapshot.regime_segments)
+        if regime_rows:
+            st.table(regime_rows)
+        else:
+            st.info("No regime segments were extracted.")
+
+    st.write("Rule families derived from regimes")
+    derived_family_rows = _rule_family_rows(snapshot.regime_derived_families)
+    if derived_family_rows:
+        st.table(derived_family_rows)
+    else:
+        st.info("No regime-derived rule families are available.")
+
+    st.write("Extracted and normalized givens")
+    given_rows = _symbol_hint_rows(snapshot.givens)
     if given_rows:
         st.table(given_rows)
     else:
         st.info("No givens were extracted.")
 
     st.write("Extracted goal")
-    goal_rows = _single_symbol_row(teacher_flow.ingestion.extraction_snapshot.goal)
+    goal_rows = _single_symbol_row(snapshot.goal)
     if goal_rows:
         st.table(goal_rows)
     else:
         st.info("No explicit goal was extracted.")
 
-    st.write("Exercise candidate")
-    st.write(
-        {
-            "resolved_scenario_id": teacher_flow.ingestion.exercise_candidate.scenario.resolved_scenario_id,
-            "body_count": teacher_flow.ingestion.exercise_candidate.scenario.body_count,
-            "phase_count": teacher_flow.ingestion.exercise_candidate.scenario.phase_count,
-        }
-    )
-    candidate_given_rows = _symbol_hint_rows(teacher_flow.ingestion.exercise_candidate.givens)
-    if candidate_given_rows:
-        st.table(candidate_given_rows)
-    else:
-        st.info("No candidate givens are available.")
+    with st.expander("Exercise candidate", expanded=False):
+        st.write(
+            {
+                "resolved_scenario_id": teacher_flow.ingestion.exercise_candidate.scenario.resolved_scenario_id,
+                "body_count": teacher_flow.ingestion.exercise_candidate.scenario.body_count,
+                "phase_count": teacher_flow.ingestion.exercise_candidate.scenario.phase_count,
+            }
+        )
+        candidate_given_rows = _symbol_hint_rows(teacher_flow.ingestion.exercise_candidate.givens)
+        if candidate_given_rows:
+            st.table(candidate_given_rows)
+        else:
+            st.info("No candidate givens are available.")
 
-    candidate_goal_rows = _single_symbol_row(teacher_flow.ingestion.exercise_candidate.goal)
-    if candidate_goal_rows:
-        st.write("Candidate goal")
-        st.table(candidate_goal_rows)
-    if teacher_flow.ingestion.exercise_candidate.missing_fields:
-        st.write("Missing candidate fields")
-        st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.missing_fields))
-    if teacher_flow.ingestion.exercise_candidate.unresolved_fields:
-        st.write("Unresolved candidate fields")
-        st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.unresolved_fields))
+        candidate_goal_rows = _single_symbol_row(teacher_flow.ingestion.exercise_candidate.goal)
+        if candidate_goal_rows:
+            st.write("Candidate goal")
+            st.table(candidate_goal_rows)
+        if teacher_flow.ingestion.exercise_candidate.missing_fields:
+            st.write("Missing candidate fields")
+            st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.missing_fields))
+        if teacher_flow.ingestion.exercise_candidate.unresolved_fields:
+            st.write("Unresolved candidate fields")
+            st.table(_field_name_rows(teacher_flow.ingestion.exercise_candidate.unresolved_fields))
 
     st.write("Prepared downstream input")
     st.write({"summary": path_preparation.summary})
@@ -405,7 +533,24 @@ def _render_llm_result(
     prepared_exercise = _prepared_exercise_payload(path_preparation)
     if prepared_exercise is not None:
         st.write("Prepared exercise")
-        st.write(prepared_exercise)
+        st.table(
+            [
+                {
+                    "exercise_id": prepared_exercise["exercise_id"],
+                    "title": prepared_exercise["title"],
+                    "scenario_id": prepared_exercise["scenario_id"],
+                    "goal": prepared_exercise["goal"],
+                }
+            ]
+        )
+        prepared_given_rows = _prepared_given_rows(path_preparation)
+        if prepared_given_rows:
+            st.write("Prepared givens")
+            st.table(prepared_given_rows)
+        prepared_family_rows = _prepared_rule_family_rows(path_preparation)
+        if prepared_family_rows:
+            st.write("Prepared rule families")
+            st.table(prepared_family_rows)
     if path_preparation.blocking_fields:
         st.write("Blocking fields")
         st.table(_field_name_rows(path_preparation.blocking_fields))
@@ -496,6 +641,11 @@ def main() -> None:
         selected_label: str | None = None
         teacher_statement = ""
         disable_scenario_limitation = False
+        teacher_max_paths = st.selectbox(
+            "Teacher max paths",
+            _MAX_PATH_OPTIONS,
+            index=_MAX_PATH_OPTIONS.index(80),
+        )
 
         if mode == _MODE_FIXTURE:
             selected_label = st.selectbox("Standard exercise", labels)
@@ -530,12 +680,16 @@ def main() -> None:
 
     if mode == _MODE_FIXTURE:
         fixture_exercise = fixture_options[selected_label]
-        teacher_paths = generate_teacher_paths(fixture_exercise)
+        teacher_paths = generate_teacher_paths(
+            fixture_exercise,
+            max_paths=teacher_max_paths,
+        )
         evaluation_exercise = fixture_exercise
     else:
         teacher_flow = generate_teacher_paths_from_live_statement(
             teacher_statement,
             restrict_to_registered_scenarios=not disable_scenario_limitation,
+            max_paths=teacher_max_paths,
         )
         teacher_paths = teacher_flow.teacher_paths
         evaluation_exercise = teacher_flow.ingestion.path_preparation.prepared_exercise

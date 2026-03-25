@@ -12,7 +12,7 @@ from prototype_v2.path_discovery.application.dto import (
 from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
     generate_teacher_paths,
 )
-from prototype_v2.subject_modules.physics.domain.quantities import segment, state
+from prototype_v2.subject_modules.physics.domain.quantities import gravity, segment, state
 
 
 def test_generate_teacher_paths_returns_ready_result_with_paths():
@@ -107,3 +107,25 @@ def test_generate_teacher_paths_marks_weak_preparation_as_review_needed():
     assert result.is_usable is True
     assert result.requires_review is True
     assert any(issue.code == "weak_preparation" for issue in result.issues)
+
+
+def test_generate_teacher_paths_supports_horizontal_launch_speed_magnitude_goal():
+    exercise = ExerciseDefinition(
+        id="horizontal_launch_find_vm_review",
+        title="Horizontal launch: find impact speed magnitude when time is given",
+        scenario_id="horizontal_launch",
+        givens={
+            state("vx", "p0", 1): 12.0,
+            state("vy", "p0", 1): 0.0,
+            segment("dt", "p0", "p1", 1): 7.0,
+            gravity(): 10.0,
+        },
+        goal=state("vm", "p1", 1),
+    )
+
+    result = generate_teacher_paths(exercise)
+
+    assert result.has_paths is True
+    assert result.path_count > 0
+    assert result.is_usable is True
+    assert all(issue.code != "no_paths_generated" for issue in result.issues)

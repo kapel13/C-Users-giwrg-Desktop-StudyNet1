@@ -85,3 +85,28 @@ def test_horizontal_launch_can_solve_vertical_velocity_when_time_is_given():
         " -> hlaunch_constraint_vy0_zero_p0"
         " -> proj_vel_update_y_p0_p1"
     ) in {path.signature for path in tree.paths}
+
+
+def test_horizontal_launch_can_solve_final_speed_magnitude_when_time_is_given():
+    exercise = ExerciseDefinition(
+        id="horizontal_launch_find_vm_review",
+        title="Horizontal launch: find impact speed magnitude when time is given",
+        scenario_id="horizontal_launch",
+        givens={
+            state("vx", "p0", 1): 12.0,
+            state("vy", "p0", 1): 0.0,
+            segment("dt", "p0", "p1", 1): 7.0,
+            gravity(): 10.0,
+        },
+        goal=state("vm", "p1", 1),
+    )
+
+    tree = discover_paths(exercise, horizontal_launch_rules())
+
+    assert (
+        "hlaunch_constraint_ax_zero_p0_p1"
+        " -> hlaunch_constraint_ay_free_flight_p0_p1"
+        " -> kin_vel_x_solve_vx_p1"
+        " -> proj_vel_update_y_p0_p1"
+        " -> proj_vmag_comp_p1"
+    ) in {path.signature for path in tree.paths}

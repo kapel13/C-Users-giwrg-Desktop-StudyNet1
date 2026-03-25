@@ -223,7 +223,7 @@ def build_quantity_ref(
 
     # ── Incompatible symbol/scope combinations ──
     _STATE_ONLY_SYMBOLS = frozenset({"vx", "vy", "vm", "x", "y", "th", "theta", "y0", "x0", "v0"})
-    _SEGMENT_ONLY_SYMBOLS = frozenset({"dt", "dx", "dy", "ax", "ay", "am"})
+    _SEGMENT_ONLY_SYMBOLS = frozenset({"dt", "dx", "dy", "ax", "ay", "am", "fx", "fnx", "fny", "w"})
 
     if kind == "state" and canonical in _SEGMENT_ONLY_SYMBOLS:
         return ScopedBuildResult(issue=IngestionIssue(

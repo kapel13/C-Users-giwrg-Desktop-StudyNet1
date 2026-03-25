@@ -49,7 +49,16 @@ _SCOPED_QUANTITY_SCHEMA = {
         "value": {"type": ["number", "null"]},
         "unit": {"type": "string"},
     },
-    "required": ["symbol", "scope_kind"],
+    "required": [
+        "symbol",
+        "scope_kind",
+        "phase",
+        "from_phase",
+        "to_phase",
+        "body",
+        "value",
+        "unit",
+    ],
     "additionalProperties": False,
 }
 
