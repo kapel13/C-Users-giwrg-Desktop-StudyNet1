@@ -715,18 +715,13 @@ def test_ingest_multi_segment_uses_local_regime_tags():
 
 
 # ═══════════════════════════════════════════════════════════════════
-# Νέα tests — Cycle 2: Scoped quantities, regime segments, review fixes
+# Tests — scoped_path_used tracking
 # ═══════════════════════════════════════════════════════════════════
 
-import json
 
-
-# ── Test: Parser αναγνωρίζει νέο format ──
-
-def test_response_parser_handles_new_scoped_format():
-    extraction = parse_statement_extraction_json(json.dumps({
-        "scenario_id": "horizontal_launch",
-        "body_count": 1,
+def test_scoped_path_used_flag_is_true_for_new_format():
+    payload = json.dumps({
+        "scenario_id": "horizontal_launch", "body_count": 1,
         "phase_events": [
             {"phase_id": "p0", "event": "launch"},
             {"phase_id": "p1", "event": "impact"},
@@ -745,230 +740,90 @@ def test_response_parser_handles_new_scoped_format():
             "symbol": "dt", "scope_kind": "segment",
             "from_phase": "p0", "to_phase": "p1", "body": 1,
         },
-    }))
-
-    assert len(extraction.phase_events) == 2
-    assert extraction.phase_events[0].phase_id == "p0"
-    assert extraction.phase_events[0].event == "launch"
-
-    assert len(extraction.regime_segments) == 1
-    assert extraction.regime_segments[0].tags == (
-        "free_flight", "constant_acceleration",
-    )
-
-    assert len(extraction.scoped_givens) == 2
-    assert extraction.scoped_givens[0].scope_kind == "state"
-    assert extraction.scoped_givens[0].phase == "p0"
-
-    assert extraction.scoped_goal is not None
-    assert extraction.scoped_goal.scope_kind == "segment"
-    assert extraction.scoped_goal.from_phase == "p0"
-    assert extraction.scoped_goal.to_phase == "p1"
-
-    # Legacy fields still populated for backward compat
-    assert extraction.givens == ("y0", "g")
-    assert extraction.goal == "dt"
-    assert extraction.phase_count == 2
+    })
+    result = ingest_exercise_statement("HL scoped.", payload)
+    assert result.path_preparation.scoped_path_used is True
 
 
-# ── Test: Parser backward compatible with legacy format ──
-
-def test_response_parser_still_handles_legacy_format():
-    extraction = parse_statement_extraction_json(
+def test_scoped_path_used_flag_is_false_for_legacy_format():
+    result = ingest_exercise_statement(
+        "HL legacy.",
         '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
-        '"givens":[{"symbol":"y0","value":20,"unit":"m"}],"goal":"t"}'
+        '"givens":[{"symbol":"y0","value":20,"unit":"m"},'
+        '{"symbol":"g","value":10,"unit":"m/s^2"}],"goal":"t"}'
+    )
+    assert result.path_preparation.scoped_path_used is False
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — raw_extraction_payload tracking
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_ingestion_result_stores_raw_extraction_payload():
+    payload = (
+        '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
+        '"givens":[{"symbol":"y0","value":20,"unit":"m"},'
+        '{"symbol":"g","value":10,"unit":"m/s^2"}],"goal":"t"}'
+    )
+    result = ingest_exercise_statement("HL.", payload)
+    assert result.raw_extraction_payload == payload
+
+
+def test_ingestion_result_stores_raw_payload_on_parse_failure():
+    result = ingest_exercise_statement("Broken.", "not-json")
+    assert result.raw_extraction_payload == "not-json"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — Dynamic ScenarioDef
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_dynamic_scenario_created_when_no_registered_scenario_matches():
+    """When the LLM returns an unknown scenario_id but provides phase_events
+    and regime_segments, a dynamic ScenarioDef should be built."""
+    payload = json.dumps({
+        "scenario_id": "custom_vertical_drop",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "release"},
+            {"phase_id": "p1", "event": "impact"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["free_flight"]},
+        ],
+        "givens": [
+            {"symbol": "y0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 20, "unit": "m"},
+            {"symbol": "g", "scope_kind": "global",
+             "value": 10, "unit": "m/s^2"},
+        ],
+        "goal": {
+            "symbol": "dt", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "A body is dropped from 20 m. g = 10. Find t.",
+        payload,
     )
 
-    assert extraction.phase_events == ()
-    assert extraction.regime_segments == ()
-    assert extraction.scoped_givens == ()
-    assert extraction.scoped_goal is None
-    assert extraction.givens == ("y0",)
-    assert extraction.goal == "t"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise.scenario_override is not None
+    assert exercise.scenario_override.id == "_dynamic"
+    assert exercise.scenario_id == "_dynamic"
+    assert exercise.goal.render() == "dt_p0_p1_b1"
+    assert result.path_preparation.scoped_path_used is True
+    assert result.outcome_code in {"usable", "weak"}
 
 
-# ── Test: Regime tag resolution ──
-
-def test_regime_segments_resolve_to_allowed_rule_families():
-    from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
-        resolve_rule_families_from_segments,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementRegimeSegment,
-    )
-
-    segments = (
-        StatementRegimeSegment("p0", "p1",
-            ("free_flight", "constant_acceleration")),
-    )
-    families = resolve_rule_families_from_segments(segments)
-
-    assert "projectile.constraint_horizontal_free_flight" in families
-    assert "kinematics.velocity_x" in families
-    assert "dynamics.friction" not in families
-
-
-# ── Test: Excludes work ──
-
-def test_regime_excludes_override_includes():
-    from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
-        resolve_rule_families_from_segments,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementRegimeSegment,
-    )
-
-    segments = (
-        StatementRegimeSegment("p0", "p1",
-            ("rough_surface", "no_friction")),
-    )
-    families = resolve_rule_families_from_segments(segments)
-
-    # no_friction excludes dynamics.friction
-    assert "dynamics.friction" not in families
-    # rough_surface includes dynamics.newton_x
-    assert "dynamics.newton_x" in families
-
-
-# ── Test: Scoped quantity builder — state ──
-
-def test_scoped_quantity_builder_state():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="vy", scope_kind="state",
-        phase="p1", body=1,
-    )
-    result = build_quantity_ref(sq)
-
-    assert result.ok
-    assert result.ref is not None
-    assert result.ref.render() == "vy_p1_b1"
-
-
-def test_scoped_quantity_builder_segment():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="dt", scope_kind="segment",
-        from_phase="p0", to_phase="p1", body=1,
-    )
-    result = build_quantity_ref(sq)
-
-    assert result.ok
-    assert result.ref.render() == "dt_p0_p1_b1"
-
-
-def test_scoped_quantity_builder_global_gravity():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(symbol="g", scope_kind="global")
-    result = build_quantity_ref(sq)
-
-    assert result.ok
-    assert result.ref.render() == "g"
-
-
-# ── Test: Structured issues on malformed scope ──
-
-def test_scoped_quantity_builder_missing_phase_returns_issue():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="vy", scope_kind="state",
-        # phase is missing!
-        body=1,
-    )
-    result = build_quantity_ref(sq)
-
-    assert not result.ok
-    assert result.issue is not None
-    assert result.issue.code == "missing_phase_binding"
-
-
-def test_scoped_quantity_builder_unknown_scope_kind_returns_issue():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="x", scope_kind="invented",
-        phase="p0", body=1,
-    )
-    result = build_quantity_ref(sq)
-
-    assert not result.ok
-    assert result.issue.code == "invalid_scope_shape"
-
-
-# ── Test: Two-tier canonicalization ──
-
-def test_scoped_quantity_builder_canonicalizes_v0_to_vm_in_2d_context():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="v0", scope_kind="state",
-        phase="p0", body=1,
-    )
-    result = build_quantity_ref(
-        sq, regime_tags=frozenset({"free_flight"}),
-    )
-
-    assert result.ok
-    assert result.ref.render() == "vm_p0_b1"
-
-
-def test_scoped_quantity_builder_canonicalizes_v0_to_vx_in_1d_context():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="v0", scope_kind="state",
-        phase="p0", body=1,
-    )
-    result = build_quantity_ref(
-        sq, regime_tags=frozenset({"constant_acceleration"}),
-    )
-
-    assert result.ok
-    assert result.ref.render() == "vx_p0_b1"
-
-
-# ── Test: Full ingest with new format ──
-
-def test_ingest_exercise_statement_with_new_scoped_format():
+def test_dynamic_scenario_not_used_when_registered_scenario_exists():
+    """When the scenario_id matches a registered scenario, no dynamic
+    ScenarioDef should be created even if phase_events are present."""
     payload = json.dumps({
         "scenario_id": "horizontal_launch",
         "body_count": 1,
@@ -993,159 +848,107 @@ def test_ingest_exercise_statement_with_new_scoped_format():
     })
 
     result = ingest_exercise_statement(
-        "A body is launched horizontally from 20 m. g = 10. Find t.",
+        "A body launched horizontally from 20 m. g = 10. Find t.",
         payload,
     )
 
-    assert result.outcome_code == "usable"
-    assert result.path_preparation.has_prepared_exercise is True
     exercise = result.path_preparation.prepared_exercise
-    assert exercise.goal.render() == "dt_p0_p1_b1"
-    assert {
-        ref.render(): val
-        for ref, val in exercise.givens.items()
-    } == {"y_p0_b1": 20.0, "g": 10.0}
+    assert exercise is not None
+    assert exercise.scenario_override is None
+    assert exercise.scenario_id == "horizontal_launch"
 
 
-# ── Test: Unknown regime tag produces issue ──
+def test_build_dynamic_scenario_def_from_extraction_data():
+    """Unit test for build_dynamic_scenario_def."""
+    from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
+        build_dynamic_scenario_def,
+    )
+    from prototype_v2.llm_ingestion.engine.response_parser import (
+        StatementPhaseEvent,
+        StatementRegimeSegment,
+    )
 
-def test_ingest_reports_unknown_regime_tag():
+    events = (
+        StatementPhaseEvent("p0", "launch"),
+        StatementPhaseEvent("p1", "impact"),
+    )
+    segments = (
+        StatementRegimeSegment("p0", "p1", ("free_flight",)),
+    )
+
+    scenario = build_dynamic_scenario_def(events, segments, body_count=1)
+
+    assert scenario.id == "_dynamic"
+    assert scenario.phase_ids == ("p0", "p1")
+    assert scenario.body_count == 1
+    assert "projectile.constraint_vertical_free_flight" in scenario.allowed_rule_families
+    assert "structural.state_segment_link_x" in scenario.allowed_rule_families
+    assert "structural.state_segment_link_y" in scenario.allowed_rule_families
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — Dynamic scenario teacher path generation
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_dynamic_scenario_generates_teacher_paths():
+    """A dynamic scenario exercise should produce teacher paths
+    using all_physics_rules filtered by active_rule_families."""
+    from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
+        generate_teacher_paths,
+    )
+
     payload = json.dumps({
-        "scenario_id": "horizontal_launch",
+        "scenario_id": "",
         "body_count": 1,
         "phase_events": [
             {"phase_id": "p0", "event": "launch"},
-            {"phase_id": "p1", "event": "impact"},
+            {"phase_id": "p1", "event": "after_given_time"},
         ],
         "regime_segments": [
             {"from_phase": "p0", "to_phase": "p1",
-             "tags": ["free_flight", "invented_tag"]},
+             "tags": ["constant_acceleration"]},
         ],
         "givens": [
-            {"symbol": "y0", "scope_kind": "state", "phase": "p0",
-             "body": 1, "value": 20, "unit": "m"},
-            {"symbol": "g", "scope_kind": "global",
-             "value": 10, "unit": "m/s^2"},
-        ],
-        "goal": {
-            "symbol": "dt", "scope_kind": "segment",
-            "from_phase": "p0", "to_phase": "p1", "body": 1,
-        },
-    })
-
-    result = ingest_exercise_statement(
-        "Horizontal launch with unknown tag.",
-        payload,
-    )
-
-    issue_codes = tuple(i.code for i in result.issues)
-    assert "unknown_regime_tag" in issue_codes
-
-
-# ── Test: Legacy tests δεν σπάνε ──
-
-def test_legacy_ingest_still_works_with_old_format():
-    """Existing tests keep passing with the old payload format."""
-    result = ingest_exercise_statement(
-        "A horizontal launch starts from height 20 m with g = 10 m/s^2.",
-        (
-            '{"scenario_id":"horizontal_launch","body_count":1,"phase_count":2,'
-            '"givens":[{"symbol":"y0","value":20,"unit":"m"},'
-            '{"symbol":"g","value":10,"unit":"m/s^2"}],"goal":"t"}'
-        ),
-    )
-
-    assert result.outcome_code == "usable"
-    assert result.path_preparation.has_prepared_exercise is True
-    exercise = result.path_preparation.prepared_exercise
-    assert exercise.goal.render() == "dt_p0_p1_b1"
-
-
-# ── Test: Ambiguous symbol without regime context ──
-
-def test_scoped_quantity_builder_ambiguous_symbol_without_context():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="v0", scope_kind="state",
-        phase="p0", body=1,
-    )
-    # No regime tags → ambiguous
-    result = build_quantity_ref(sq, regime_tags=frozenset())
-
-    assert not result.ok
-    assert result.issue is not None
-    assert result.issue.code == "ambiguous_symbol"
-
-
-# ── Test: Unrecognized global quantity ──
-
-def test_scoped_quantity_builder_rejects_unknown_global():
-    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
-        build_quantity_ref,
-    )
-    from prototype_v2.llm_ingestion.engine.response_parser import (
-        StatementScopedQuantity,
-    )
-
-    sq = StatementScopedQuantity(
-        symbol="k", scope_kind="global",
-    )
-    result = build_quantity_ref(sq)
-
-    assert not result.ok
-    assert result.issue is not None
-    assert result.issue.code == "unrecognized_global_quantity"
-
-
-# ── Test: Local regime context — multi-segment exercise ──
-
-def test_ingest_multi_segment_uses_local_regime_tags():
-    """In a free_flight→rough_surface exercise, v0 in the second
-    segment should NOT be canonicalized as vm (which would happen
-    if global tags leaked across segments)."""
-    payload = json.dumps({
-        "scenario_id": "horizontal_launch",
-        "body_count": 1,
-        "phase_events": [
-            {"phase_id": "p0", "event": "launch"},
-            {"phase_id": "p1", "event": "impact"},
-            {"phase_id": "p2", "event": "contact_end"},
-        ],
-        "regime_segments": [
-            {"from_phase": "p0", "to_phase": "p1",
-             "tags": ["free_flight", "constant_acceleration"]},
-            {"from_phase": "p1", "to_phase": "p2",
-             "tags": ["contact", "rough_surface"]},
-        ],
-        "givens": [
-            {"symbol": "y0", "scope_kind": "state", "phase": "p0",
-             "body": 1, "value": 20, "unit": "m"},
-            {"symbol": "g", "scope_kind": "global",
-             "value": 10, "unit": "m/s^2"},
-            {"symbol": "vx", "scope_kind": "state", "phase": "p1",
-             "body": 1, "value": 5, "unit": "m/s"},
+            {"symbol": "v0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 0, "unit": "m/s"},
+            {"symbol": "a", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 5, "unit": "m/s^2"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "s"},
         ],
         "goal": {
             "symbol": "dx", "scope_kind": "segment",
-            "from_phase": "p1", "to_phase": "p2", "body": 1,
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
         },
     })
 
     result = ingest_exercise_statement(
-        "A body launched from 20m lands on rough surface.",
+        "A body starts from rest, accelerates at 5 m/s^2 for 10 s. Find dx.",
         payload,
     )
 
-    # vx at p1 should remain vx (not be overridden to vm by
-    # the free_flight tag of the first segment)
-    if result.path_preparation.has_prepared_exercise:
-        exercise = result.path_preparation.prepared_exercise
-        rendered = {ref.render() for ref in exercise.givens}
-        assert "vx_p1_b1" in rendered
-        assert "vm_p1_b1" not in rendered
+    assert result.path_preparation.has_prepared_exercise
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise.scenario_id == "_dynamic"
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+    assert teacher_paths.path_count > 0
+
+
+def test_all_physics_rules_includes_kinematics_and_structural():
+    from prototype_v2.subject_modules.physics.domain.skill_rules import (
+        all_physics_rules,
+    )
+
+    rules = all_physics_rules(("p0", "p1", "p2"))
+    families = {rule.family for rule in rules}
+
+    # Should include kinematics
+    assert "kinematics.velocity_x" in families
+    assert "kinematics.displacement_x" in families
+    # Should include structural
+    assert "structural.state_segment_link_x" in families
+    # Should include dynamics
+    assert "dynamics.newton_x" in families

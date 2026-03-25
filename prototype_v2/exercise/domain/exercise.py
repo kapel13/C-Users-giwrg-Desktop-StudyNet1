@@ -21,6 +21,7 @@ class ExerciseDefinition:
     goal: QuantityRef
     expected_value: float | None = None
     allowed_rule_families: tuple[str, ...] = field(default_factory=tuple)
+    scenario_override: ScenarioDef | None = None
 
     def __post_init__(self) -> None:
         scenario = self.scenario
@@ -48,6 +49,8 @@ class ExerciseDefinition:
 
     @property
     def scenario(self) -> ScenarioDef:
+        if self.scenario_override is not None:
+            return self.scenario_override
         return resolve_scenario(self.scenario_id)
 
     @property

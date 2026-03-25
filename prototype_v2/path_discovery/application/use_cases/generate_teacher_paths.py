@@ -11,7 +11,10 @@ from prototype_v2.path_discovery.application.dto import (
     TeacherPathPreview,
 )
 from prototype_v2.path_discovery.engine.discovery_engine import DiscoveryConfig, discover_paths
-from prototype_v2.subject_modules.physics.domain.skill_rules import rules_for_scenario
+from prototype_v2.subject_modules.physics.domain.skill_rules import (
+    all_physics_rules,
+    rules_for_scenario,
+)
 
 _CONTRACT_VERSION = "teacher_path_generation.v1"
 
@@ -171,7 +174,10 @@ def generate_teacher_paths(
         )
 
     config = DiscoveryConfig(max_depth=resolved_max_depth, max_paths=resolved_max_paths)
-    rules = rules_for_scenario(exercise.scenario_id)
+    if exercise.scenario_override is not None:
+        rules = all_physics_rules(exercise.scenario_override.phase_ids)
+    else:
+        rules = rules_for_scenario(exercise.scenario_id)
     path_tree = discover_paths(exercise, rules, config=config)
     path_count = len(path_tree.paths)
     was_capped = path_count >= resolved_max_paths

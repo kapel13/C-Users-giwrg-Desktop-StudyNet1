@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from prototype_v2.llm_ingestion.engine.correction_store import (
+    find_relevant_corrections,
+    format_correction_for_prompt,
+)
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS
 
 _ALLOWED_EVENTS = (
@@ -25,6 +29,10 @@ def build_statement_ingestion_prompt(
     statement_text: str,
     *,
     restrict_to_registered_scenarios: bool = True,
+    scenario_hint: str = "",
+    regime_tag_hints: tuple[str, ...] = (),
+    max_corrections: int = 2,
+    correction_store_path: str | None = None,
 ) -> str:
     """Build a strict prompt for extracting physical structure from a statement."""
 
@@ -95,16 +103,16 @@ def build_statement_ingestion_prompt(
         "  - state: a quantity at a specific checkpoint. Needs phase, body.\n"
         "  - segment: a quantity over an interval. Needs from_phase, to_phase, body.\n"
         '  Shape: {{"symbol": "vy", "scope_kind": "state", "phase": "p0", '
-        '"from_phase": "", "to_phase": "", "body": 1, "value": 20, "unit": "m/s"}}\n'
-        '  Shape: {{"symbol": "dt", "scope_kind": "segment", "phase": "", "from_phase": "p0", '
-        '"to_phase": "p1", "body": 1, "value": null, "unit": ""}}\n'
-        '  Shape: {{"symbol": "g", "scope_kind": "global", "phase": "", "from_phase": "", '
-        '"to_phase": "", "body": null, "value": 10, "unit": "m/s^2"}}\n\n'
+        '"body": 1, "value": 20, "unit": "m/s"}}\n'
+        '  Shape: {{"symbol": "dt", "scope_kind": "segment", "from_phase": "p0", '
+        '"to_phase": "p1", "body": 1}}\n'
+        '  Shape: {{"symbol": "g", "scope_kind": "global", '
+        '"value": 10, "unit": "m/s^2"}}\n\n'
 
         "- goal: ONE scoped quantity object describing what the exercise asks to find.\n"
         "  Same scope_kind rules as givens, but without value/unit.\n"
-        '  Shape: {{"symbol": "dt", "scope_kind": "segment", "phase": "", '
-        '"from_phase": "p0", "to_phase": "p2", "body": 1, "value": null, "unit": ""}}\n\n'
+        '  Shape: {{"symbol": "dt", "scope_kind": "segment", '
+        '"from_phase": "p0", "to_phase": "p2", "body": 1}}\n\n'
 
         "=== Extraction rules ===\n\n"
         "- Preserve the teacher-facing symbol text (v0, theta, y0, etc.) — "
@@ -131,12 +139,12 @@ def build_statement_ingestion_prompt(
         '{"from_phase":"p0","to_phase":"p1",'
         '"tags":["free_flight","constant_acceleration"]}],'
         '"givens":['
-        '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,'
         '"value":20,"unit":"m"},'
-        '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,'
+        '{"symbol":"g","scope_kind":"global",'
         '"value":10,"unit":"m/s^2"}],'
-        '"goal":{"symbol":"dt","scope_kind":"segment","phase":"",'
-        '"from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}\n\n'
+        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 2 — Oblique launch full flight (3 phases):\n"
         "Statement: \"A projectile is launched at 20 m/s at 45 degrees. "
@@ -152,14 +160,14 @@ def build_statement_ingestion_prompt(
         '{"from_phase":"p1","to_phase":"p2",'
         '"tags":["free_flight","constant_acceleration"]}],'
         '"givens":['
-        '{"symbol":"v0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
         '"value":20,"unit":"m/s"},'
-        '{"symbol":"theta","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"theta","scope_kind":"state","phase":"p0","body":1,'
         '"value":45,"unit":"deg"},'
-        '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,'
+        '{"symbol":"g","scope_kind":"global",'
         '"value":10,"unit":"m/s^2"}],'
-        '"goal":{"symbol":"dt","scope_kind":"segment","phase":"",'
-        '"from_phase":"p0","to_phase":"p2","body":1,"value":null,"unit":""}}\n\n'
+        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p2","body":1}}\n\n'
 
         "Example 3 — 1D kinematics constant acceleration (2 phases):\n"
         "Statement: \"A car starts from rest and accelerates at 5 m/s^2 "
@@ -172,14 +180,14 @@ def build_statement_ingestion_prompt(
         '{"from_phase":"p0","to_phase":"p1",'
         '"tags":["constant_acceleration"]}],'
         '"givens":['
-        '{"symbol":"v0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
         '"value":0,"unit":"m/s"},'
-        '{"symbol":"a","scope_kind":"segment","phase":"","from_phase":"p0",'
+        '{"symbol":"a","scope_kind":"segment","from_phase":"p0",'
         '"to_phase":"p1","body":1,"value":5,"unit":"m/s^2"},'
-        '{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0",'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
         '"to_phase":"p1","body":1,"value":10,"unit":"s"}],'
-        '"goal":{"symbol":"dx","scope_kind":"segment","phase":"",'
-        '"from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}\n\n'
+        '"goal":{"symbol":"dx","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 4 — 1D uniform motion (constant velocity, 2 phases):\n"
         "Statement: \"A car moves at constant velocity 20 m/s "
@@ -192,12 +200,12 @@ def build_statement_ingestion_prompt(
         '{"from_phase":"p0","to_phase":"p1",'
         '"tags":["uniform_velocity"]}],'
         '"givens":['
-        '{"symbol":"v","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"v","scope_kind":"state","phase":"p0","body":1,'
         '"value":20,"unit":"m/s"},'
-        '{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0",'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
         '"to_phase":"p1","body":1,"value":5,"unit":"s"}],'
-        '"goal":{"symbol":"dx","scope_kind":"segment","phase":"",'
-        '"from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}\n\n'
+        '"goal":{"symbol":"dx","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 5 — Free fall (drop from height, 2 phases):\n"
         "Statement: \"A body is dropped from rest at height 20 m with "
@@ -210,14 +218,45 @@ def build_statement_ingestion_prompt(
         '{"from_phase":"p0","to_phase":"p1",'
         '"tags":["free_flight","constant_acceleration"]}],'
         '"givens":['
-        '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,'
         '"value":20,"unit":"m"},'
-        '{"symbol":"vy0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,'
+        '{"symbol":"vy0","scope_kind":"state","phase":"p0","body":1,'
         '"value":0,"unit":"m/s"},'
-        '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,'
+        '{"symbol":"g","scope_kind":"global",'
         '"value":10,"unit":"m/s^2"}],'
-        '"goal":{"symbol":"dt","scope_kind":"segment","phase":"",'
-        '"from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""}}\n\n'
+        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
+        f"{_build_corrections_section(scenario_hint, regime_tag_hints, max_corrections, correction_store_path)}"
         f"Statement:\n{statement_text.strip()}"
+    )
+
+
+def _build_corrections_section(
+    scenario_hint: str,
+    regime_tag_hints: tuple[str, ...],
+    max_corrections: int,
+    correction_store_path: str | None,
+) -> str:
+    """Build the dynamic corrections section, or empty string if none apply."""
+    if max_corrections <= 0:
+        return ""
+
+    relevant = find_relevant_corrections(
+        scenario_id=scenario_hint,
+        regime_tags=regime_tag_hints,
+        max_results=max_corrections,
+        store_path=correction_store_path,
+    )
+    if not relevant:
+        return ""
+
+    correction_blocks = "\n\n".join(
+        format_correction_for_prompt(c) for c in relevant
+    )
+    return (
+        "=== Common mistakes to avoid ===\n\n"
+        "The following are real mistakes from previous extractions. "
+        "Study them and avoid making the same errors.\n\n"
+        f"{correction_blocks}\n\n"
     )

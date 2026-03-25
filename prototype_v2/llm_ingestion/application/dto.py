@@ -77,6 +77,7 @@ class PathPreparation:
     prepared_exercise: ExerciseDefinition | None = None
     blocking_fields: tuple[str, ...] = field(default_factory=tuple)
     warning_codes: tuple[str, ...] = field(default_factory=tuple)
+    scoped_path_used: bool = False
 
     @property
     def has_prepared_exercise(self) -> bool:
@@ -94,6 +95,7 @@ class TeacherStatementIngestionResult:
     extraction_snapshot: StatementExtractionSnapshot
     exercise_candidate: ExerciseCandidate
     path_preparation: PathPreparation
+    raw_extraction_payload: str = ""
     issues: tuple[IngestionIssue, ...] = field(default_factory=tuple)
 
     @property

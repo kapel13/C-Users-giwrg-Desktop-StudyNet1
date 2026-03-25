@@ -180,6 +180,50 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def all_physics_rules(
+    phase_ids: tuple[str, ...],
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Return ALL physics rule variants for arbitrary phase structures.
+
+    Used for dynamic scenarios where no registered scenario exists.
+    Generates rules from every available rule generator using the given
+    phase_ids. The discovery engine's active_rule_families filter will
+    select only the rules whose families are allowed by the regime tags.
+
+    This is intentionally over-generous — it includes rules that may not
+    apply. That's fine because:
+    1. The discovery engine skips rules whose family is not in active_rule_families
+    2. Rules that don't match the state simply won't fire
+    """
+    rules: list[RuleVariant] = []
+
+    # Structural rules (work for any phase structure)
+    rules.extend(structural_segment_composition_rules(phase_ids, body))
+    rules.extend(state_segment_linking_rules(phase_ids, body))
+
+    # Kinematics rules
+    rules.extend(kinematics_1d_const_accel_core_laws(body))
+    rules.extend(kinematics_1d_uniform_core_laws(body))
+
+    # Dynamics rules
+    rules.extend(newton_axis_laws(phase_ids, body))
+    rules.extend(weight_y_laws(phase_ids, body))
+    rules.extend(weight_magnitude_laws(phase_ids, body))
+    rules.extend(friction_scalar_laws(phase_ids, body))
+
+    # Projectile rules
+    rules.extend(projectile_gravity_energy_laws(phase_ids, body))
+    rules.extend(projectile_launch_core_laws(body))
+
+    # Projectile vertical motion + pair laws for each consecutive phase pair
+    for i in range(len(phase_ids) - 1):
+        rules.extend(projectile_vertical_motion_laws(phase_ids[i], phase_ids[i + 1], body))
+        rules.extend(projectile_launch_pair_laws(phase_ids[i + 1], body))
+
+    return tuple(rules)
+
+
 def rules_for_scenario(scenario_id: str, body: int = 1) -> tuple[RuleVariant, ...]:
     """Return the composed rule slice for one supported physics scenario."""
 

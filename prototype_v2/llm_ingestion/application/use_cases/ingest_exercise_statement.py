@@ -17,6 +17,7 @@ from prototype_v2.llm_ingestion.application.dto import (
 from prototype_v2.llm_ingestion.engine.mappers import to_exercise_context
 from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
     KNOWN_REGIME_TAGS,
+    build_dynamic_scenario_def,
     resolve_rule_families_from_segments,
 )
 from prototype_v2.llm_ingestion.engine.response_parser import (
@@ -490,8 +491,19 @@ def _build_scoped_exercise(
     if not extraction.scoped_givens or extraction.scoped_goal is None:
         return None, issues
 
+    # Dynamic scenario: no registered scenario but phase_events + regime_segments exist
+    dynamic_scenario = None
     if not scenario_id:
-        return None, issues
+        if extraction.regime_segments and extraction.phase_events:
+            dynamic_scenario = build_dynamic_scenario_def(
+                extraction.phase_events,
+                extraction.regime_segments,
+                body_count=max(extraction.body_count, 1),
+            )
+            scenario_id = dynamic_scenario.id
+            allowed_rule_families = dynamic_scenario.allowed_rule_families
+        else:
+            return None, issues
 
     # ── Segment-local tag lookup ──────────────────────────────────
     # Instead of a global union of all regime tags, we resolve tags
@@ -586,7 +598,9 @@ def _build_scoped_exercise(
 
     # Determine exercise-level allowed_rule_families override
     exercise_families = ()  # empty = use scenario defaults
-    if allowed_rule_families and scenario_id in SCENARIOS:
+    if dynamic_scenario is not None:
+        exercise_families = allowed_rule_families
+    elif allowed_rule_families and scenario_id in SCENARIOS:
         # Only pass families that the scenario also allows
         scenario = resolve_scenario(scenario_id)
         scenario_set = set(scenario.allowed_rule_families)
@@ -602,6 +616,7 @@ def _build_scoped_exercise(
             givens=givens,
             goal=goal_result.ref,
             allowed_rule_families=exercise_families,
+            scenario_override=dynamic_scenario,
         )
     except Exception:
         return None, issues
@@ -760,10 +775,29 @@ def _path_preparation(
     issues: tuple[IngestionIssue, ...],
     *,
     override_exercise: ExerciseDefinition | None = None,
+    scoped_path_used: bool = False,
 ) -> PathPreparation:
     prepared_exercise = override_exercise or _build_prepared_exercise(
         statement_text, candidate,
     )
+
+    # Dynamic scenario: override_exercise has scenario_override → treat as resolved
+    is_dynamic = (
+        override_exercise is not None
+        and getattr(override_exercise, "scenario_override", None) is not None
+    )
+
+    if is_dynamic and candidate.goal and candidate.givens:
+        warning_codes = tuple(issue.code for issue in issues if issue.severity in {"warning", "info"})
+        return PathPreparation(
+            outcome_code="weak" if candidate.unresolved_fields else "ready",
+            summary="Dynamic scenario resolved from regime segments and phase events.",
+            prepared_context=to_exercise_context(extraction),
+            prepared_exercise=prepared_exercise,
+            blocking_fields=tuple(),
+            warning_codes=warning_codes,
+            scoped_path_used=scoped_path_used,
+        )
 
     if candidate.scenario.resolved_scenario_id and candidate.goal and candidate.givens:
         warning_codes = tuple(issue.code for issue in issues if issue.severity in {"warning", "info"})
@@ -775,6 +809,7 @@ def _path_preparation(
                 prepared_exercise=prepared_exercise,
                 blocking_fields=tuple(),
                 warning_codes=warning_codes,
+                scoped_path_used=scoped_path_used,
             )
         return PathPreparation(
             outcome_code="ready",
@@ -783,6 +818,7 @@ def _path_preparation(
             prepared_exercise=prepared_exercise,
             blocking_fields=tuple(),
             warning_codes=warning_codes,
+            scoped_path_used=scoped_path_used,
         )
 
     if candidate.scenario.raw_scenario_id or candidate.goal or candidate.givens:
@@ -798,6 +834,7 @@ def _path_preparation(
             prepared_exercise=None,
             blocking_fields=blocking_fields,
             warning_codes=tuple(issue.code for issue in issues),
+            scoped_path_used=scoped_path_used,
         )
 
     return PathPreparation(
@@ -807,6 +844,7 @@ def _path_preparation(
         prepared_exercise=None,
         blocking_fields=candidate.missing_fields + candidate.unresolved_fields,
         warning_codes=tuple(issue.code for issue in issues),
+        scoped_path_used=scoped_path_used,
     )
 
 
@@ -860,6 +898,7 @@ def _guarded_parse_failure(
         extraction_snapshot=snapshot,
         exercise_candidate=candidate,
         path_preparation=path_preparation,
+        raw_extraction_payload=payload,
         issues=(
             IngestionIssue(
                 code="invalid_extraction_payload",
@@ -924,10 +963,12 @@ def ingest_exercise_statement(
     prepared_exercise = scoped_exercise or _build_prepared_exercise(
         statement_text, candidate,
     )
+    scoped_path_used = scoped_exercise is not None
 
     path_preparation = _path_preparation(
         statement_text, extraction, candidate, all_issues,
         override_exercise=prepared_exercise,
+        scoped_path_used=scoped_path_used,
     )
 
     outcome_code = _overall_outcome_code(path_preparation)
@@ -937,6 +978,7 @@ def ingest_exercise_statement(
         outcome_code=outcome_code,
         summary=_summary(outcome_code, path_preparation),
         statement_text=statement_text,
+        raw_extraction_payload=extraction_payload,
         extraction_snapshot=StatementExtractionSnapshot(
             scenario=scenario,
             givens=givens,

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from prototype_v2.subject_modules.physics.domain.scenario import PhaseIndex, ScenarioDef
+
 
 @dataclass(frozen=True)
 class RegimeRuleEffect:
@@ -134,3 +136,49 @@ def resolve_rule_families_from_segments(
             excludes.update(effect.excludes)
 
     return tuple(sorted(includes - excludes))
+
+
+def build_dynamic_scenario_def(
+    phase_events: tuple,
+    regime_segments: tuple,
+    body_count: int = 1,
+) -> ScenarioDef:
+    """Build a ScenarioDef on the fly from extraction data.
+
+    Used when the LLM extracts phase_events and regime_segments but the
+    scenario_id does not match any registered scenario.
+    """
+    phase_ids: list[str] = []
+    seen: set[str] = set()
+
+    for event in phase_events:
+        pid = event.phase_id
+        if pid and pid not in seen:
+            phase_ids.append(pid)
+            seen.add(pid)
+
+    for seg in regime_segments:
+        for pid in (seg.from_phase, seg.to_phase):
+            if pid and pid not in seen:
+                phase_ids.append(pid)
+                seen.add(pid)
+
+    if not phase_ids:
+        phase_ids = ["p0", "p1"]
+
+    phases = tuple(PhaseIndex(pid) for pid in sorted(phase_ids))
+    allowed = resolve_rule_families_from_segments(regime_segments)
+
+    # Add structural linking families that are always needed
+    linking = (
+        "structural.state_segment_link_x",
+        "structural.state_segment_link_y",
+    )
+    merged = tuple(sorted(set(allowed) | set(linking)))
+
+    return ScenarioDef(
+        id="_dynamic",
+        phases=phases,
+        body_count=body_count,
+        allowed_rule_families=merged,
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from pathlib import Path
@@ -27,6 +28,11 @@ from prototype_v2.llm_ingestion.application.use_cases.generate_teacher_paths_fro
 from prototype_v2.path_discovery.application.dto import TeacherPathGenerationResult
 from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
     generate_teacher_paths,
+)
+from prototype_v2.llm_ingestion.engine.correction_store import (
+    CorrectionExample,
+    load_corrections,
+    save_correction,
 )
 from prototype_v2.shared_kernel.contracts.exercise_context import ExerciseContext
 from prototype_v2.submission_evaluation.application.dto import SubmissionEvaluationFeedback
@@ -428,6 +434,238 @@ def _render_teacher_custom_result(result: TeacherStatementPathFlowResult) -> Non
     _render_teacher_path_details(result.teacher_paths)
 
 
+def _render_correction_form(
+    teacher_flow: TeacherStatementPathFlowResult,
+) -> None:
+    """Render a correction form for saving LLM extraction mistakes."""
+
+    st.markdown("---")
+    st.subheader("Correct this extraction")
+    st.caption(
+        "If the LLM output above is wrong, edit the JSON below to the correct "
+        "version, add a reason, and save it as a training example."
+    )
+
+    raw_payload = teacher_flow.ingestion.raw_extraction_payload
+    if not raw_payload:
+        st.warning("No raw extraction payload is available to correct.")
+        return
+
+    # Pretty-print the raw payload for editing
+    try:
+        parsed = _json.loads(raw_payload)
+        pretty_wrong = _json.dumps(parsed, indent=2, ensure_ascii=False)
+    except _json.JSONDecodeError:
+        pretty_wrong = raw_payload
+
+    # Show the wrong output (read-only)
+    with st.expander("LLM output (wrong)", expanded=False):
+        st.code(pretty_wrong, language="json")
+
+    # Editable correct output — pre-filled with the wrong output so
+    # the user only needs to fix the parts that are wrong
+    correct_json_str = st.text_area(
+        "Correct output (edit the JSON)",
+        value=pretty_wrong,
+        height=300,
+        key="correction_correct_output",
+    )
+
+    correction_reason = st.text_input(
+        "What was wrong and why?",
+        placeholder="e.g. v0 should be state/vm not state/vx because this is a 2D projectile",
+        key="correction_reason",
+    )
+
+    # Tags for retrieval relevance
+    available_tags = [
+        "ambiguous_symbol", "wrong_scope_kind", "wrong_phase",
+        "missing_phase_event", "wrong_regime_tag", "missing_given",
+        "extra_given", "wrong_goal", "wrong_scenario",
+        "vertical", "horizontal", "oblique", "1d_kinematics",
+        "free_fall", "rough_surface", "multi_segment",
+    ]
+    selected_tags = st.multiselect(
+        "Tags (for finding relevant corrections later)",
+        options=available_tags,
+        key="correction_tags",
+    )
+    custom_tag = st.text_input(
+        "Custom tag (optional)",
+        placeholder="e.g. friction_problem",
+        key="correction_custom_tag",
+    )
+
+    col_save, col_status = st.columns([1, 3])
+    with col_save:
+        save_clicked = st.button("Save correction", type="primary")
+
+    if save_clicked:
+        # Validate
+        if not correction_reason.strip():
+            col_status.error("Please add a reason before saving.")
+            return
+
+        try:
+            correct_output = _json.loads(correct_json_str)
+        except _json.JSONDecodeError as exc:
+            col_status.error(f"The corrected JSON is not valid: {exc}")
+            return
+
+        try:
+            wrong_output = _json.loads(raw_payload)
+        except _json.JSONDecodeError:
+            wrong_output = {"raw": raw_payload}
+
+        if correct_output == wrong_output:
+            col_status.warning(
+                "The corrected output is identical to the wrong output. "
+                "Did you forget to edit it?"
+            )
+            return
+
+        all_tags = list(selected_tags)
+        if custom_tag.strip():
+            all_tags.append(custom_tag.strip())
+
+        scenario_id = (
+            teacher_flow.ingestion.extraction_snapshot.scenario.resolved_scenario_id
+            or teacher_flow.ingestion.extraction_snapshot.scenario.raw_scenario_id
+        )
+
+        example = CorrectionExample(
+            statement=teacher_flow.ingestion.statement_text,
+            wrong_output=wrong_output,
+            correct_output=correct_output,
+            correction_reason=correction_reason.strip(),
+            tags=tuple(all_tags),
+            scenario_id=scenario_id,
+        )
+
+        try:
+            path = save_correction(example)
+            col_status.success(f"Correction saved to {path.name}")
+        except Exception as exc:
+            col_status.error(f"Failed to save: {exc}")
+
+
+def _render_correction_form_v2(
+    teacher_flow: TeacherStatementPathFlowResult,
+) -> None:
+    st.markdown("---")
+    st.subheader("Correct this extraction")
+    st.caption(
+        "If the LLM output above is wrong, edit the JSON below to the correct "
+        "version, add a reason, and save it as a training example."
+    )
+
+    raw_payload = teacher_flow.ingestion.raw_extraction_payload
+    if not raw_payload:
+        st.warning("No raw extraction payload is available to correct.")
+        return
+
+    try:
+        parsed = _json.loads(raw_payload)
+        pretty_wrong = _json.dumps(parsed, indent=2, ensure_ascii=False)
+    except _json.JSONDecodeError:
+        pretty_wrong = raw_payload
+
+    with st.expander("LLM output (wrong)", expanded=False):
+        st.code(pretty_wrong, language="json")
+
+    with st.form("correction_form", clear_on_submit=False):
+        correct_json_str = st.text_area(
+            "Correct output (edit the JSON)",
+            value=pretty_wrong,
+            height=300,
+        )
+
+        correction_reason = st.text_input(
+            "What was wrong and why?",
+            placeholder="e.g. v0 should be state/vm not state/vx because this is a 2D projectile",
+        )
+
+        available_tags = [
+            "ambiguous_symbol", "wrong_scope_kind", "wrong_phase",
+            "missing_phase_event", "wrong_regime_tag", "missing_given",
+            "extra_given", "wrong_goal", "wrong_scenario",
+            "vertical", "horizontal", "oblique", "1d_kinematics",
+            "free_fall", "rough_surface", "multi_segment",
+        ]
+        selected_tags = st.multiselect(
+            "Tags (for finding relevant corrections later)",
+            options=available_tags,
+        )
+        custom_tag = st.text_input(
+            "Custom tag (optional)",
+            placeholder="e.g. friction_problem",
+        )
+
+        save_clicked = st.form_submit_button("Save correction", type="primary")
+
+    if save_clicked:
+        if not correction_reason.strip():
+            st.error("Please add a reason before saving.")
+            return
+
+        try:
+            correct_output = _json.loads(correct_json_str)
+        except _json.JSONDecodeError as exc:
+            st.error(f"The corrected JSON is not valid: {exc}")
+            return
+
+        try:
+            wrong_output = _json.loads(raw_payload)
+        except _json.JSONDecodeError:
+            wrong_output = {"raw": raw_payload}
+
+        if correct_output == wrong_output:
+            st.warning(
+                "The corrected output is identical to the wrong output. "
+                "Did you forget to edit it?"
+            )
+            return
+
+        all_tags = list(selected_tags)
+        if custom_tag.strip():
+            all_tags.append(custom_tag.strip())
+
+        scenario_id = (
+            teacher_flow.ingestion.extraction_snapshot.scenario.resolved_scenario_id
+            or teacher_flow.ingestion.extraction_snapshot.scenario.raw_scenario_id
+        )
+
+        example = CorrectionExample(
+            statement=teacher_flow.ingestion.statement_text,
+            wrong_output=wrong_output,
+            correct_output=correct_output,
+            correction_reason=correction_reason.strip(),
+            tags=tuple(all_tags),
+            scenario_id=scenario_id,
+        )
+
+        try:
+            path = save_correction(example)
+            st.success(f"Correction saved to {path.name}")
+        except Exception as exc:
+            st.error(f"Failed to save: {exc}")
+
+
+def _render_saved_corrections() -> None:
+    """Show all saved corrections in a sidebar expander."""
+    corrections = load_corrections()
+    if not corrections:
+        return
+    with st.sidebar:
+        with st.expander(f"Saved corrections ({len(corrections)})", expanded=False):
+            for i, c in enumerate(corrections, 1):
+                st.markdown(f"**#{i}** — {c.scenario_id or 'unknown'}")
+                st.caption(c.statement[:80] + ("..." if len(c.statement) > 80 else ""))
+                st.caption(f"Reason: {c.correction_reason}")
+                st.caption(f"Tags: {', '.join(c.tags) if c.tags else 'none'}")
+                st.markdown("---")
+
+
 def _render_llm_result(
     mode: str,
     teacher_flow: TeacherStatementPathFlowResult | None,
@@ -450,14 +688,16 @@ def _render_llm_result(
         }
     )
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Ingestion", teacher_flow.ingestion.outcome_code)
     col2.metric("Path prep", path_preparation.outcome_code)
-    col3.metric(
-        "Scenario",
-        scenario.resolved_scenario_id or scenario.raw_scenario_id or "-",
-    )
-    col4.metric("Checkpoints", len(snapshot.phase_events) or scenario.phase_count)
+    col3.metric("Scoped path", "yes" if path_preparation.scoped_path_used else "no")
+    prepared_ex = path_preparation.prepared_exercise
+    scenario_label = scenario.resolved_scenario_id or scenario.raw_scenario_id or "-"
+    if prepared_ex is not None and getattr(prepared_ex, "scenario_override", None) is not None:
+        scenario_label = f"Dynamic ({scenario.raw_scenario_id})" if scenario.raw_scenario_id else "Dynamic"
+    col4.metric("Scenario", scenario_label)
+    col5.metric("Checkpoints", len(snapshot.phase_events) or scenario.phase_count)
 
     st.write("Scenario resolution")
     st.table([_scenario_hint_payload(scenario)])
@@ -564,6 +804,8 @@ def _render_llm_result(
     with st.expander("Raw ingestion payload", expanded=False):
         st.json(_jsonable(teacher_flow.ingestion))
 
+    _render_correction_form_v2(teacher_flow)
+
 
 def _render_student_result(
     student_text: str,
@@ -632,6 +874,7 @@ def main() -> None:
     st.set_page_config(page_title="prototype_v2 inspector", layout="wide")
     st.title("prototype_v2 Inspector")
     st.caption("Teacher statement, teacher paths, submission evaluation, and matching in one thin shell.")
+    _render_saved_corrections()
 
     fixture_options = _fixture_options()
     labels = list(fixture_options)
@@ -671,41 +914,55 @@ def main() -> None:
         )
         analyze = st.form_submit_button("Analyze")
 
-    if not analyze:
+    if analyze:
+        teacher_flow_result: TeacherStatementPathFlowResult | None = None
+        fixture_exercise_result: ExerciseDefinition | None = None
+
+        if mode == _MODE_FIXTURE:
+            fixture_exercise_result = fixture_options[selected_label]
+            teacher_paths_result = generate_teacher_paths(
+                fixture_exercise_result,
+                max_paths=teacher_max_paths,
+            )
+            evaluation_exercise = fixture_exercise_result
+        else:
+            teacher_flow_result = generate_teacher_paths_from_live_statement(
+                teacher_statement,
+                restrict_to_registered_scenarios=not disable_scenario_limitation,
+                max_paths=teacher_max_paths,
+            )
+            teacher_paths_result = teacher_flow_result.teacher_paths
+            evaluation_exercise = (
+                teacher_flow_result.ingestion.path_preparation.prepared_exercise
+            )
+
+        feedback_result: SubmissionEvaluationFeedback | None = None
+        if (
+            teacher_paths_result.path_tree is not None
+            and teacher_paths_result.has_paths
+            and evaluation_exercise is not None
+        ):
+            feedback_result = evaluate_submission(
+                student_text,
+                _exercise_context(evaluation_exercise),
+                teacher_paths_result.path_tree,
+                enable_llm_fallback=enable_student_llm_fallback,
+            )
+
+        st.session_state["teacher_flow"] = teacher_flow_result
+        st.session_state["fixture_exercise"] = fixture_exercise_result
+        st.session_state["teacher_paths"] = teacher_paths_result
+        st.session_state["feedback"] = feedback_result
+        st.session_state["analysis_done"] = True
+
+    if not st.session_state.get("analysis_done", False):
         st.info("Choose a teacher input mode, add a student submission, and click Analyze.")
         return
 
-    teacher_flow: TeacherStatementPathFlowResult | None = None
-    fixture_exercise: ExerciseDefinition | None = None
-
-    if mode == _MODE_FIXTURE:
-        fixture_exercise = fixture_options[selected_label]
-        teacher_paths = generate_teacher_paths(
-            fixture_exercise,
-            max_paths=teacher_max_paths,
-        )
-        evaluation_exercise = fixture_exercise
-    else:
-        teacher_flow = generate_teacher_paths_from_live_statement(
-            teacher_statement,
-            restrict_to_registered_scenarios=not disable_scenario_limitation,
-            max_paths=teacher_max_paths,
-        )
-        teacher_paths = teacher_flow.teacher_paths
-        evaluation_exercise = teacher_flow.ingestion.path_preparation.prepared_exercise
-
-    feedback: SubmissionEvaluationFeedback | None = None
-    if (
-        teacher_paths.path_tree is not None
-        and teacher_paths.has_paths
-        and evaluation_exercise is not None
-    ):
-        feedback = evaluate_submission(
-            student_text,
-            _exercise_context(evaluation_exercise),
-            teacher_paths.path_tree,
-            enable_llm_fallback=enable_student_llm_fallback,
-        )
+    teacher_flow = st.session_state.get("teacher_flow")
+    fixture_exercise = st.session_state.get("fixture_exercise")
+    teacher_paths = st.session_state.get("teacher_paths")
+    feedback = st.session_state.get("feedback")
 
     teacher_tab, llm_tab, student_tab, matching_tab = st.tabs(
         ("Teacher", "LLM", "Student", "Matching Debug")

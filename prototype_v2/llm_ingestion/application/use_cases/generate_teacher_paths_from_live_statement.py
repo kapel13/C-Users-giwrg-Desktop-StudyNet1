@@ -64,6 +64,7 @@ def _provider_failure_result(
             blocking_fields=("llm_provider",),
             warning_codes=("llm_provider_failure",),
         ),
+        raw_extraction_payload="",
         issues=(
             IngestionIssue(
                 code="llm_provider_failure",
