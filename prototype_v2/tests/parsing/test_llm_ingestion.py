@@ -1073,3 +1073,141 @@ def test_registered_scenario_overridden_by_dynamic_when_phases_dont_match():
     assert exercise.scenario_id == "_dynamic"
     assert exercise.scenario_override is not None
     assert len(exercise.scenario_override.phases) == 3
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Tests — Position (x) vs displacement (dx) scoping
+# ═══════════════════════════════════════════════════════════════════
+
+
+def test_scoped_quantity_builder_x_as_state():
+    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import build_quantity_ref
+    from prototype_v2.llm_ingestion.engine.response_parser import StatementScopedQuantity
+
+    sq = StatementScopedQuantity(
+        symbol="x", scope_kind="state",
+        phase="p0", body=1,
+    )
+    result = build_quantity_ref(sq)
+
+    assert result.ok
+    assert result.ref is not None
+    assert result.ref.render() == "x_p0_b1"
+    assert result.ref.name == "x"
+    assert result.ref.phase == "p0"
+    assert result.ref.body == 1
+    assert result.ref.is_segment is False
+
+
+def test_scoped_quantity_builder_x0_as_state_canonicalizes_to_x():
+    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import build_quantity_ref
+    from prototype_v2.llm_ingestion.engine.response_parser import StatementScopedQuantity
+
+    sq = StatementScopedQuantity(
+        symbol="x0", scope_kind="state",
+        phase="p0", body=1,
+    )
+    result = build_quantity_ref(sq)
+
+    assert result.ok
+    assert result.ref is not None
+    assert result.ref.render() == "x_p0_b1"
+    assert result.ref.name == "x"
+
+
+def test_scoped_quantity_builder_x_as_segment_rejected():
+    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import build_quantity_ref
+    from prototype_v2.llm_ingestion.engine.response_parser import StatementScopedQuantity
+
+    sq = StatementScopedQuantity(
+        symbol="x", scope_kind="segment",
+        from_phase="p0", to_phase="p1", body=1,
+    )
+    result = build_quantity_ref(sq)
+
+    assert not result.ok
+    assert result.issue is not None
+    assert result.issue.code == "incompatible_symbol_scope"
+
+
+def test_scoped_quantity_builder_dx_as_state_rejected():
+    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import build_quantity_ref
+    from prototype_v2.llm_ingestion.engine.response_parser import StatementScopedQuantity
+
+    sq = StatementScopedQuantity(
+        symbol="dx", scope_kind="state",
+        phase="p0", body=1,
+    )
+    result = build_quantity_ref(sq)
+
+    assert not result.ok
+    assert result.issue is not None
+    assert result.issue.code == "incompatible_symbol_scope"
+
+
+def test_ingest_with_position_x_as_state_given():
+    payload = json.dumps({
+        "scenario_id": "kinematics_1d_const_accel",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "x0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 100, "unit": "m"},
+            {"symbol": "v0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 5, "unit": "m/s"},
+            {"symbol": "a", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 2, "unit": "m/s^2"},
+            {"symbol": "dt", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "s"},
+        ],
+        "goal": {
+            "symbol": "x", "scope_kind": "state",
+            "phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "A body starts at x=100m with v=5m/s and a=2m/s^2. After 10s find position.",
+        payload,
+    )
+
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+
+    # x0 should be mapped to state("x", "p0", 1) in givens
+    from prototype_v2.subject_modules.physics.domain.quantities import state
+    assert state("x", "p0", 1) in exercise.givens
+    assert exercise.givens[state("x", "p0", 1)] == 100.0
+
+    # goal should be state("x", "p1", 1)
+    assert exercise.goal == state("x", "p1", 1)
+
+    # Solver should find x_p1 = x_p0 + v0*t + 0.5*a*t^2 = 100 + 50 + 100 = 250
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+    # Verify the actual numeric result
+    matching = [
+        step
+        for path in teacher_paths.path_tree.paths
+        for step in path.steps
+        if step.produced == state("x", "p1", 1)
+    ]
+    assert matching, "No path step produces x_p1_b1"
+    assert any(abs(step.produced_value - 250.0) < 1e-9 for step in matching)
+
+
+def test_prompt_builder_includes_position_vs_displacement_rule():
+    prompt = build_statement_ingestion_prompt("Any statement.")
+
+    assert "POSITIONS" in prompt
+    assert "DISPLACEMENT" in prompt
+    assert "Never confuse position" in prompt

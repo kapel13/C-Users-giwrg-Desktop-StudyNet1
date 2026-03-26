@@ -122,6 +122,12 @@ def build_statement_ingestion_prompt(
         "- If a value or unit is missing, omit it instead of guessing.\n"
         "- When a launch statement gives an initial height, prefer the school "
         "symbol y0 over free-form labels like height.\n"
+        "- x and x0 are POSITIONS at a checkpoint -> use scope_kind: \"state\" with a phase.\n"
+        "- dx is DISPLACEMENT over an interval -> use scope_kind: \"segment\" with from_phase and to_phase.\n"
+        "- Similarly: y and y0 are positions (state), dy is vertical displacement (segment).\n"
+        "- Never confuse position (where the body IS) with displacement (how far it MOVED).\n"
+        "- If the statement says 'starts at position x=...' or 'is at x=...', emit x/x0 "
+        "as scope_kind: 'state', never as dx.\n"
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated.\n"
         "- Prefer weak extraction over hallucinated completeness.\n"
@@ -256,6 +262,28 @@ def build_statement_ingestion_prompt(
         '"value":25,"unit":"m/s"}],'
         '"goal":{"symbol":"v0","scope_kind":"state",'
         '"phase":"p0","body":1}}\n\n'
+
+        "Example 7 — 1D kinematics with initial position (2 phases):\n"
+        "Statement: \"A body starts at position x=100 m with velocity 5 m/s "
+        "and constant acceleration 2 m/s^2. After 10 s, find its position.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"x0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":100,"unit":"m"},'
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":5,"unit":"m/s"},'
+        '{"symbol":"a","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":2,"unit":"m/s^2"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":10,"unit":"s"}],'
+        '"goal":{"symbol":"x","scope_kind":"state",'
+        '"phase":"p1","body":1}}\n\n'
 
         f"{_build_corrections_section(scenario_hint, regime_tag_hints, max_corrections, correction_store_path)}"
         f"Statement:\n{statement_text.strip()}"
