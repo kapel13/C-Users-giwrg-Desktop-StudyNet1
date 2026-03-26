@@ -175,7 +175,10 @@ def generate_teacher_paths(
 
     config = DiscoveryConfig(max_depth=resolved_max_depth, max_paths=resolved_max_paths)
     if exercise.scenario_override is not None:
-        rules = all_physics_rules(exercise.scenario_override.phase_ids)
+        rules = all_physics_rules(
+            exercise.scenario_override.phase_ids,
+            segment_rule_families=exercise.segment_rule_families,
+        )
     else:
         rules = rules_for_scenario(exercise.scenario_id)
     path_tree = discover_paths(exercise, rules, config=config)

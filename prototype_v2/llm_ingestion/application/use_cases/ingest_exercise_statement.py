@@ -19,6 +19,7 @@ from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
     KNOWN_REGIME_TAGS,
     build_dynamic_scenario_def,
     resolve_rule_families_from_segments,
+    resolve_segment_rule_families,
 )
 from prototype_v2.llm_ingestion.engine.response_parser import (
     StatementGiven,
@@ -57,9 +58,17 @@ _KNOWN_SYMBOLS = {
     "u",
     "v",
     "v0",
+    "v_avg",
+    "v_mean",
+    "vavg",
+    "vavgx",
+    "vmean",
+    "vmeanx",
     "vm",
     "vm0",
     "vx",
+    "vx_avg",
+    "vx_mean",
     "vx0",
     "vy",
     "vy0",
@@ -68,6 +77,10 @@ _KNOWN_SYMBOLS = {
     "x0",
     "y",
     "y0",
+    "average_velocity",
+    "averagevelocity",
+    "mean_velocity",
+    "meanvelocity",
 }
 
 _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -221,6 +234,7 @@ def _build_scoped_exercise(
         return None, issues
 
     dynamic_scenario = None
+    extracted_segment_rule_families = resolve_segment_rule_families(extraction.regime_segments)
     extraction_phase_count = len(extraction.phase_events)
 
     if scenario_id and scenario_id in SCENARIOS:
@@ -347,8 +361,10 @@ def _build_scoped_exercise(
 
     # Determine exercise-level allowed_rule_families override
     exercise_families = ()  # empty = use scenario defaults
+    segment_rule_families: dict[str, tuple[str, ...]] = {}
     if dynamic_scenario is not None:
         exercise_families = allowed_rule_families
+        segment_rule_families = extracted_segment_rule_families
     elif allowed_rule_families and scenario_id in SCENARIOS:
         # Only pass families that the scenario also allows
         scenario = resolve_scenario(scenario_id)
@@ -365,6 +381,7 @@ def _build_scoped_exercise(
             givens=givens,
             goal=goal_result.ref,
             allowed_rule_families=exercise_families,
+            segment_rule_families=segment_rule_families,
             scenario_override=dynamic_scenario,
         )
     except Exception:

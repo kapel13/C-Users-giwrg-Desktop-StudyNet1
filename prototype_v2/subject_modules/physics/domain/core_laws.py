@@ -132,6 +132,92 @@ def projectile_vertical_motion_laws(
     )
 
 
+def projectile_horizontal_motion_laws(
+    start_phase: str,
+    end_phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Reusable horizontal projectile laws for one phase pair."""
+
+    vx_start = state("vx", start_phase, body)
+    ax = segment("ax", start_phase, end_phase, body)
+    dt = segment("dt", start_phase, end_phase, body)
+    dx = segment("dx", start_phase, end_phase, body)
+    vx_end = state("vx", end_phase, body)
+
+    return (
+        RuleVariant(
+            id=f"proj_vel_update_x_{start_phase}_{end_phase}",
+            family="projectile.velocity_update_x",
+            needs=(vx_start, ax, dt),
+            produces=vx_end,
+            formula_text=f"{vx_end.render()} = {vx_start.render()} + {ax.render()}*{dt.render()}",
+            compute_fn=lambda *, vx, ax, dt: vx + ax * dt,
+        ),
+        RuleVariant(
+            id=f"proj_disp_update_x_{start_phase}_{end_phase}",
+            family="projectile.displacement_update_x",
+            needs=(vx_start, ax, dt),
+            produces=dx,
+            formula_text=f"{dx.render()} = {vx_start.render()}*{dt.render()} + 0.5*{ax.render()}*{dt.render()}^2",
+            compute_fn=lambda *, vx, ax, dt: vx * dt + 0.5 * ax * dt * dt,
+        ),
+    )
+
+
+def projectile_launch_decomposition_rules(
+    phase: str = "p0",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Launch decomposition rules for one phase's speed/angle state."""
+
+    vm = state("vm", phase, body)
+    th = state("th", phase, body)
+    vx = state("vx", phase, body)
+    vy = state("vy", phase, body)
+
+    return (
+        RuleVariant(
+            id=f"proj_decomp_x_{phase}",
+            family="projectile.decomposition_horizontal",
+            needs=(vm, th),
+            produces=vx,
+            formula_text=f"{vx.render()} = {vm.render()}*cos({th.render()})",
+            compute_fn=lambda *, vm, th: vm * math.cos(math.radians(th)),
+        ),
+        RuleVariant(
+            id=f"proj_decomp_y_{phase}",
+            family="projectile.decomposition_vertical_launch",
+            needs=(vm, th),
+            produces=vy,
+            formula_text=f"{vy.render()} = {vm.render()}*sin({th.render()})",
+            compute_fn=lambda *, vm, th: vm * math.sin(math.radians(th)),
+        ),
+    )
+
+
+def projectile_magnitude_composition_rules(
+    phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Magnitude composition rule for one phase velocity state."""
+
+    vx = state("vx", phase, body)
+    vy = state("vy", phase, body)
+    vm = state("vm", phase, body)
+
+    return (
+        RuleVariant(
+            id=f"proj_vmag_comp_{phase}",
+            family="projectile.magnitude_composition",
+            needs=(vx, vy),
+            produces=vm,
+            formula_text=f"{vm.render()} = sqrt({vx.render()}^2 + {vy.render()}^2)",
+            compute_fn=lambda *, vx, vy: math.sqrt(vx * vx + vy * vy),
+        ),
+    )
+
+
 def projectile_same_level_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
     """Core reusable laws for the first projectile slice."""
     return projectile_launch_pair_laws("p2", body) + projectile_vertical_motion_laws("p0", "p2", body)
@@ -140,57 +226,10 @@ def projectile_same_level_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
 def projectile_launch_pair_laws(end_phase: str, body: int = 1) -> tuple[RuleVariant, ...]:
     """Reusable launch decomposition and x/vmag laws for one projectile end phase."""
 
-    vm_p0 = state("vm", "p0", body)
-    th_p0 = state("th", "p0", body)
-    vx_p0 = state("vx", "p0", body)
-    ax_p0_end = segment("ax", "p0", end_phase, body)
-    dt_p0_end = segment("dt", "p0", end_phase, body)
-    dx_p0_end = segment("dx", "p0", end_phase, body)
-    vx_end = state("vx", end_phase, body)
-    vm_end = state("vm", end_phase, body)
-    vy_end = state("vy", end_phase, body)
-
     return (
-        RuleVariant(
-            id="proj_decomp_x_p0",
-            family="projectile.decomposition_horizontal",
-            needs=(vm_p0, th_p0),
-            produces=vx_p0,
-            formula_text="vx_p0 = vm_p0*cos(th_p0)",
-            compute_fn=lambda *, vm, th: vm * math.cos(math.radians(th)),
-        ),
-        RuleVariant(
-            id="proj_decomp_y_p0",
-            family="projectile.decomposition_vertical_launch",
-            needs=(vm_p0, th_p0),
-            produces=state("vy", "p0", body),
-            formula_text="vy_p0 = vm_p0*sin(th_p0)",
-            compute_fn=lambda *, vm, th: vm * math.sin(math.radians(th)),
-        ),
-        RuleVariant(
-            id=f"proj_vel_update_x_p0_{end_phase}",
-            family="projectile.velocity_update_x",
-            needs=(vx_p0, ax_p0_end, dt_p0_end),
-            produces=vx_end,
-            formula_text=f"{vx_end.render()} = {vx_p0.render()} + {ax_p0_end.render()}*{dt_p0_end.render()}",
-            compute_fn=lambda *, vx, ax, dt: vx + ax * dt,
-        ),
-        RuleVariant(
-            id=f"proj_disp_update_x_p0_{end_phase}",
-            family="projectile.displacement_update_x",
-            needs=(vx_p0, ax_p0_end, dt_p0_end),
-            produces=dx_p0_end,
-            formula_text=f"{dx_p0_end.render()} = {vx_p0.render()}*{dt_p0_end.render()} + 0.5*{ax_p0_end.render()}*{dt_p0_end.render()}^2",
-            compute_fn=lambda *, vx, ax, dt: vx * dt + 0.5 * ax * dt * dt,
-        ),
-        RuleVariant(
-            id=f"proj_vmag_comp_{end_phase}",
-            family="projectile.magnitude_composition",
-            needs=(vx_end, vy_end),
-            produces=vm_end,
-            formula_text=f"{vm_end.render()} = sqrt({vx_end.render()}^2 + {vy_end.render()}^2)",
-            compute_fn=lambda *, vx, vy: math.sqrt(vx * vx + vy * vy),
-        ),
+        projectile_launch_decomposition_rules("p0", body)
+        + projectile_horizontal_motion_laws("p0", end_phase, body)
+        + projectile_magnitude_composition_rules(end_phase, body)
     )
 
 
@@ -399,6 +438,58 @@ def kinematics_1d_uniform_core_laws(
             compute_fn=lambda *, dx, vx: _safe_div(dx, vx),
         ),
     )
+
+
+def mean_velocity_x_laws(
+    phases: tuple[str, ...],
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Average x-velocity over a span: v_mean = dx / dt."""
+
+    rules: list[RuleVariant] = []
+
+    for start_index in range(len(phases) - 1):
+        for end_index in range(start_index + 1, len(phases)):
+            start_phase = phases[start_index]
+            end_phase = phases[end_index]
+
+            dx = segment("dx", start_phase, end_phase, body)
+            dt = segment("dt", start_phase, end_phase, body)
+            vavgx = segment("vavgx", start_phase, end_phase, body)
+
+            rules.extend(
+                (
+                    RuleVariant(
+                        id=f"mean_vel_x_solve_vavg_{start_phase}_{end_phase}",
+                        family="kinematics.mean_velocity_x",
+                        needs=(dx, dt),
+                        input_names=("dx", "dt"),
+                        produces=vavgx,
+                        formula_text=f"{vavgx.render()} = {dx.render()} / {dt.render()}",
+                        compute_fn=lambda *, dx, dt: _safe_div(dx, dt),
+                    ),
+                    RuleVariant(
+                        id=f"mean_vel_x_solve_dx_{start_phase}_{end_phase}",
+                        family="kinematics.mean_velocity_x",
+                        needs=(vavgx, dt),
+                        input_names=("vavgx", "dt"),
+                        produces=dx,
+                        formula_text=f"{dx.render()} = {vavgx.render()} * {dt.render()}",
+                        compute_fn=lambda *, vavgx, dt: vavgx * dt,
+                    ),
+                    RuleVariant(
+                        id=f"mean_vel_x_solve_dt_{start_phase}_{end_phase}",
+                        family="kinematics.mean_velocity_x",
+                        needs=(dx, vavgx),
+                        input_names=("dx", "vavgx"),
+                        produces=dt,
+                        formula_text=f"{dt.render()} = {dx.render()} / {vavgx.render()}",
+                        compute_fn=lambda *, dx, vavgx: _safe_div(dx, vavgx),
+                    ),
+                )
+            )
+
+    return tuple(rules)
 
 
 def projectile_gravity_energy_laws(

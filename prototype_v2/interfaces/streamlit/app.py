@@ -966,12 +966,8 @@ def main() -> None:
     st.caption("Teacher statement, teacher paths, submission evaluation, and matching in one thin shell.")
     _render_saved_corrections()
 
-    fixture_options = _fixture_options()
-    labels = list(fixture_options)
-
     with st.form("prototype_v2_inspector_form"):
-        mode = st.radio("Teacher input", (_MODE_FIXTURE, _MODE_CUSTOM), horizontal=True)
-        selected_label: str | None = None
+        mode = _MODE_CUSTOM
         teacher_statement = ""
         disable_scenario_limitation = False
         teacher_max_paths = st.selectbox(
@@ -979,19 +975,15 @@ def main() -> None:
             _MAX_PATH_OPTIONS,
             index=_MAX_PATH_OPTIONS.index(80),
         )
-
-        if mode == _MODE_FIXTURE:
-            selected_label = st.selectbox("Standard exercise", labels)
-        else:
-            teacher_statement = st.text_area(
-                "Teacher statement",
-                height=160,
-                value="A body is launched horizontally from a height of 20 m with g = 10 m/s^2. Find the impact time.",
-            )
-            disable_scenario_limitation = st.checkbox(
-                "Disable scenario limitation for the live LLM prompt",
-                value=False,
-            )
+        teacher_statement = st.text_area(
+            "Teacher statement",
+            height=160,
+            value="A body is launched horizontally from a height of 20 m with g = 10 m/s^2. Find the impact time.",
+        )
+        disable_scenario_limitation = st.checkbox(
+            "Disable scenario limitation for the live LLM prompt",
+            value=False,
+        )
 
         student_text = st.text_area(
             "Student submission",
@@ -1007,24 +999,15 @@ def main() -> None:
     if analyze:
         teacher_flow_result: TeacherStatementPathFlowResult | None = None
         fixture_exercise_result: ExerciseDefinition | None = None
-
-        if mode == _MODE_FIXTURE:
-            fixture_exercise_result = fixture_options[selected_label]
-            teacher_paths_result = generate_teacher_paths(
-                fixture_exercise_result,
-                max_paths=teacher_max_paths,
-            )
-            evaluation_exercise = fixture_exercise_result
-        else:
-            teacher_flow_result = generate_teacher_paths_from_live_statement(
-                teacher_statement,
-                restrict_to_registered_scenarios=not disable_scenario_limitation,
-                max_paths=teacher_max_paths,
-            )
-            teacher_paths_result = teacher_flow_result.teacher_paths
-            evaluation_exercise = (
-                teacher_flow_result.ingestion.path_preparation.prepared_exercise
-            )
+        teacher_flow_result = generate_teacher_paths_from_live_statement(
+            teacher_statement,
+            restrict_to_registered_scenarios=not disable_scenario_limitation,
+            max_paths=teacher_max_paths,
+        )
+        teacher_paths_result = teacher_flow_result.teacher_paths
+        evaluation_exercise = (
+            teacher_flow_result.ingestion.path_preparation.prepared_exercise
+        )
 
         feedback_result: SubmissionEvaluationFeedback | None = None
         if (
@@ -1046,11 +1029,10 @@ def main() -> None:
         st.session_state["analysis_done"] = True
 
     if not st.session_state.get("analysis_done", False):
-        st.info("Choose a teacher input mode, add a student submission, and click Analyze.")
+        st.info("Add a teacher statement, add a student submission, and click Analyze.")
         return
 
     teacher_flow = st.session_state.get("teacher_flow")
-    fixture_exercise = st.session_state.get("fixture_exercise")
     teacher_paths = st.session_state.get("teacher_paths")
     feedback = st.session_state.get("feedback")
 
@@ -1059,10 +1041,7 @@ def main() -> None:
     )
 
     with teacher_tab:
-        if teacher_flow is not None:
-            _render_teacher_custom_result(teacher_flow)
-        else:
-            _render_teacher_fixture_result(fixture_exercise, teacher_paths)
+        _render_teacher_custom_result(teacher_flow)
 
     with llm_tab:
         _render_llm_result(mode, teacher_flow)

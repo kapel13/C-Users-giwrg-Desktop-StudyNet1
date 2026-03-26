@@ -58,6 +58,16 @@ _SYMBOL_CANON: dict[str, str] = {
     "ay": "ay",
     "vm": "vm",
     "vm0": "vm",
+    "vavgx": "vavgx",
+    "vmeanx": "vavgx",
+    "vx_avg": "vavgx",
+    "vxavg": "vavgx",
+    "vx_mean": "vavgx",
+    "vxmean": "vavgx",
+    "mean_velocity_x": "vavgx",
+    "meanvelocityx": "vavgx",
+    "average_velocity_x": "vavgx",
+    "averagevelocityx": "vavgx",
     "n": "n",
     "f": "f",
     "fx": "fx",
@@ -78,6 +88,14 @@ _AMBIGUOUS_SYMBOLS: frozenset[str] = frozenset({
     "v",    # could be vx (1D) or vm (2D magnitude)
     "u",    # same as v
     "v0",   # could be vx (1D horizontal) or vm (2D projectile)
+    "v_avg",
+    "vavg",
+    "v_mean",
+    "vmean",
+    "mean_velocity",
+    "meanvelocity",
+    "average_velocity",
+    "averagevelocity",
 })
 
 # Symbols that need regime-dependent resolution:
@@ -97,6 +115,14 @@ _1D_OVERRIDES: dict[str, str] = {
     "u": "vx",
     "v": "vx",
     "a": "ax",
+    "v_avg": "vavgx",
+    "vavg": "vavgx",
+    "v_mean": "vavgx",
+    "vmean": "vavgx",
+    "mean_velocity": "vavgx",
+    "meanvelocity": "vavgx",
+    "average_velocity": "vavgx",
+    "averagevelocity": "vavgx",
 }
 
 
@@ -198,7 +224,7 @@ def build_quantity_ref(
             message=(
                 f"Symbol '{raw}' is ambiguous without sufficient regime "
                 f"context (tags: {sorted(regime_tags) if regime_tags else 'none'}). "
-                f"Use an explicit axis-qualified symbol (vx, vy, ax, vm) instead."
+                f"Use an explicit axis-qualified symbol (vx, vy, ax, vm, vavgx) instead."
             ),
         ))
 
@@ -223,7 +249,7 @@ def build_quantity_ref(
 
     # ── Incompatible symbol/scope combinations ──
     _STATE_ONLY_SYMBOLS = frozenset({"vx", "vy", "vm", "x", "y", "th", "theta", "y0", "x0", "v0"})
-    _SEGMENT_ONLY_SYMBOLS = frozenset({"dt", "dx", "dy", "ax", "ay", "am", "fx", "fnx", "fny", "w"})
+    _SEGMENT_ONLY_SYMBOLS = frozenset({"dt", "dx", "dy", "ax", "ay", "am", "fx", "fnx", "fny", "vavgx", "w"})
 
     if kind == "state" and canonical in _SEGMENT_ONLY_SYMBOLS:
         return ScopedBuildResult(issue=IngestionIssue(

@@ -105,6 +105,33 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
 
 KNOWN_REGIME_TAGS: frozenset[str] = frozenset(TAG_RULE_EFFECTS.keys())
 
+_GLOBAL_DYNAMIC_RULE_FAMILIES: tuple[str, ...] = (
+    "structural.state_segment_link_x",
+    "structural.state_segment_link_y",
+    "structural.segment_time_composition",
+    "structural.segment_dx_composition",
+    "structural.segment_dy_composition",
+    "kinematics.mean_velocity_x",
+)
+
+
+def resolve_rule_families_from_tags(
+    tags: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Resolve one local tag set into the physically valid rule-family slice."""
+
+    includes: set[str] = set()
+    excludes: set[str] = set()
+
+    for tag in tags:
+        effect = TAG_RULE_EFFECTS.get(tag)
+        if effect is None:
+            continue
+        includes.update(effect.includes)
+        excludes.update(effect.excludes)
+
+    return tuple(sorted(includes - excludes))
+
 
 def resolve_rule_families_from_segments(
     regime_segments: tuple,
@@ -124,18 +151,25 @@ def resolve_rule_families_from_segments(
     Full segment-local rule gating is deferred to a future cycle where
     the solver can accept per-segment allowed_rule_families.
     """
-    includes: set[str] = set()
-    excludes: set[str] = set()
+    includes: set[str] = set(_GLOBAL_DYNAMIC_RULE_FAMILIES)
 
     for segment in regime_segments:
-        for tag in segment.tags:
-            effect = TAG_RULE_EFFECTS.get(tag)
-            if effect is None:
-                continue
-            includes.update(effect.includes)
-            excludes.update(effect.excludes)
+        includes.update(resolve_rule_families_from_tags(segment.tags))
 
-    return tuple(sorted(includes - excludes))
+    return tuple(sorted(includes))
+
+
+def resolve_segment_rule_families(
+    regime_segments: tuple,
+) -> dict[str, tuple[str, ...]]:
+    """Resolve exact per-segment rule families from regime tags."""
+
+    segment_rule_families: dict[str, tuple[str, ...]] = {}
+    for segment in regime_segments:
+        segment_key = f"{segment.from_phase}:{segment.to_phase}"
+        local_tags = segment.tags if isinstance(segment.tags, tuple) else tuple(segment.tags)
+        segment_rule_families[segment_key] = resolve_rule_families_from_tags(local_tags)
+    return segment_rule_families
 
 
 def build_dynamic_scenario_def(
@@ -169,12 +203,7 @@ def build_dynamic_scenario_def(
     phases = tuple(PhaseIndex(pid) for pid in sorted(phase_ids))
     allowed = resolve_rule_families_from_segments(regime_segments)
 
-    # Add structural linking families that are always needed
-    linking = (
-        "structural.state_segment_link_x",
-        "structural.state_segment_link_y",
-    )
-    merged = tuple(sorted(set(allowed) | set(linking)))
+    merged = tuple(sorted(set(allowed) | set(_GLOBAL_DYNAMIC_RULE_FAMILIES)))
 
     return ScenarioDef(
         id="_dynamic",

@@ -71,6 +71,7 @@ PROJECTILE_SAME_LEVEL = ScenarioDef(
         "projectile.constraint_vertical_force_balance",
         "projectile.constraint_same_level",
         "projectile.magnitude_composition",
+        "kinematics.mean_velocity_x",
     ),
 )
 
@@ -101,6 +102,7 @@ KINEMATICS_1D_UNIFORM = ScenarioDef(
     allowed_rule_families=(
         "structural.state_segment_link_x",
         "kinematics.uniform_dx",
+        "kinematics.mean_velocity_x",
         "kinematics.constraint_uniform_zero_accel",
         "kinematics.constraint_uniform_velocity",
     ),
@@ -117,6 +119,7 @@ KINEMATICS_1D_CONST_ACCEL = ScenarioDef(
         "kinematics.displacement_x",
         "kinematics.v_squared_x",
         "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
         "dynamics.newton_x",
         "dynamics.weight_magnitude",
         "kinematics.constraint_net_equals_applied",
@@ -134,6 +137,7 @@ HORIZONTAL_ROUGH_SURFACE = ScenarioDef(
         "dynamics.friction",
         "rough_surface.constraint_normal_horizontal",
         "rough_surface.constraint_horizontal_net_force",
+        "kinematics.mean_velocity_x",
     ),
 )
 
@@ -147,6 +151,7 @@ HORIZONTAL_LAUNCH = ScenarioDef(
         "kinematics.velocity_x",
         "kinematics.displacement_x",
         "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
         "projectile.displacement_update_y",
         "projectile.velocity_update_y",
         "projectile.constraint_horizontal_free_flight",
@@ -168,6 +173,7 @@ OBLIQUE_AT_TIME = ScenarioDef(
         "kinematics.velocity_x",
         "kinematics.displacement_x",
         "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
         "dynamics.newton_x",
         "dynamics.newton_y",
         "dynamics.weight_y",
@@ -196,6 +202,7 @@ OBLIQUE_LOWER_LANDING = ScenarioDef(
         "kinematics.velocity_x",
         "kinematics.displacement_x",
         "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
         "dynamics.newton_x",
         "dynamics.newton_y",
         "dynamics.weight_y",
@@ -226,6 +233,7 @@ OBLIQUE_LAUNCH = ScenarioDef(
         "kinematics.velocity_x",
         "kinematics.displacement_x",
         "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
         "energy.gravity_conservation",
         "projectile.decomposition_horizontal",
         "projectile.decomposition_vertical_launch",

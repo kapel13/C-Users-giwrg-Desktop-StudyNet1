@@ -62,6 +62,57 @@ def projectile_same_level_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def projectile_free_flight_constraints(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Generic free-flight segment constraints for one scoped interval."""
+
+    g = gravity()
+    fnx = segment("fnx", start_phase, end_phase, body)
+    ax = segment("ax", start_phase, end_phase, body)
+    ay = segment("ay", start_phase, end_phase, body)
+    fny = segment("fny", start_phase, end_phase, body)
+    wy = segment("wy", start_phase, end_phase, body)
+
+    return (
+        RuleVariant(
+            id=f"proj_constraint_fnx_zero_{start_phase}_{end_phase}",
+            family="projectile.constraint_horizontal_force_balance",
+            needs=(),
+            produces=fnx,
+            formula_text=f"{fnx.render()} = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id=f"proj_constraint_ax_free_flight_{start_phase}_{end_phase}",
+            family="projectile.constraint_horizontal_free_flight",
+            needs=(),
+            produces=ax,
+            formula_text=f"{ax.render()} = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id=f"proj_constraint_ay_free_flight_{start_phase}_{end_phase}",
+            family="projectile.constraint_vertical_free_flight",
+            needs=(g,),
+            produces=ay,
+            formula_text=f"{ay.render()} = -g",
+            compute_fn=lambda *, g: -g,
+        ),
+        RuleVariant(
+            id=f"proj_constraint_fny_is_weight_{start_phase}_{end_phase}",
+            family="projectile.constraint_vertical_force_balance",
+            needs=(wy,),
+            input_names=("wy",),
+            produces=fny,
+            formula_text=f"{fny.render()} = {wy.render()}",
+            compute_fn=lambda *, wy: wy,
+        ),
+    )
+
+
 def vertical_throw_to_top_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     """Scenario facts for a pure vertical throw from launch to top."""
 
@@ -109,59 +160,63 @@ def vertical_throw_to_top_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
-def horizontal_rough_surface_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+def horizontal_rough_surface_constraints(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
     """Scenario facts for a rough horizontal surface dynamics slice."""
 
-    w_p0_p1 = segment("w", "p0", "p1", body)
-    n_p0_p1 = segment("n", "p0", "p1", body)
-    f_p0_p1 = segment("f", "p0", "p1", body)
-    fx_p0_p1 = segment("fx", "p0", "p1", body)
-    fnx_p0_p1 = segment("fnx", "p0", "p1", body)
+    w = segment("w", start_phase, end_phase, body)
+    n = segment("n", start_phase, end_phase, body)
+    f = segment("f", start_phase, end_phase, body)
+    fx = segment("fx", start_phase, end_phase, body)
+    fnx = segment("fnx", start_phase, end_phase, body)
 
     return (
         RuleVariant(
-            id="rough_constraint_n_equals_w_p0_p1",
+            id=f"rough_constraint_n_equals_w_{start_phase}_{end_phase}",
             family="rough_surface.constraint_normal_horizontal",
-            needs=(w_p0_p1,),
+            needs=(w,),
             input_names=("w",),
-            produces=n_p0_p1,
-            formula_text=f"{n_p0_p1.render()} = {w_p0_p1.render()}",
+            produces=n,
+            formula_text=f"{n.render()} = {w.render()}",
             compute_fn=lambda *, w: w,
         ),
         RuleVariant(
-            id="rough_constraint_w_equals_n_p0_p1",
+            id=f"rough_constraint_w_equals_n_{start_phase}_{end_phase}",
             family="rough_surface.constraint_normal_horizontal",
-            needs=(n_p0_p1,),
+            needs=(n,),
             input_names=("n",),
-            produces=w_p0_p1,
-            formula_text=f"{w_p0_p1.render()} = {n_p0_p1.render()}",
+            produces=w,
+            formula_text=f"{w.render()} = {n.render()}",
             compute_fn=lambda *, n: n,
         ),
         RuleVariant(
-            id="rough_constraint_fnx_from_fx_minus_f_p0_p1",
+            id=f"rough_constraint_fnx_from_fx_minus_f_{start_phase}_{end_phase}",
             family="rough_surface.constraint_horizontal_net_force",
-            needs=(fx_p0_p1, f_p0_p1),
+            needs=(fx, f),
             input_names=("fx", "f"),
-            produces=fnx_p0_p1,
-            formula_text=f"{fnx_p0_p1.render()} = {fx_p0_p1.render()} - {f_p0_p1.render()}",
+            produces=fnx,
+            formula_text=f"{fnx.render()} = {fx.render()} - {f.render()}",
             compute_fn=lambda *, fx, f: fx - f,
         ),
         RuleVariant(
-            id="rough_constraint_fx_from_fnx_plus_f_p0_p1",
+            id=f"rough_constraint_fx_from_fnx_plus_f_{start_phase}_{end_phase}",
             family="rough_surface.constraint_horizontal_net_force",
-            needs=(fnx_p0_p1, f_p0_p1),
+            needs=(fnx, f),
             input_names=("fnx", "f"),
-            produces=fx_p0_p1,
-            formula_text=f"{fx_p0_p1.render()} = {fnx_p0_p1.render()} + {f_p0_p1.render()}",
+            produces=fx,
+            formula_text=f"{fx.render()} = {fnx.render()} + {f.render()}",
             compute_fn=lambda *, fnx, f: fnx + f,
         ),
         RuleVariant(
-            id="rough_constraint_f_from_fx_minus_fnx_p0_p1",
+            id=f"rough_constraint_f_from_fx_minus_fnx_{start_phase}_{end_phase}",
             family="rough_surface.constraint_horizontal_net_force",
-            needs=(fx_p0_p1, fnx_p0_p1),
+            needs=(fx, fnx),
             input_names=("fx", "fnx"),
-            produces=f_p0_p1,
-            formula_text=f"{f_p0_p1.render()} = {fx_p0_p1.render()} - {fnx_p0_p1.render()}",
+            produces=f,
+            formula_text=f"{f.render()} = {fx.render()} - {fnx.render()}",
             compute_fn=lambda *, fx, fnx: fx - fnx,
         ),
     )
@@ -314,66 +369,74 @@ def oblique_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
-def kinematics_1d_no_friction_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+def kinematics_1d_no_friction_constraints(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
     """No-friction bridge: net force equals applied force (fnx = fx)."""
 
-    fx_p0_p1 = segment("fx", "p0", "p1", body)
-    fnx_p0_p1 = segment("fnx", "p0", "p1", body)
+    fx = segment("fx", start_phase, end_phase, body)
+    fnx = segment("fnx", start_phase, end_phase, body)
 
     return (
         RuleVariant(
-            id="kin1d_constraint_fnx_eq_fx_p0_p1",
+            id=f"kin1d_constraint_fnx_eq_fx_{start_phase}_{end_phase}",
             family="kinematics.constraint_net_equals_applied",
-            needs=(fx_p0_p1,),
+            needs=(fx,),
             input_names=("fx",),
-            produces=fnx_p0_p1,
-            formula_text=f"{fnx_p0_p1.render()} = {fx_p0_p1.render()}",
+            produces=fnx,
+            formula_text=f"{fnx.render()} = {fx.render()}",
             compute_fn=lambda *, fx: fx,
         ),
         RuleVariant(
-            id="kin1d_constraint_fx_eq_fnx_p0_p1",
+            id=f"kin1d_constraint_fx_eq_fnx_{start_phase}_{end_phase}",
             family="kinematics.constraint_net_equals_applied",
-            needs=(fnx_p0_p1,),
+            needs=(fnx,),
             input_names=("fnx",),
-            produces=fx_p0_p1,
-            formula_text=f"{fx_p0_p1.render()} = {fnx_p0_p1.render()}",
+            produces=fx,
+            formula_text=f"{fx.render()} = {fnx.render()}",
             compute_fn=lambda *, fnx: fnx,
         ),
     )
 
 
-def kinematics_1d_uniform_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
+def kinematics_1d_uniform_constraints(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
     """Constraints for uniform motion: ax=0, velocity preserved."""
 
-    ax_p0_p1 = segment("ax", "p0", "p1", body)
-    vx_p0 = state("vx", "p0", body)
-    vx_p1 = state("vx", "p1", body)
+    ax = segment("ax", start_phase, end_phase, body)
+    vx_start = state("vx", start_phase, body)
+    vx_end = state("vx", end_phase, body)
 
     return (
         RuleVariant(
-            id="uniform_constraint_ax_zero_p0_p1",
+            id=f"uniform_constraint_ax_zero_{start_phase}_{end_phase}",
             family="kinematics.constraint_uniform_zero_accel",
             needs=(),
-            produces=ax_p0_p1,
-            formula_text="ax_p0_p1 = 0",
+            produces=ax,
+            formula_text=f"{ax.render()} = 0",
             compute_fn=lambda: 0.0,
         ),
         RuleVariant(
-            id="uniform_constraint_vx_preserved_fwd_p0_p1",
+            id=f"uniform_constraint_vx_preserved_fwd_{start_phase}_{end_phase}",
             family="kinematics.constraint_uniform_velocity",
-            needs=(vx_p0,),
+            needs=(vx_start,),
             input_names=("vx_start",),
-            produces=vx_p1,
-            formula_text=f"{vx_p1.render()} = {vx_p0.render()}",
+            produces=vx_end,
+            formula_text=f"{vx_end.render()} = {vx_start.render()}",
             compute_fn=lambda *, vx_start: vx_start,
         ),
         RuleVariant(
-            id="uniform_constraint_vx_preserved_bwd_p0_p1",
+            id=f"uniform_constraint_vx_preserved_bwd_{start_phase}_{end_phase}",
             family="kinematics.constraint_uniform_velocity",
-            needs=(vx_p1,),
+            needs=(vx_end,),
             input_names=("vx_end",),
-            produces=vx_p0,
-            formula_text=f"{vx_p0.render()} = {vx_p1.render()}",
+            produces=vx_start,
+            formula_text=f"{vx_start.render()} = {vx_end.render()}",
             compute_fn=lambda *, vx_end: vx_end,
         ),
     )

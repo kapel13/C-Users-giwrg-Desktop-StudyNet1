@@ -21,6 +21,7 @@ class ExerciseDefinition:
     goal: QuantityRef
     expected_value: float | None = None
     allowed_rule_families: tuple[str, ...] = field(default_factory=tuple)
+    segment_rule_families: dict[str, tuple[str, ...]] = field(default_factory=dict)
     scenario_override: ScenarioDef | None = None
 
     def __post_init__(self) -> None:
@@ -31,6 +32,24 @@ class ExerciseDefinition:
             raise InvariantViolation(
                 f"Exercise {self.id} enables rule families outside scenario {scenario.id}: {disallowed}"
             )
+
+        for segment_key, families in self.segment_rule_families.items():
+            try:
+                start_phase, end_phase = segment_key.split(":", 1)
+            except ValueError as exc:
+                raise InvariantViolation(
+                    f"Exercise {self.id} uses invalid segment key '{segment_key}'"
+                ) from exc
+            if start_phase not in scenario.phase_ids or end_phase not in scenario.phase_ids:
+                raise InvariantViolation(
+                    f"Exercise {self.id} uses unknown segment {segment_key} for scenario {scenario.id}"
+                )
+            disallowed_segment_families = sorted(set(families) - allowed_by_scenario)
+            if disallowed_segment_families:
+                raise InvariantViolation(
+                    f"Exercise {self.id} enables segment-local rule families outside scenario "
+                    f"{scenario.id} on {segment_key}: {disallowed_segment_families}"
+                )
 
         refs_to_check = tuple(self.givens.keys()) + (self.goal,)
         for ref in refs_to_check:
@@ -58,6 +77,15 @@ class ExerciseDefinition:
         if self.allowed_rule_families:
             return self.allowed_rule_families
         return self.scenario.allowed_rule_families
+
+    def rule_families_for_segment(
+        self,
+        start_phase: str,
+        end_phase: str,
+    ) -> tuple[str, ...]:
+        """Return the exercise-local active families for one concrete segment."""
+
+        return self.segment_rule_families.get(f"{start_phase}:{end_phase}", tuple())
 
     def initial_state(self) -> State:
         """Build the initial scoped state from exercise givens."""

@@ -11,15 +11,20 @@ from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
     oblique_at_time_constraints,
     oblique_lower_landing_constraints,
     oblique_launch_constraints,
+    projectile_free_flight_constraints,
     projectile_same_level_constraints,
     vertical_throw_to_top_constraints,
 )
 from prototype_v2.subject_modules.physics.domain.core_laws import (
     kinematics_1d_const_accel_core_laws,
     kinematics_1d_uniform_core_laws,
+    mean_velocity_x_laws,
     projectile_gravity_energy_laws,
     projectile_launch_core_laws,
+    projectile_launch_decomposition_rules,
     projectile_launch_pair_laws,
+    projectile_horizontal_motion_laws,
+    projectile_magnitude_composition_rules,
     projectile_same_level_core_laws,
     projectile_vertical_motion_laws,
     vertical_throw_to_top_core_laws,
@@ -51,12 +56,52 @@ from prototype_v2.subject_modules.physics.domain.structural_laws import (
 )
 
 
+def _filtered_rules(
+    rules: tuple[RuleVariant, ...],
+    allowed_families: frozenset[str],
+) -> tuple[RuleVariant, ...]:
+    """Keep only the concrete variants that are locally valid."""
+
+    return tuple(rule for rule in rules if rule.family in allowed_families)
+
+
+def _legacy_dynamic_rules(
+    phase_ids: tuple[str, ...],
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Backward-compatible dynamic assembly without segment-local activation."""
+
+    rules: list[RuleVariant] = []
+
+    rules.extend(structural_segment_composition_rules(phase_ids, body))
+    rules.extend(state_segment_linking_rules(phase_ids, body))
+    rules.extend(mean_velocity_x_laws(phase_ids, body))
+
+    for i in range(len(phase_ids) - 1):
+        rules.extend(kinematics_1d_const_accel_core_laws(phase_ids[i], phase_ids[i + 1], body))
+        rules.extend(kinematics_1d_uniform_core_laws(phase_ids[i], phase_ids[i + 1], body))
+
+    rules.extend(newton_axis_laws(phase_ids, body))
+    rules.extend(weight_y_laws(phase_ids, body))
+    rules.extend(weight_magnitude_laws(phase_ids, body))
+    rules.extend(friction_scalar_laws(phase_ids, body))
+    rules.extend(projectile_gravity_energy_laws(phase_ids, body))
+    rules.extend(projectile_launch_core_laws(body))
+
+    for i in range(len(phase_ids) - 1):
+        rules.extend(projectile_vertical_motion_laws(phase_ids[i], phase_ids[i + 1], body))
+        rules.extend(projectile_launch_pair_laws(phase_ids[i + 1], body))
+
+    return tuple(rules)
+
+
 def projectile_same_level_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     """Return the current composed same-level projectile rule slice."""
 
     return (
         structural_segment_composition_rules(PROJECTILE_SAME_LEVEL.phase_ids, body)
         + state_segment_linking_rules(PROJECTILE_SAME_LEVEL.phase_ids, body)
+        + mean_velocity_x_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
         + newton_axis_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
         + weight_y_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
         + projectile_gravity_energy_laws(PROJECTILE_SAME_LEVEL.phase_ids, body)
@@ -83,6 +128,7 @@ def kinematics_1d_uniform_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(KINEMATICS_1D_UNIFORM.phase_ids, body)
+        + mean_velocity_x_laws(KINEMATICS_1D_UNIFORM.phase_ids, body)
         + kinematics_1d_uniform_core_laws(body=body)
         + kinematics_1d_uniform_constraints(body)
     )
@@ -93,6 +139,7 @@ def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
+        + mean_velocity_x_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + weight_magnitude_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
@@ -104,10 +151,11 @@ def horizontal_rough_surface_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     """Return the first rough-surface dynamics slice."""
 
     return (
-        newton_axis_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        mean_velocity_x_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        + newton_axis_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
         + weight_magnitude_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
         + friction_scalar_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
-        + horizontal_rough_surface_constraints(body)
+        + horizontal_rough_surface_constraints(body=body)
     )
 
 
@@ -116,6 +164,7 @@ def horizontal_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(HORIZONTAL_LAUNCH.phase_ids, body)
+        + mean_velocity_x_laws(HORIZONTAL_LAUNCH.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
         + projectile_launch_pair_laws("p1", body)
         + vertical_throw_to_top_core_laws(body)
@@ -141,6 +190,7 @@ def oblique_launch_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_LAUNCH.phase_ids, body)
+        + mean_velocity_x_laws(OBLIQUE_LAUNCH.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
         + projectile_gravity_energy_laws(OBLIQUE_LAUNCH.phase_ids, body)
         + projectile_launch_core_laws(body)
@@ -155,6 +205,7 @@ def oblique_at_time_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_AT_TIME.phase_ids, body)
+        + mean_velocity_x_laws(OBLIQUE_AT_TIME.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(OBLIQUE_AT_TIME.phase_ids, body)
         + weight_y_laws(OBLIQUE_AT_TIME.phase_ids, body)
@@ -170,6 +221,7 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         state_segment_linking_rules(OBLIQUE_LOWER_LANDING.phase_ids, body)
+        + mean_velocity_x_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
         + weight_y_laws(OBLIQUE_LOWER_LANDING.phase_ids, body)
@@ -183,8 +235,9 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 def all_physics_rules(
     phase_ids: tuple[str, ...],
     body: int = 1,
+    segment_rule_families: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[RuleVariant, ...]:
-    """Return ALL physics rule variants for arbitrary phase structures.
+    """Return physics rule variants for arbitrary phase structures.
 
     Used for dynamic scenarios where no registered scenario exists.
     Generates rules from every available rule generator using the given
@@ -196,6 +249,99 @@ def all_physics_rules(
     1. The discovery engine skips rules whose family is not in active_rule_families
     2. Rules that don't match the state simply won't fire
     """
+    if segment_rule_families is None:
+        return _legacy_dynamic_rules(phase_ids, body)
+
+    local_rules: list[RuleVariant] = []
+    magnitude_phases: set[str] = set()
+    launch_decomposition_enabled = False
+
+    local_rules.extend(structural_segment_composition_rules(phase_ids, body))
+    local_rules.extend(state_segment_linking_rules(phase_ids, body))
+    local_rules.extend(mean_velocity_x_laws(phase_ids, body))
+
+    for i in range(len(phase_ids) - 1):
+        start_phase = phase_ids[i]
+        end_phase = phase_ids[i + 1]
+        segment_key = f"{start_phase}:{end_phase}"
+        allowed_families = frozenset(segment_rule_families.get(segment_key, tuple()))
+        if not allowed_families:
+            continue
+
+        local_phases = (start_phase, end_phase)
+
+        local_rules.extend(_filtered_rules(newton_axis_laws(local_phases, body), allowed_families))
+        local_rules.extend(_filtered_rules(weight_y_laws(local_phases, body), allowed_families))
+        local_rules.extend(_filtered_rules(weight_magnitude_laws(local_phases, body), allowed_families))
+        local_rules.extend(_filtered_rules(friction_scalar_laws(local_phases, body), allowed_families))
+        local_rules.extend(_filtered_rules(projectile_gravity_energy_laws(local_phases, body), allowed_families))
+        local_rules.extend(
+            _filtered_rules(
+                kinematics_1d_const_accel_core_laws(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                kinematics_1d_uniform_core_laws(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                kinematics_1d_no_friction_constraints(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                kinematics_1d_uniform_constraints(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                projectile_horizontal_motion_laws(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                projectile_vertical_motion_laws(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                projectile_free_flight_constraints(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+        local_rules.extend(
+            _filtered_rules(
+                horizontal_rough_surface_constraints(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
+
+        if start_phase == "p0" and (
+            "projectile.decomposition_horizontal" in allowed_families
+            or "projectile.decomposition_vertical_launch" in allowed_families
+        ):
+            launch_decomposition_enabled = True
+
+        if "projectile.magnitude_composition" in allowed_families:
+            magnitude_phases.add(start_phase)
+            magnitude_phases.add(end_phase)
+
+    if launch_decomposition_enabled:
+        local_rules.extend(projectile_launch_decomposition_rules("p0", body))
+
+    for phase in sorted(magnitude_phases):
+        local_rules.extend(projectile_magnitude_composition_rules(phase, body))
+
+    return tuple(local_rules)
+
     rules: list[RuleVariant] = []
 
     # Structural rules (work for any phase structure)
