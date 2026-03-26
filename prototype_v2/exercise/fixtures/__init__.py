@@ -16,6 +16,9 @@ from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
     simple_velocity_find_vx,
     stopping_time_find_dt,
 )
+from prototype_v2.exercise.fixtures.physics_kinematics_1d_multi import (
+    constant_accel_find_v0,
+)
 from prototype_v2.exercise.fixtures.physics_oblique_at_time import (
     oblique_at_time_find_dx,
     oblique_at_time_find_dy,
@@ -86,6 +89,7 @@ _FIXTURE_EXERCISES: tuple[ExerciseDefinition, ...] = (
     oblique_lower_landing_find_dt,
     oblique_lower_landing_find_vy,
     oblique_lower_landing_find_vmag,
+    constant_accel_find_v0,
 )
 
 FIXTURE_EXERCISES: dict[str, ExerciseDefinition] = {

@@ -36,6 +36,7 @@ from prototype_v2.subject_modules.physics.domain.dynamics_laws import (
     weight_y_laws,
 )
 from prototype_v2.subject_modules.physics.domain.linking_laws import (
+    constant_segment_quantity_linking_rules,
     state_segment_linking_rules,
 )
 from prototype_v2.subject_modules.physics.domain.rule_models import RuleVariant
@@ -44,6 +45,7 @@ from prototype_v2.subject_modules.physics.domain.scenario import (
     HORIZONTAL_LAUNCH,
     HORIZONTAL_ROUGH_SURFACE,
     KINEMATICS_1D_CONST_ACCEL,
+    KINEMATICS_1D_CONST_ACCEL_MULTI,
     KINEMATICS_1D_UNIFORM,
     OBLIQUE_AT_TIME,
     OBLIQUE_LOWER_LANDING,
@@ -232,6 +234,39 @@ def oblique_lower_landing_rules(body: int = 1) -> tuple[RuleVariant, ...]:
     )
 
 
+def kinematics_1d_const_accel_multi_rules(body: int = 1) -> tuple[RuleVariant, ...]:
+    """Return the multi-phase constant-acceleration rule slice."""
+
+    phases = KINEMATICS_1D_CONST_ACCEL_MULTI.phase_ids
+    rules: list[RuleVariant] = []
+
+    rules.extend(structural_segment_composition_rules(phases, body))
+    rules.extend(state_segment_linking_rules(phases, body))
+    rules.extend(mean_velocity_x_laws(phases, body))
+
+    for i in range(len(phases) - 1):
+        rules.extend(kinematics_1d_const_accel_core_laws(phases[i], phases[i + 1], body))
+
+    rules.extend(newton_axis_laws(phases, body))
+    rules.extend(weight_magnitude_laws(phases, body))
+
+    for i in range(len(phases) - 1):
+        rules.extend(
+            kinematics_1d_no_friction_constraints(phases[i], phases[i + 1], body)
+        )
+
+    rules.extend(
+        constant_segment_quantity_linking_rules(
+            "ax",
+            "kinematics.constant_acceleration_link_x",
+            phases,
+            body,
+        )
+    )
+
+    return tuple(rules)
+
+
 def all_physics_rules(
     phase_ids: tuple[str, ...],
     body: int = 1,
@@ -340,6 +375,23 @@ def all_physics_rules(
     for phase in sorted(magnitude_phases):
         local_rules.extend(projectile_magnitude_composition_rules(phase, body))
 
+    # Cross-segment linking rules (e.g. shared acceleration across segments)
+    all_segment_families: set[str] = set()
+    for families in segment_rule_families.values():
+        all_segment_families.update(families)
+
+    local_rules.extend(
+        _filtered_rules(
+            constant_segment_quantity_linking_rules(
+                "ax",
+                "kinematics.constant_acceleration_link_x",
+                phase_ids,
+                body,
+            ),
+            frozenset(all_segment_families),
+        )
+    )
+
     return tuple(local_rules)
 
     rules: list[RuleVariant] = []
@@ -394,4 +446,6 @@ def rules_for_scenario(scenario_id: str, body: int = 1) -> tuple[RuleVariant, ..
         return oblique_lower_landing_rules(body)
     if scenario_id == FREE_FALL.id:
         return free_fall_rules(body)
+    if scenario_id == KINEMATICS_1D_CONST_ACCEL_MULTI.id:
+        return kinematics_1d_const_accel_multi_rules(body)
     raise ValueError(f"Unsupported scenario for physics rules: {scenario_id}")

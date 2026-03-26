@@ -16,6 +16,7 @@ _ALLOWED_EVENTS = (
 _ALLOWED_REGIME_TAGS = (
     "free_flight", "constant_acceleration", "uniform_velocity",
     "contact", "rough_surface", "no_friction",
+    "constant_acceleration_shared",
 )
 
 _ALLOWED_SCOPE_KINDS = ("global", "body_constant", "state", "segment")
@@ -124,7 +125,11 @@ def build_statement_ingestion_prompt(
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated.\n"
         "- Prefer weak extraction over hallucinated completeness.\n"
-        "- Do NOT output equations or useful formulas.\n\n"
+        "- Do NOT output equations or useful formulas.\n"
+        "- Use 'constant_acceleration_shared' ONLY when the statement explicitly says "
+        "the acceleration is constant/uniform across the ENTIRE motion (all segments). "
+        "Do NOT use it when different segments have different accelerations. "
+        "When used, it must appear in ALL regime_segments that share the acceleration.\n\n"
 
         "=== Examples ===\n\n"
 
@@ -226,6 +231,31 @@ def build_statement_ingestion_prompt(
         '"value":10,"unit":"m/s^2"}],'
         '"goal":{"symbol":"dt","scope_kind":"segment",'
         '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
+
+        "Example 6 — 1D kinematics with constant acceleration across multiple intervals (3 phases):\n"
+        "Statement: \"A body moves with constant acceleration. At t=5s its velocity "
+        "is 15 m/s, and after another 5s it becomes 25 m/s. Find the initial velocity.\"\n"
+        '{"scenario_id":"","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"},'
+        '{"phase_id":"p2","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration","constant_acceleration_shared"]},'
+        '{"from_phase":"p1","to_phase":"p2",'
+        '"tags":["constant_acceleration","constant_acceleration_shared"]}],'
+        '"givens":['
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"s"},'
+        '{"symbol":"v","scope_kind":"state","phase":"p1","body":1,'
+        '"value":15,"unit":"m/s"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p1",'
+        '"to_phase":"p2","body":1,"value":5,"unit":"s"},'
+        '{"symbol":"v","scope_kind":"state","phase":"p2","body":1,'
+        '"value":25,"unit":"m/s"}],'
+        '"goal":{"symbol":"v0","scope_kind":"state",'
+        '"phase":"p0","body":1}}\n\n'
 
         f"{_build_corrections_section(scenario_hint, regime_tag_hints, max_corrections, correction_store_path)}"
         f"Statement:\n{statement_text.strip()}"

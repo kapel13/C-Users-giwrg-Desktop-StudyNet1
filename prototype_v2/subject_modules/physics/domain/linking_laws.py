@@ -48,6 +48,55 @@ def _coordinate_segment_link_variants(
     )
 
 
+def constant_segment_quantity_linking_rules(
+    quantity_name: str,
+    family: str,
+    phases: tuple[str, ...],
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Generate bidirectional copy rules for a segment quantity across consecutive segments.
+
+    For phases ("p0", "p1", "p2") and quantity_name="ax", generates:
+      ax_p0_p1 → ax_p1_p2  (forward)
+      ax_p1_p2 → ax_p0_p1  (backward)
+    """
+
+    rules: list[RuleVariant] = []
+    for i in range(len(phases) - 2):
+        left_start = phases[i]
+        left_end = phases[i + 1]
+        right_start = phases[i + 1]
+        right_end = phases[i + 2]
+
+        left_ref = segment(quantity_name, left_start, left_end, body)
+        right_ref = segment(quantity_name, right_start, right_end, body)
+
+        rules.append(
+            RuleVariant(
+                id=f"{quantity_name}_link_fwd_{left_start}_{left_end}_to_{right_start}_{right_end}",
+                family=family,
+                needs=(left_ref,),
+                input_names=("source_val",),
+                produces=right_ref,
+                formula_text=f"{right_ref.render()} = {left_ref.render()}",
+                compute_fn=lambda *, source_val: source_val,
+            )
+        )
+        rules.append(
+            RuleVariant(
+                id=f"{quantity_name}_link_bwd_{right_start}_{right_end}_to_{left_start}_{left_end}",
+                family=family,
+                needs=(right_ref,),
+                input_names=("source_val",),
+                produces=left_ref,
+                formula_text=f"{left_ref.render()} = {right_ref.render()}",
+                compute_fn=lambda *, source_val: source_val,
+            )
+        )
+
+    return tuple(rules)
+
+
 def state_segment_linking_rules(
     phases: tuple[str, ...],
     body: int = 1,

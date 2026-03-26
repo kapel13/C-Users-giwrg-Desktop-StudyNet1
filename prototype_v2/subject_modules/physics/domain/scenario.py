@@ -249,6 +249,27 @@ OBLIQUE_LAUNCH = ScenarioDef(
 )
 
 
+KINEMATICS_1D_CONST_ACCEL_MULTI = ScenarioDef(
+    id="kinematics_1d_const_accel_multi",
+    phases=(PhaseIndex("p0"), PhaseIndex("p1"), PhaseIndex("p2")),
+    body_count=1,
+    allowed_rule_families=(
+        "structural.state_segment_link_x",
+        "structural.segment_time_composition",
+        "structural.segment_dx_composition",
+        "kinematics.velocity_x",
+        "kinematics.displacement_x",
+        "kinematics.v_squared_x",
+        "kinematics.avg_velocity_x",
+        "kinematics.mean_velocity_x",
+        "kinematics.constant_acceleration_link_x",
+        "dynamics.newton_x",
+        "dynamics.weight_magnitude",
+        "kinematics.constraint_net_equals_applied",
+    ),
+)
+
+
 FREE_FALL = ScenarioDef(
     id="free_fall",
     phases=(PhaseIndex("p0"), PhaseIndex("p1")),
@@ -279,6 +300,7 @@ SCENARIOS: dict[str, ScenarioDef] = {
     PROJECTILE_SAME_LEVEL.id: PROJECTILE_SAME_LEVEL,
     VERTICAL_THROW_TO_TOP.id: VERTICAL_THROW_TO_TOP,
     FREE_FALL.id: FREE_FALL,
+    KINEMATICS_1D_CONST_ACCEL_MULTI.id: KINEMATICS_1D_CONST_ACCEL_MULTI,
 }
 
 

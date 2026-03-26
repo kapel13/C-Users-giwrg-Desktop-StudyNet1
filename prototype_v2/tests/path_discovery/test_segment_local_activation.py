@@ -14,6 +14,7 @@ from prototype_v2.llm_ingestion.engine.response_parser import StatementRegimeSeg
 from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
     generate_teacher_paths,
 )
+from prototype_v2.subject_modules.physics.domain.quantities import state
 from prototype_v2.subject_modules.physics.domain.rule_models import RuleVariant
 from prototype_v2.subject_modules.physics.domain.skill_rules import all_physics_rules
 
@@ -395,3 +396,50 @@ def test_dynamic_teacher_paths_find_mean_velocity_over_whole_motion():
         )
     ]
     assert matching_paths
+
+
+def test_dynamic_teacher_paths_constant_accel_shared_finds_v0():
+    """End-to-end: LLM payload with constant_acceleration_shared → solver finds v0."""
+    payload = json.dumps({
+        "scenario_id": "",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+            {"phase_id": "p2", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["constant_acceleration", "constant_acceleration_shared"]},
+            {"from_phase": "p1", "to_phase": "p2",
+             "tags": ["constant_acceleration", "constant_acceleration_shared"]},
+        ],
+        "givens": [
+            {"symbol": "dt", "scope_kind": "segment",
+             "from_phase": "p0", "to_phase": "p1", "body": 1, "value": 5, "unit": "s"},
+            {"symbol": "v", "scope_kind": "state",
+             "phase": "p1", "body": 1, "value": 15, "unit": "m/s"},
+            {"symbol": "dt", "scope_kind": "segment",
+             "from_phase": "p1", "to_phase": "p2", "body": 1, "value": 5, "unit": "s"},
+            {"symbol": "v", "scope_kind": "state",
+             "phase": "p2", "body": 1, "value": 25, "unit": "m/s"},
+        ],
+        "goal": {"symbol": "v0", "scope_kind": "state", "phase": "p0", "body": 1},
+    })
+
+    result = ingest_exercise_statement(
+        "A body moves with constant acceleration. At t=5s v=15m/s, after another 5s v=25m/s. Find v0.",
+        payload,
+    )
+
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+    for path in teacher_paths.path_tree.paths:
+        for step in path.steps:
+            if step.produced == state("vx", "p0", 1):
+                assert abs(step.produced_value - 5.0) < 1e-9

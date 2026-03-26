@@ -99,6 +99,12 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
             "rough_surface.constraint_horizontal_net_force",
         ),
     ),
+
+    "constant_acceleration_shared": RegimeRuleEffect(
+        includes=(
+            "kinematics.constant_acceleration_link_x",
+        ),
+    ),
 }
 
 # ── Known tags (for validation) ──────────────────────────────────
