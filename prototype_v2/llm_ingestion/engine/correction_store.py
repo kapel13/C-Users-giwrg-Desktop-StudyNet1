@@ -72,7 +72,7 @@ def load_corrections(
         return []
 
     examples: list[CorrectionExample] = []
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         for line in f:
             line = line.strip()
             if not line:

@@ -25,6 +25,9 @@ from prototype_v2.llm_ingestion.application.dto import TeacherStatementPathFlowR
 from prototype_v2.llm_ingestion.application.use_cases.generate_teacher_paths_from_live_statement import (
     generate_teacher_paths_from_live_statement,
 )
+from prototype_v2.llm_ingestion.application.use_cases.generate_teacher_paths_from_statement import (
+    generate_teacher_paths_from_statement,
+)
 from prototype_v2.path_discovery.application.dto import TeacherPathGenerationResult
 from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
     generate_teacher_paths,
@@ -42,7 +45,7 @@ from prototype_v2.submission_evaluation.application.use_cases.evaluate_submissio
 
 _MODE_FIXTURE = "Standard exercise"
 _MODE_CUSTOM = "Custom teacher statement"
-_MAX_PATH_OPTIONS = (20, 80, 240, 560, 1250, 3000, 40000)
+_MAX_PATH_OPTIONS = (1, 20, 80, 240, 560, 1250, 3000, 40000, 200000)
 
 
 def _jsonable(value: Any) -> Any:
@@ -83,6 +86,18 @@ def _exercise_context(exercise: ExerciseDefinition) -> ExerciseContext:
         body_count=exercise.scenario.body_count,
         phase_count=exercise.scenario.phase_count,
     )
+
+
+def _normalize_statement_text(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _find_saved_correction_for_statement(statement_text: str) -> CorrectionExample | None:
+    normalized_statement = _normalize_statement_text(statement_text)
+    for correction in reversed(load_corrections()):
+        if _normalize_statement_text(correction.statement) == normalized_statement:
+            return correction
+    return None
 
 
 def _teacher_path_rows(
@@ -406,6 +421,56 @@ def _trace_block_rows(feedback: SubmissionEvaluationFeedback) -> list[dict[str, 
     ]
 
 
+def _evaluate_submission_for_teacher_flow(
+    teacher_flow: TeacherStatementPathFlowResult,
+    *,
+    student_text: str,
+    enable_student_llm_fallback: bool,
+) -> SubmissionEvaluationFeedback | None:
+    teacher_paths_result = teacher_flow.teacher_paths
+    evaluation_exercise = teacher_flow.ingestion.path_preparation.prepared_exercise
+
+    if (
+        teacher_paths_result.path_tree is None
+        or not teacher_paths_result.has_paths
+        or evaluation_exercise is None
+    ):
+        return None
+
+    return evaluate_submission(
+        student_text,
+        _exercise_context(evaluation_exercise),
+        teacher_paths_result.path_tree,
+        enable_llm_fallback=enable_student_llm_fallback,
+    )
+
+
+def _apply_corrected_analysis(
+    teacher_flow: TeacherStatementPathFlowResult,
+    corrected_payload: str,
+) -> None:
+    refreshed_teacher_flow = generate_teacher_paths_from_statement(
+        teacher_flow.ingestion.statement_text,
+        corrected_payload,
+        max_paths=teacher_flow.teacher_paths.max_paths,
+    )
+    refreshed_feedback = _evaluate_submission_for_teacher_flow(
+        refreshed_teacher_flow,
+        student_text=st.session_state.get("last_student_text", ""),
+        enable_student_llm_fallback=st.session_state.get(
+            "last_enable_student_llm_fallback",
+            False,
+        ),
+    )
+
+    st.session_state["teacher_flow"] = refreshed_teacher_flow
+    st.session_state["fixture_exercise"] = None
+    st.session_state["teacher_paths"] = refreshed_teacher_flow.teacher_paths
+    st.session_state["feedback"] = refreshed_feedback
+    st.session_state["analysis_done"] = True
+    st.session_state["applied_saved_correction"] = True
+
+
 def _render_teacher_fixture_result(
     exercise: ExerciseDefinition,
     teacher_paths: TeacherPathGenerationResult,
@@ -419,6 +484,13 @@ def _render_teacher_fixture_result(
         "Max paths",
         "-" if teacher_paths.max_paths is None else teacher_paths.max_paths,
     )
+
+    if teacher_paths.path_tree is not None and teacher_paths.path_tree.dedup_activated:
+        st.warning(
+            "Dedup activated: the search space grew exponentially and "
+            "derivation-fingerprint deduplication was applied. "
+            "Paths with identical rule sets (different ordering) were pruned."
+        )
 
     st.write("Path-space summary")
     st.table(_teacher_metric_rows(teacher_paths))
@@ -446,6 +518,16 @@ def _render_teacher_custom_result(result: TeacherStatementPathFlowResult) -> Non
         "Path generation",
         "yes" if result.path_generation_executed else "no",
     )
+
+    if (
+        result.teacher_paths.path_tree is not None
+        and result.teacher_paths.path_tree.dedup_activated
+    ):
+        st.warning(
+            "Dedup activated: the search space grew exponentially and "
+            "derivation-fingerprint deduplication was applied. "
+            "Paths with identical rule sets (different ordering) were pruned."
+        )
 
     st.write("Path-space summary")
     st.table(_teacher_metric_rows(result.teacher_paths))
@@ -601,19 +683,27 @@ def _render_correction_form_v2(
     except _json.JSONDecodeError:
         pretty_wrong = raw_payload
 
+    if st.session_state.get("correction_form_source_payload") != raw_payload:
+        st.session_state["correction_form_source_payload"] = raw_payload
+        st.session_state["correction_correct_output"] = pretty_wrong
+        st.session_state["correction_reason"] = ""
+        st.session_state["correction_tags"] = []
+        st.session_state["correction_custom_tag"] = ""
+
     with st.expander("LLM output (wrong)", expanded=False):
         st.code(pretty_wrong, language="json")
 
     with st.form("correction_form", clear_on_submit=False):
         correct_json_str = st.text_area(
             "Correct output (edit the JSON)",
-            value=pretty_wrong,
             height=300,
+            key="correction_correct_output",
         )
 
         correction_reason = st.text_input(
             "What was wrong and why?",
             placeholder="e.g. v0 should be state/vm not state/vx because this is a 2D projectile",
+            key="correction_reason",
         )
 
         available_tags = [
@@ -626,10 +716,12 @@ def _render_correction_form_v2(
         selected_tags = st.multiselect(
             "Tags (for finding relevant corrections later)",
             options=available_tags,
+            key="correction_tags",
         )
         custom_tag = st.text_input(
             "Custom tag (optional)",
             placeholder="e.g. friction_problem",
+            key="correction_custom_tag",
         )
 
         save_clicked = st.form_submit_button("Save correction", type="primary")
@@ -677,7 +769,9 @@ def _render_correction_form_v2(
 
         try:
             path = save_correction(example)
-            st.success(f"Correction saved to {path.name}")
+            _apply_corrected_analysis(teacher_flow, correct_json_str)
+            st.success(f"Correction saved to {path.name} and applied to the current analysis.")
+            st.rerun()
         except Exception as exc:
             st.error(f"Failed to save: {exc}")
 
@@ -999,11 +1093,19 @@ def main() -> None:
     if analyze:
         teacher_flow_result: TeacherStatementPathFlowResult | None = None
         fixture_exercise_result: ExerciseDefinition | None = None
-        teacher_flow_result = generate_teacher_paths_from_live_statement(
-            teacher_statement,
-            restrict_to_registered_scenarios=not disable_scenario_limitation,
-            max_paths=teacher_max_paths,
-        )
+        saved_correction = _find_saved_correction_for_statement(teacher_statement)
+        if saved_correction is not None:
+            teacher_flow_result = generate_teacher_paths_from_statement(
+                teacher_statement,
+                _json.dumps(saved_correction.correct_output, ensure_ascii=False),
+                max_paths=teacher_max_paths,
+            )
+        else:
+            teacher_flow_result = generate_teacher_paths_from_live_statement(
+                teacher_statement,
+                restrict_to_registered_scenarios=not disable_scenario_limitation,
+                max_paths=teacher_max_paths,
+            )
         teacher_paths_result = teacher_flow_result.teacher_paths
         evaluation_exercise = (
             teacher_flow_result.ingestion.path_preparation.prepared_exercise
@@ -1027,6 +1129,9 @@ def main() -> None:
         st.session_state["teacher_paths"] = teacher_paths_result
         st.session_state["feedback"] = feedback_result
         st.session_state["analysis_done"] = True
+        st.session_state["last_student_text"] = student_text
+        st.session_state["last_enable_student_llm_fallback"] = enable_student_llm_fallback
+        st.session_state["applied_saved_correction"] = saved_correction is not None
 
     if not st.session_state.get("analysis_done", False):
         st.info("Add a teacher statement, add a student submission, and click Analyze.")
@@ -1041,6 +1146,10 @@ def main() -> None:
     )
 
     with teacher_tab:
+        if st.session_state.get("applied_saved_correction", False):
+            st.info(
+                "Applied saved correction for this statement instead of re-running live LLM extraction."
+            )
         _render_teacher_custom_result(teacher_flow)
 
     with llm_tab:

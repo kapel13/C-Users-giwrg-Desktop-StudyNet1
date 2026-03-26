@@ -128,6 +128,14 @@ def build_statement_ingestion_prompt(
         "- Never confuse position (where the body IS) with displacement (how far it MOVED).\n"
         "- If the statement says 'starts at position x=...' or 'is at x=...', emit x/x0 "
         "as scope_kind: 'state', never as dx.\n"
+        "- In a horizontal launch the launch velocity is purely horizontal -> "
+        "use symbol \"vx\" (or \"v0\"), NOT \"vm\". "
+        "\"vm\" is only for the magnitude of a velocity that has both x and y components "
+        "(e.g. at impact in oblique/horizontal launch).\n"
+        "- Force components (fx, fny, fnx) are INTERVAL quantities -> "
+        "use scope_kind: \"segment\" with from_phase and to_phase. "
+        "A force acts over a time interval, it is NOT a body property.\n"
+        "- Mass (m) is a body property -> use scope_kind: \"body_constant\" with body.\n"
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated.\n"
         "- Prefer weak extraction over hallucinated completeness.\n"
@@ -140,8 +148,8 @@ def build_statement_ingestion_prompt(
         "=== Examples ===\n\n"
 
         "Example 1 — Horizontal launch (2 phases):\n"
-        "Statement: \"A body is launched horizontally from height 20 m with "
-        "g = 10 m/s^2. Find the time of flight.\"\n"
+        "Statement: \"A body is launched horizontally from height 45 m with "
+        "velocity 20 m/s. g = 10 m/s^2. Find the horizontal distance (range).\"\n"
         '{"scenario_id":"horizontal_launch","body_count":1,'
         '"phase_events":['
         '{"phase_id":"p0","event":"launch"},'
@@ -151,10 +159,12 @@ def build_statement_ingestion_prompt(
         '"tags":["free_flight","constant_acceleration"]}],'
         '"givens":['
         '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,'
-        '"value":20,"unit":"m"},'
+        '"value":45,"unit":"m"},'
+        '{"symbol":"vx","scope_kind":"state","phase":"p0","body":1,'
+        '"value":20,"unit":"m/s"},'
         '{"symbol":"g","scope_kind":"global",'
         '"value":10,"unit":"m/s^2"}],'
-        '"goal":{"symbol":"dt","scope_kind":"segment",'
+        '"goal":{"symbol":"dx","scope_kind":"segment",'
         '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 2 — Oblique launch full flight (3 phases):\n"
@@ -283,6 +293,28 @@ def build_statement_ingestion_prompt(
         '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
         '"to_phase":"p1","body":1,"value":10,"unit":"s"}],'
         '"goal":{"symbol":"x","scope_kind":"state",'
+        '"phase":"p1","body":1}}\n\n'
+
+        "Example 8 — 1D dynamics with force (Newton's 2nd law, 2 phases):\n"
+        "Statement: \"A body starts from rest and a constant force Fx=4 N "
+        "is applied. Its mass is m=2 kg. Find the velocity after 5 s.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":0,"unit":"m/s"},'
+        '{"symbol":"fx","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":4,"unit":"N"},'
+        '{"symbol":"m","scope_kind":"body_constant","body":1,'
+        '"value":2,"unit":"kg"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"s"}],'
+        '"goal":{"symbol":"v","scope_kind":"state",'
         '"phase":"p1","body":1}}\n\n'
 
         f"{_build_corrections_section(scenario_hint, regime_tag_hints, max_corrections, correction_store_path)}"

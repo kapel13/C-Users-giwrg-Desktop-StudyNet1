@@ -218,6 +218,117 @@ def projectile_magnitude_composition_rules(
     )
 
 
+def projectile_inverse_magnitude_vy_rules(
+    phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Solve |vy| from vm and vx: |vy| = sqrt(vm^2 - vx^2)."""
+
+    vm = state("vm", phase, body)
+    vx = state("vx", phase, body)
+    vy = state("vy", phase, body)
+
+    def _compute(*, vm: float, vx: float) -> float:
+        disc = vm * vm - vx * vx
+        if disc < -1e-12:
+            raise ValueError("vm^2 < vx^2: cannot extract |vy| from magnitude")
+        return math.sqrt(max(0.0, disc))
+
+    return (
+        RuleVariant(
+            id=f"proj_inv_mag_vy_{phase}",
+            family="projectile.inverse_magnitude_vy",
+            needs=(vm, vx),
+            produces=vy,
+            formula_text=f"|{vy.render()}| = sqrt({vm.render()}^2 - {vx.render()}^2)",
+            compute_fn=_compute,
+        ),
+    )
+
+
+def projectile_inverse_magnitude_vy_downward_rules(
+    phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Solve descending vy from vm and vx: vy = -sqrt(vm^2 - vx^2)."""
+
+    vm = state("vm", phase, body)
+    vx = state("vx", phase, body)
+    vy = state("vy", phase, body)
+
+    def _compute(*, vm: float, vx: float) -> float:
+        disc = vm * vm - vx * vx
+        if disc < -1e-12:
+            raise ValueError("vm^2 < vx^2: cannot extract descending vy from magnitude")
+        return -math.sqrt(max(0.0, disc))
+
+    return (
+        RuleVariant(
+            id=f"proj_inv_mag_vy_down_{phase}",
+            family="projectile.inverse_magnitude_vy_downward",
+            needs=(vm, vx),
+            produces=vy,
+            formula_text=f"{vy.render()} = -sqrt({vm.render()}^2 - {vx.render()}^2)",
+            compute_fn=_compute,
+        ),
+    )
+
+
+def projectile_inverse_magnitude_vx_rules(
+    phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Solve |vx| from vm and vy: |vx| = sqrt(vm^2 - vy^2)."""
+
+    vm = state("vm", phase, body)
+    vy = state("vy", phase, body)
+    vx = state("vx", phase, body)
+
+    def _compute(*, vm: float, vy: float) -> float:
+        disc = vm * vm - vy * vy
+        if disc < -1e-12:
+            raise ValueError("vm^2 < vy^2: cannot extract |vx| from magnitude")
+        return math.sqrt(max(0.0, disc))
+
+    return (
+        RuleVariant(
+            id=f"proj_inv_mag_vx_{phase}",
+            family="projectile.inverse_magnitude_vx",
+            needs=(vm, vy),
+            produces=vx,
+            formula_text=f"|{vx.render()}| = sqrt({vm.render()}^2 - {vy.render()}^2)",
+            compute_fn=_compute,
+        ),
+    )
+
+
+def projectile_angle_from_components_rules(
+    phase: str,
+    body: int = 1,
+) -> tuple[RuleVariant, ...]:
+    """Recover the acute angle between the velocity vector and the ground."""
+
+    vx = state("vx", phase, body)
+    vy = state("vy", phase, body)
+    th = state("th", phase, body)
+
+    def _compute_angle(*, vx: float, vy: float) -> float:
+        if abs(vx) < 1e-12 and abs(vy) < 1e-12:
+            raise ValueError("angle is undefined for zero velocity")
+        return math.degrees(math.atan2(abs(vy), abs(vx)))
+
+    return (
+        RuleVariant(
+            id=f"proj_angle_from_components_{phase}",
+            family="projectile.angle_from_components",
+            needs=(vx, vy),
+            produces=th,
+            formula_text=f"{th.render()} = atan2(abs({vy.render()}), abs({vx.render()}))",
+            compute_fn=_compute_angle,
+        ),
+    )
+
+
 def projectile_same_level_core_laws(body: int = 1) -> tuple[RuleVariant, ...]:
     """Core reusable laws for the first projectile slice."""
     return projectile_launch_pair_laws("p2", body) + projectile_vertical_motion_laws("p0", "p2", body)
@@ -230,6 +341,10 @@ def projectile_launch_pair_laws(end_phase: str, body: int = 1) -> tuple[RuleVari
         projectile_launch_decomposition_rules("p0", body)
         + projectile_horizontal_motion_laws("p0", end_phase, body)
         + projectile_magnitude_composition_rules(end_phase, body)
+        + projectile_angle_from_components_rules(end_phase, body)
+        + projectile_inverse_magnitude_vy_rules(end_phase, body)
+        + projectile_inverse_magnitude_vy_downward_rules(end_phase, body)
+        + projectile_inverse_magnitude_vx_rules(end_phase, body)
     )
 
 

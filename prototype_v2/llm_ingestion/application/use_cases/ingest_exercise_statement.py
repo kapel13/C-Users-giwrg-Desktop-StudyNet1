@@ -86,7 +86,11 @@ _KNOWN_SYMBOLS = {
 _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
     "horizontal_launch": {
         "launch": ("projectile.constraint_horizontal_launch",),
-        "impact": ("projectile.constraint_ground_impact_height",),
+        "after_given_time": ("projectile.inverse_magnitude_vy_downward",),
+        "impact": (
+            "projectile.constraint_ground_impact_height",
+            "projectile.inverse_magnitude_vy_downward",
+        ),
     },
     "oblique_launch": {
         "apex": ("projectile.constraint_top_vertical_velocity",),

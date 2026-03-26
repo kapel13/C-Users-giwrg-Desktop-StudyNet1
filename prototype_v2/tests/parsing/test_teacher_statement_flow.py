@@ -70,6 +70,129 @@ def test_teacher_statement_flow_returns_ready_result_with_phase_and_regime_paylo
         ),
     )
 
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_theta_goal():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally from a height of 20 m with speed 15 m/s; find the impact angle.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":15,"unit":"m/s"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"theta","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":null,"unit":"deg"}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_x_goal_when_x0_is_given():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally from height 20 m with speed 15 m/s. Find x when the height is 5 m, given x0 = 2 m.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"x0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":2,"unit":"m"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":15,"unit":"m/s"},'
+            '{"symbol":"y","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":5,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"x","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":null,"unit":"m"}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_theta_goal_from_vm():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally with speed 15 m/s. At impact its speed is 25 m/s. Find the impact angle.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":15,"unit":"m/s"},'
+            '{"symbol":"vm","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":25,"unit":"m/s"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"theta","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":null,"unit":"deg"}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_after_given_time_dt_from_vm():
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally with speed 30 m/s from height 125 m. g = 10 m/s^2. Find when its speed becomes 45 m/s.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":30,"unit":"m/s"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":125,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"},'
+            '{"symbol":"vm","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":45,"unit":"m/s"}],'
+            '"goal":{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":"s"}}'
+        ),
+        max_paths=3000,
+    )
+
     assert result.outcome_code == "ready"
     assert result.path_generation_executed is True
     assert result.has_prepared_exercise is True

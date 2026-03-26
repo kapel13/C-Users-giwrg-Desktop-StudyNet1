@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from prototype_v2.exercise.domain.exercise import ExerciseDefinition
 from prototype_v2.exercise.fixtures.physics_horizontal_launch import (
-    horizontal_launch_find_dx,
     horizontal_launch_find_dt,
+    horizontal_launch_find_dt_from_vm,
+    horizontal_launch_find_dx,
+    horizontal_launch_find_theta,
+    horizontal_launch_find_x,
     horizontal_launch_find_vx,
 )
 from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
@@ -74,8 +77,11 @@ _FIXTURE_EXERCISES: tuple[ExerciseDefinition, ...] = (
     rough_surface_find_fx,
     rough_surface_find_mu,
     horizontal_launch_find_dt,
+    horizontal_launch_find_dt_from_vm,
     horizontal_launch_find_dx,
     horizontal_launch_find_vx,
+    horizontal_launch_find_theta,
+    horizontal_launch_find_x,
     oblique_launch_find_time_to_top,
     oblique_launch_find_peak_y,
     oblique_launch_find_dx_at_top,

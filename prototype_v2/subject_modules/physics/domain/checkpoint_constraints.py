@@ -229,6 +229,7 @@ def horizontal_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     ax_p0_p1 = segment("ax", "p0", "p1", body)
     ay_p0_p1 = segment("ay", "p0", "p1", body)
     vx_p0 = state("vx", "p0", body)
+    vx_p1 = state("vx", "p1", body)
     vy_p0 = state("vy", "p0", body)
     y_p1 = state("y", "p1", body)
 
@@ -240,6 +241,24 @@ def horizontal_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
             produces=ax_p0_p1,
             formula_text="ax_p0_p1 = 0",
             compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id="hlaunch_constraint_vx_constant_fwd_p0_p1",
+            family="projectile.constraint_horizontal_free_flight",
+            needs=(vx_p0,),
+            input_names=("vx",),
+            produces=vx_p1,
+            formula_text="vx_p1 = vx_p0 (ax=0)",
+            compute_fn=lambda *, vx: vx,
+        ),
+        RuleVariant(
+            id="hlaunch_constraint_vx_constant_bwd_p0_p1",
+            family="projectile.constraint_horizontal_free_flight",
+            needs=(vx_p1,),
+            input_names=("vx",),
+            produces=vx_p0,
+            formula_text="vx_p0 = vx_p1 (ax=0)",
+            compute_fn=lambda *, vx: vx,
         ),
         RuleVariant(
             id="hlaunch_constraint_ay_free_flight_p0_p1",

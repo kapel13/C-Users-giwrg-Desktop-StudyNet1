@@ -82,6 +82,7 @@ def _family_label(family: str) -> str:
         "projectile.displacement_update_y": "κατακόρυφης μετατόπισης βολής",
         "projectile.decomposition_vertical_launch": "κατακόρυφης ανάλυσης της αρχικής ταχύτητας",
         "projectile.magnitude_composition": "σύνθεσης του μέτρου της ταχύτητας",
+        "projectile.angle_from_components": "εύρεσης της γωνίας από τις συνιστώσες της ταχύτητας",
     }
     if not family:
         return "σχετικής φυσικής οικογένειας"

@@ -71,6 +71,8 @@ PROJECTILE_SAME_LEVEL = ScenarioDef(
         "projectile.constraint_vertical_force_balance",
         "projectile.constraint_same_level",
         "projectile.magnitude_composition",
+        "projectile.inverse_magnitude_vy",
+        "projectile.inverse_magnitude_vx",
         "kinematics.mean_velocity_x",
     ),
 )
@@ -147,6 +149,7 @@ HORIZONTAL_LAUNCH = ScenarioDef(
     phases=(PhaseIndex("p0"), PhaseIndex("p1")),
     body_count=1,
     allowed_rule_families=(
+        "structural.state_segment_link_x",
         "structural.state_segment_link_y",
         "kinematics.velocity_x",
         "kinematics.displacement_x",
@@ -159,6 +162,10 @@ HORIZONTAL_LAUNCH = ScenarioDef(
         "projectile.constraint_horizontal_launch",
         "projectile.constraint_ground_impact_height",
         "projectile.magnitude_composition",
+        "projectile.angle_from_components",
+        "projectile.inverse_magnitude_vy",
+        "projectile.inverse_magnitude_vy_downward",
+        "projectile.inverse_magnitude_vx",
     ),
 )
 
@@ -189,6 +196,8 @@ OBLIQUE_AT_TIME = ScenarioDef(
         "projectile.constraint_vertical_free_flight",
         "projectile.constraint_vertical_force_balance",
         "projectile.magnitude_composition",
+        "projectile.inverse_magnitude_vy",
+        "projectile.inverse_magnitude_vx",
     ),
 )
 
@@ -219,6 +228,8 @@ OBLIQUE_LOWER_LANDING = ScenarioDef(
         "projectile.constraint_vertical_force_balance",
         "projectile.constraint_ground_impact_height",
         "projectile.magnitude_composition",
+        "projectile.inverse_magnitude_vy",
+        "projectile.inverse_magnitude_vx",
     ),
 )
 
@@ -245,6 +256,8 @@ OBLIQUE_LAUNCH = ScenarioDef(
         "projectile.constraint_vertical_free_flight",
         "projectile.constraint_top_vertical_velocity",
         "projectile.magnitude_composition",
+        "projectile.inverse_magnitude_vy",
+        "projectile.inverse_magnitude_vx",
     ),
 )
 

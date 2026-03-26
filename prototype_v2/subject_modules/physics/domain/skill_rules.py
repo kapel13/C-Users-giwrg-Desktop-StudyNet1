@@ -20,6 +20,8 @@ from prototype_v2.subject_modules.physics.domain.core_laws import (
     kinematics_1d_uniform_core_laws,
     mean_velocity_x_laws,
     projectile_gravity_energy_laws,
+    projectile_inverse_magnitude_vx_rules,
+    projectile_inverse_magnitude_vy_rules,
     projectile_launch_core_laws,
     projectile_launch_decomposition_rules,
     projectile_launch_pair_laws,
@@ -289,6 +291,8 @@ def all_physics_rules(
 
     local_rules: list[RuleVariant] = []
     magnitude_phases: set[str] = set()
+    inverse_mag_vy_phases: set[str] = set()
+    inverse_mag_vx_phases: set[str] = set()
     launch_decomposition_enabled = False
 
     local_rules.extend(structural_segment_composition_rules(phase_ids, body))
@@ -369,11 +373,25 @@ def all_physics_rules(
             magnitude_phases.add(start_phase)
             magnitude_phases.add(end_phase)
 
+        if "projectile.inverse_magnitude_vy" in allowed_families:
+            inverse_mag_vy_phases.add(start_phase)
+            inverse_mag_vy_phases.add(end_phase)
+
+        if "projectile.inverse_magnitude_vx" in allowed_families:
+            inverse_mag_vx_phases.add(start_phase)
+            inverse_mag_vx_phases.add(end_phase)
+
     if launch_decomposition_enabled:
         local_rules.extend(projectile_launch_decomposition_rules("p0", body))
 
     for phase in sorted(magnitude_phases):
         local_rules.extend(projectile_magnitude_composition_rules(phase, body))
+
+    for phase in sorted(inverse_mag_vy_phases):
+        local_rules.extend(projectile_inverse_magnitude_vy_rules(phase, body))
+
+    for phase in sorted(inverse_mag_vx_phases):
+        local_rules.extend(projectile_inverse_magnitude_vx_rules(phase, body))
 
     # Cross-segment linking rules (e.g. shared acceleration across segments)
     all_segment_families: set[str] = set()

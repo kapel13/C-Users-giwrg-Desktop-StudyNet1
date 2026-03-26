@@ -12,3 +12,4 @@ class PathTree:
     """Minimal teacher path tree result."""
 
     paths: tuple[Path, ...] = field(default_factory=tuple)
+    dedup_activated: bool = False
