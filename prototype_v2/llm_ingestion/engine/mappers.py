@@ -14,7 +14,7 @@ def to_exercise_context(extraction: StatementExtraction) -> ExerciseContext:
         scenario = resolve_scenario(extraction.scenario_id)
         return ExerciseContext(
             scenario_id=scenario.id,
-            body_count=scenario.body_count,
+            body_count=max(scenario.body_count, extraction.body_count),
             phase_count=scenario.phase_count,
         )
 

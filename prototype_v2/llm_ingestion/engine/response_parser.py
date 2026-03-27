@@ -36,6 +36,15 @@ class StatementScopedQuantity:
     unit: str = ""                # for givens only
 
 
+@dataclass(frozen=True)
+class StatementInteraction:
+    """One extracted cross-body interaction."""
+    interaction_type: str = ""       # "encounter" | "overtake" | "collision" | "none"
+    interaction_phase: str = ""      # phase where interaction occurs
+    interaction_bodies: tuple[int, ...] = field(default_factory=tuple)
+    interaction_axes: tuple[str, ...] = field(default_factory=tuple)
+
+
 # ── Υπάρχον (με επεκτάσεις) ─────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -65,6 +74,7 @@ class StatementExtraction:
     regime_segments: tuple[StatementRegimeSegment, ...] = field(default_factory=tuple)
     scoped_givens: tuple[StatementScopedQuantity, ...] = field(default_factory=tuple)
     scoped_goal: StatementScopedQuantity | None = None
+    interactions: tuple[StatementInteraction, ...] = field(default_factory=tuple)
 
 
 # ── Parsers ──────────────────────────────────────────────────────
@@ -134,6 +144,35 @@ def _parse_regime_segments(raw: list) -> tuple[StatementRegimeSegment, ...]:
     return tuple(results)
 
 
+def _parse_interactions(raw: list) -> tuple[StatementInteraction, ...]:
+    """Parse the interactions array from the extraction JSON."""
+    results: list[StatementInteraction] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        itype = str(item.get("type", item.get("interaction_type", ""))).strip()
+        if not itype or itype == "none":
+            continue
+        phase = str(item.get("phase", item.get("interaction_phase", ""))).strip()
+        raw_bodies = item.get("bodies", item.get("interaction_bodies", []))
+        if not isinstance(raw_bodies, (list, tuple)):
+            raw_bodies = []
+        bodies = tuple(int(b) for b in raw_bodies if b is not None)
+        raw_axes = item.get("axes", item.get("interaction_axes", []))
+        if isinstance(raw_axes, str):
+            raw_axes = [raw_axes]
+        elif not isinstance(raw_axes, (list, tuple)):
+            raw_axes = []
+        axes = tuple(str(a).strip() for a in raw_axes if str(a).strip())
+        results.append(StatementInteraction(
+            interaction_type=itype,
+            interaction_phase=phase,
+            interaction_bodies=bodies,
+            interaction_axes=axes,
+        ))
+    return tuple(results)
+
+
 def _has_scoped_fields(item: dict) -> bool:
     """Detect whether a given item uses the new scoped format."""
     return "scope_kind" in item
@@ -146,9 +185,10 @@ def parse_statement_extraction_json(payload: str) -> StatementExtraction:
     """
     data = json.loads(payload)
 
-    # ── Phase events + regime segments ──
+    # ── Phase events + regime segments + interactions ──
     phase_events = _parse_phase_events(data.get("phase_events", []))
     regime_segments = _parse_regime_segments(data.get("regime_segments", []))
+    interactions = _parse_interactions(data.get("interactions", []))
 
     # ── Givens: detect legacy vs scoped ──
     raw_givens = data.get("givens", ())
@@ -205,4 +245,5 @@ def parse_statement_extraction_json(payload: str) -> StatementExtraction:
         regime_segments=regime_segments,
         scoped_givens=tuple(scoped_givens),
         scoped_goal=scoped_goal,
+        interactions=interactions,
     )

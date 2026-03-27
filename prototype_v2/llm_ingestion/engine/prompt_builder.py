@@ -11,6 +11,7 @@ from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS
 _ALLOWED_EVENTS = (
     "launch", "after_given_time", "apex", "impact",
     "same_level_return", "lower_landing", "contact_start", "contact_end",
+    "encounter",
 )
 
 _ALLOWED_REGIME_TAGS = (
@@ -74,7 +75,8 @@ def build_statement_ingestion_prompt(
         '  "phase_events": [],\n'
         '  "regime_segments": [],\n'
         '  "givens": [],\n'
-        '  "goal": {}\n'
+        '  "goal": {},\n'
+        '  "interactions": []\n'
         "}\n\n"
 
         "=== Field rules ===\n\n"
@@ -114,6 +116,17 @@ def build_statement_ingestion_prompt(
         "  Same scope_kind rules as givens, but without value/unit.\n"
         '  Shape: {{"symbol": "dt", "scope_kind": "segment", '
         '"from_phase": "p0", "to_phase": "p2", "body": 1}}\n\n'
+
+        "- interactions: optional array of cross-body interactions (default empty).\n"
+        "  Only include when the statement describes two or more bodies meeting, "
+        "overtaking, or encountering each other at the same position.\n"
+        "  Allowed type values: encounter, overtake.\n"
+        "  axes: position coordinates shared at interaction. "
+        'Use ["x"] for 1D motion, ["y"] for vertical, ["x","y"] for 2D.\n'
+        "  Do not add interactions for single-body exercises or when no interaction "
+        "is described in the statement.\n"
+        '  Shape: {{"type": "encounter", "phase": "p1", '
+        '"bodies": [1, 2], "axes": ["x"]}}\n\n'
 
         "=== Extraction rules ===\n\n"
         "- Preserve the teacher-facing symbol text (v0, theta, y0, etc.) — "
@@ -316,6 +329,35 @@ def build_statement_ingestion_prompt(
         '"to_phase":"p1","body":1,"value":5,"unit":"s"}],'
         '"goal":{"symbol":"v","scope_kind":"state",'
         '"phase":"p1","body":1}}\n\n'
+
+        "Example 9 — Two-body encounter (1D, 2 phases):\n"
+        "Statement: \"Two bodies start simultaneously. Body 1 starts from rest "
+        "with acceleration 5 m/s^2. Body 2 starts with velocity 20 m/s and "
+        "acceleration 2 m/s^2. After 10 s they are at the same position. "
+        "Find body 2's velocity at that time.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":2,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"encounter"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":0,"unit":"m/s"},'
+        '{"symbol":"a","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"m/s^2"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":10,"unit":"s"},'
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":2,'
+        '"value":20,"unit":"m/s"},'
+        '{"symbol":"a","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":2,"value":2,"unit":"m/s^2"}],'
+        '"goal":{"symbol":"v","scope_kind":"state",'
+        '"phase":"p1","body":2},'
+        '"interactions":['
+        '{"type":"encounter","phase":"p1",'
+        '"bodies":[1,2],"axes":["x"]}]}\n\n'
 
         f"{_build_corrections_section(scenario_hint, regime_tag_hints, max_corrections, correction_store_path)}"
         f"Statement:\n{statement_text.strip()}"

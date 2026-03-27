@@ -79,7 +79,7 @@ def test_response_parser_preserves_value_bearing_given_details_when_present():
     assert extraction.given_details[1].value == 10.0
 
 
-def test_mapper_prefers_registered_scenario_shape_over_llm_suggestions():
+def test_mapper_preserves_extracted_body_count_while_preferring_registered_phase_shape():
     extraction = parse_statement_extraction_json(
         '{"scenario_id":"projectile_same_level","body_count":7,"phase_count":99,'
         '"givens":["v","theta","g"],"goal":"x"}'
@@ -88,7 +88,7 @@ def test_mapper_prefers_registered_scenario_shape_over_llm_suggestions():
     context = to_exercise_context(extraction)
 
     assert context.scenario_id == "projectile_same_level"
-    assert context.body_count == 1
+    assert context.body_count == 7
     assert context.phase_count == 3
 
 
@@ -190,7 +190,7 @@ def test_ingest_exercise_statement_exposes_stable_application_output_shape():
     assert isinstance(result.extraction_snapshot, StatementExtractionSnapshot)
     assert isinstance(result.exercise_candidate, ExerciseCandidate)
     assert result.extraction_snapshot.scenario.used_registered_shape is True
-    assert result.exercise_candidate.scenario.body_count == 1
+    assert result.exercise_candidate.scenario.body_count == 9
     assert result.exercise_candidate.scenario.phase_count == 2
     assert tuple(issue.code for issue in result.issues) == ("registered_scenario_shape_applied",)
 

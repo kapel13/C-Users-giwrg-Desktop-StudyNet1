@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from prototype_v2.shared_kernel.domain.exceptions import InvariantViolation
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
+from prototype_v2.subject_modules.physics.domain.relation_spec import RelationSpec
 from prototype_v2.subject_modules.physics.domain.scenario import ScenarioDef, resolve_scenario
 from prototype_v2.subject_modules.physics.domain.state import State
 
@@ -23,6 +24,7 @@ class ExerciseDefinition:
     allowed_rule_families: tuple[str, ...] = field(default_factory=tuple)
     segment_rule_families: dict[str, tuple[str, ...]] = field(default_factory=dict)
     scenario_override: ScenarioDef | None = None
+    relations: tuple[RelationSpec, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         scenario = self.scenario
@@ -66,6 +68,14 @@ class ExerciseDefinition:
                     f"Exercise {self.id} uses unknown end phase {ref.end_phase} for scenario {scenario.id}"
                 )
 
+        for rel in self.relations:
+            max_body = max(rel.body_a, rel.body_b)
+            if max_body > scenario.body_count:
+                raise InvariantViolation(
+                    f"Exercise {self.id} uses relation body {max_body} "
+                    f"outside scenario body_count={scenario.body_count}"
+                )
+
     @property
     def scenario(self) -> ScenarioDef:
         if self.scenario_override is not None:
@@ -74,9 +84,15 @@ class ExerciseDefinition:
 
     @property
     def active_rule_families(self) -> tuple[str, ...]:
-        if self.allowed_rule_families:
-            return self.allowed_rule_families
-        return self.scenario.allowed_rule_families
+        base = (
+            self.allowed_rule_families
+            if self.allowed_rule_families
+            else self.scenario.allowed_rule_families
+        )
+        if not self.relations:
+            return base
+        encounter_families = {f"encounter.{rel.kind}" for rel in self.relations}
+        return tuple(sorted(set(base) | encounter_families))
 
     def rule_families_for_segment(
         self,

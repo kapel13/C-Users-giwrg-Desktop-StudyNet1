@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from prototype_v2.exercise.domain.exercise import ExerciseDefinition
 from prototype_v2.llm_ingestion.application.dto import (
@@ -24,6 +25,7 @@ from prototype_v2.llm_ingestion.engine.regime_rule_registry import (
 from prototype_v2.llm_ingestion.engine.response_parser import (
     StatementGiven,
     StatementExtraction,
+    StatementInteraction,
     StatementPhaseEvent,
     StatementRegimeSegment,
     StatementScopedQuantity,
@@ -34,6 +36,7 @@ from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
     build_quantity_ref,
 )
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
+from prototype_v2.subject_modules.physics.domain.relation_spec import RelationSpec
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS, resolve_scenario
 
 _CONTRACT_VERSION = "teacher_statement_ingestion.v1"
@@ -122,6 +125,63 @@ def _apply_descending_vy_sign(
     for ref in list(givens):
         if ref.name == "vy" and ref.phase in descending_phases and givens[ref] > 0:
             givens[ref] = -givens[ref]
+
+
+def _interactions_to_relations(
+    interactions: tuple[StatementInteraction, ...],
+    phase_events: tuple[StatementPhaseEvent, ...],
+    regime_segments: tuple[StatementRegimeSegment, ...],
+) -> tuple[RelationSpec, ...]:
+    """Convert supported interactions into relation specs.
+
+    For encounter/overtake interactions:
+    - Maps same_x / same_y at the specified interaction phase.
+    - Maps same_dt from the first phase to the interaction phase, only when
+      the segment can be resolved unambiguously as one direct segment from
+      the first phase to the interaction phase.
+    """
+    if not interactions or not phase_events:
+        return ()
+
+    first_phase = phase_events[0].phase_id if phase_events else ""
+
+    relations: list[RelationSpec] = []
+    for interaction in interactions:
+        if interaction.interaction_type not in ("encounter", "overtake"):
+            continue
+        if len(interaction.interaction_bodies) < 2:
+            continue
+        if not interaction.interaction_phase:
+            continue
+
+        body_a = interaction.interaction_bodies[0]
+        body_b = interaction.interaction_bodies[1]
+        phase = interaction.interaction_phase
+
+        for axis in interaction.interaction_axes:
+            if axis in ("x", "y"):
+                relations.append(RelationSpec(
+                    kind=f"same_{axis}",
+                    body_a=body_a,
+                    body_b=body_b,
+                    phase=phase,
+                ))
+
+        direct_segment_count = sum(
+            1
+            for seg in regime_segments
+            if seg.from_phase == first_phase and seg.to_phase == phase
+        )
+        if first_phase and first_phase != phase and direct_segment_count == 1:
+            relations.append(RelationSpec(
+                kind="same_dt",
+                body_a=body_a,
+                body_b=body_b,
+                phase=first_phase,
+                end_phase=phase,
+            ))
+
+    return tuple(relations)
 
 
 _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -279,6 +339,7 @@ def _build_scoped_exercise(
         return None, issues
 
     dynamic_scenario = None
+    body_count_scenario = None
     extracted_segment_rule_families = resolve_segment_rule_families(extraction.regime_segments)
     extraction_phase_count = len(extraction.phase_events)
 
@@ -298,6 +359,11 @@ def _build_scoped_exercise(
                     return None, issues
             else:
                 return None, issues
+        elif extraction.body_count > registered.body_count:
+            # Phase structure matches but extraction reports more bodies.
+            # Clone registered scenario with updated body_count to preserve
+            # its curated phase structure and allowed rule families.
+            body_count_scenario = replace(registered, body_count=extraction.body_count)
         # else: registered scenario fits, use it as-is
     elif extraction.phase_events and extraction.regime_segments:
         # No registered scenario but structural data exists — build dynamic
@@ -421,6 +487,12 @@ def _build_scoped_exercise(
             f for f in allowed_rule_families if f in scenario_set
         )
 
+    relations = _interactions_to_relations(
+        extraction.interactions,
+        extraction.phase_events,
+        extraction.regime_segments,
+    )
+
     try:
         exercise = ExerciseDefinition(
             id=f"ingested_{scenario_id}_{goal_result.ref.render()}",
@@ -430,7 +502,8 @@ def _build_scoped_exercise(
             goal=goal_result.ref,
             allowed_rule_families=exercise_families,
             segment_rule_families=segment_rule_families,
-            scenario_override=dynamic_scenario,
+            scenario_override=dynamic_scenario or body_count_scenario,
+            relations=relations,
         )
     except Exception:
         return None, issues
@@ -447,7 +520,7 @@ def _scenario_hint(extraction: StatementExtraction) -> StatementScenarioHint:
         return StatementScenarioHint(
             raw_scenario_id=raw_scenario_id,
             resolved_scenario_id=scenario.id,
-            body_count=scenario.body_count,
+            body_count=max(scenario.body_count, extraction.body_count),
             phase_count=scenario.phase_count,
             used_registered_shape=(
                 extraction.body_count != scenario.body_count

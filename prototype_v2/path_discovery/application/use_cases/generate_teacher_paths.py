@@ -174,13 +174,27 @@ def generate_teacher_paths(
         )
 
     config = DiscoveryConfig(max_depth=resolved_max_depth, max_paths=resolved_max_paths)
-    if exercise.scenario_override is not None:
-        rules = all_physics_rules(
-            exercise.scenario_override.phase_ids,
-            segment_rule_families=exercise.segment_rule_families,
+    body_count = exercise.scenario.body_count
+    rules_list: list = []
+    for body in range(1, body_count + 1):
+        if exercise.scenario_override is not None and exercise.segment_rule_families:
+            # Dynamic scenario with segment-local rule gating
+            rules_list.extend(all_physics_rules(
+                exercise.scenario_override.phase_ids,
+                body=body,
+                segment_rule_families=exercise.segment_rule_families,
+            ))
+        else:
+            # Registered scenario (with or without body_count override)
+            rules_list.extend(rules_for_scenario(exercise.scenario_id, body=body))
+    rules = tuple(rules_list)
+
+    if exercise.relations:
+        from prototype_v2.subject_modules.physics.domain.encounter_rules import (
+            encounter_linking_rules,
         )
-    else:
-        rules = rules_for_scenario(exercise.scenario_id)
+        rules = rules + encounter_linking_rules(exercise.relations)
+
     path_tree = discover_paths(exercise, rules, config=config)
     path_count = len(path_tree.paths)
     was_capped = path_count >= resolved_max_paths
