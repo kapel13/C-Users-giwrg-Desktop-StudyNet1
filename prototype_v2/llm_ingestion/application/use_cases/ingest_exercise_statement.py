@@ -83,6 +83,47 @@ _KNOWN_SYMBOLS = {
     "meanvelocity",
 }
 
+# Scenarios where the body ONLY descends vertically (vy ≤ 0 after launch).
+_ALWAYS_DESCENDING_VY_SCENARIOS: frozenset[str] = frozenset({
+    "horizontal_launch",
+    "free_fall",
+})
+
+# Phase events where the body is past launch / in descent.
+_DESCENDING_PHASE_EVENTS: frozenset[str] = frozenset({
+    "after_given_time",
+    "impact",
+})
+
+
+def _apply_descending_vy_sign(
+    givens: dict[QuantityRef, float],
+    phase_events: tuple[StatementPhaseEvent, ...],
+    scenario_id: str,
+) -> None:
+    """Negate positive vy givens that contradict the scenario's descent convention.
+
+    In horizontal-launch and free-fall scenarios vy is always ≤ 0 after the
+    launch phase (ay = −g, starting from vy₀ = 0).  The LLM often extracts the
+    magnitude as a positive number.  This helper flips the sign in-place so
+    that the downstream solver receives the correct signed value.
+    """
+    if scenario_id not in _ALWAYS_DESCENDING_VY_SCENARIOS:
+        return
+
+    descending_phases: set[str] = {
+        ev.phase_id
+        for ev in phase_events
+        if ev.event in _DESCENDING_PHASE_EVENTS
+    }
+    if not descending_phases:
+        return
+
+    for ref in list(givens):
+        if ref.name == "vy" and ref.phase in descending_phases and givens[ref] > 0:
+            givens[ref] = -givens[ref]
+
+
 _SCENARIO_EVENT_RULE_FAMILIES: dict[str, dict[str, tuple[str, ...]]] = {
     "horizontal_launch": {
         "launch": ("projectile.constraint_horizontal_launch",),
@@ -359,6 +400,9 @@ def _build_scoped_exercise(
             ))
             return None, issues
         givens[result.ref] = scoped_given.value
+
+    # ── Sign correction for descending vy ──────────────────────
+    _apply_descending_vy_sign(givens, extraction.phase_events, scenario_id)
 
     if not givens:
         return None, issues

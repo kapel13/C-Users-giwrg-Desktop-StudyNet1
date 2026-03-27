@@ -201,6 +201,46 @@ def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_after_g
     assert result.teacher_paths.has_paths is True
 
 
+def test_teacher_statement_flow_negates_positive_vy_in_horizontal_launch_after_given_time():
+    """vy given as +10 (magnitude) must be negated to -10 for a descending body."""
+    result = generate_teacher_paths_from_statement(
+        "A body is launched horizontally at 10 m/s from height 20 m. g=10. Find when vy = vx.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":10,"unit":"m/s"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":20,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","phase":"","from_phase":"","to_phase":"","body":null,"value":10,"unit":"m/s^2"},'
+            '{"symbol":"vy","scope_kind":"state","phase":"p1","from_phase":"","to_phase":"","body":1,"value":10,"unit":"m/s"}],'
+            '"goal":{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":"s"}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+    # Verify the sign was corrected: vy_p1 should be -10
+    exercise = result.ingestion.path_preparation.prepared_exercise
+    vy_p1_refs = [ref for ref in exercise.givens if ref.name == "vy" and ref.phase == "p1"]
+    assert len(vy_p1_refs) == 1
+    assert exercise.givens[vy_p1_refs[0]] == -10.0
+
+    # Verify the computed dt ≈ 1.0 s
+    assert result.teacher_paths.path_tree is not None
+    first_path = result.teacher_paths.path_tree.paths[0]
+    dt_step = [s for s in first_path.steps if s.produced.name == "dt"]
+    assert len(dt_step) == 1
+    assert abs(dt_step[0].produced_value - 1.0) < 1e-9
+
+
 def test_teacher_statement_flow_is_guarded_when_candidate_is_not_fully_prepared():
     result = generate_teacher_paths_from_statement(
         "A projectile is launched and later lands at the same level.",
