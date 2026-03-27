@@ -92,3 +92,35 @@ horizontal_launch_find_dt_from_vm = ExerciseDefinition(
     goal=segment("dt", "p0", "p1", 1),
     expected_value=2.0,
 )
+
+
+# ── Harder exercises ──
+
+
+horizontal_launch_find_vy_impact = ExerciseDefinition(
+    id="horizontal_launch_find_vy_impact",
+    title="Horizontal launch: find impact vertical velocity from height only",
+    scenario_id="horizontal_launch",
+    givens={
+        state("y", "p0", 1): 80.0,
+        gravity(): 10.0,
+    },
+    goal=state("vy", "p1", 1),
+    # dt = sqrt(2*80/10) = 4, vy = 0 + (-10)*4 = -40
+    expected_value=-40.0,
+)
+
+
+horizontal_launch_find_vm_impact = ExerciseDefinition(
+    id="horizontal_launch_find_vm_impact",
+    title="Horizontal launch: find impact speed from height and launch speed",
+    scenario_id="horizontal_launch",
+    givens={
+        state("vx", "p0", 1): 30.0,
+        state("y", "p0", 1): 125.0,
+        gravity(): 10.0,
+    },
+    goal=state("vm", "p1", 1),
+    # dt=5, vy=-50, vx=30, vm = sqrt(900+2500) = sqrt(3400)
+    expected_value=math.sqrt(3400.0),
+)

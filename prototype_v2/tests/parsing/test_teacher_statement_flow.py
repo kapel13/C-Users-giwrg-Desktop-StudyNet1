@@ -143,6 +143,44 @@ def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_x_goal_
     assert result.teacher_paths.has_paths is True
 
 
+def test_teacher_statement_flow_defaults_origin_for_vertical_throw_peak_height():
+    result = generate_teacher_paths_from_statement(
+        "A body is thrown vertically upward with speed 10 m/s. g = 10 m/s^2. Find the maximum height.",
+        (
+            '{"scenario_id":"vertical_throw_to_top","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"apex"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"vy0","scope_kind":"state","phase":"p0","value":10,"unit":"m/s"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"y","scope_kind":"state","phase":"p1"}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.outcome_code == "usable"
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
+    assert result.teacher_paths.has_paths is True
+    assert {
+        ref.render(): val
+        for ref, val in result.ingestion.path_preparation.prepared_exercise.givens.items()
+    } == {
+        "vy_p0_b1": 10.0,
+        "g": 10.0,
+        "x_p0_b1": 0.0,
+        "y_p0_b1": 0.0,
+    }
+
+
 def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_theta_goal_from_vm():
     result = generate_teacher_paths_from_statement(
         "A body is launched horizontally with speed 15 m/s. At impact its speed is 25 m/s. Find the impact angle.",
@@ -193,12 +231,17 @@ def test_teacher_statement_flow_can_generate_paths_for_horizontal_launch_after_g
         max_paths=3000,
     )
 
-    assert result.outcome_code == "ready"
+    assert result.outcome_code in {"ready", "weak"}
     assert result.path_generation_executed is True
     assert result.has_prepared_exercise is True
     assert result.ingestion.outcome_code == "usable"
-    assert result.teacher_paths.outcome_code is TeacherPathGenerationOutcomeCode.READY
+    assert result.teacher_paths.outcome_code in {
+        TeacherPathGenerationOutcomeCode.READY,
+        TeacherPathGenerationOutcomeCode.WEAK,
+    }
     assert result.teacher_paths.has_paths is True
+    if result.outcome_code == "weak":
+        assert any(issue.code == "path_limit_hit" for issue in result.teacher_paths.issues)
 
 
 def test_teacher_statement_flow_negates_positive_vy_in_horizontal_launch_after_given_time():
@@ -276,3 +319,232 @@ def test_teacher_statement_flow_preserves_fallback_when_scenario_is_unknown():
     assert result.has_prepared_exercise is False
     assert result.ingestion.outcome_code == "fallback"
     assert result.teacher_paths.outcome_code is TeacherPathGenerationOutcomeCode.GUARDED
+
+
+# ══════════════════════════════════════════════════════════════════
+# Extra harder exercises — teacher statement flow coverage
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_teacher_flow_free_fall_find_dt():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα αφήνεται ελεύθερο από ύψος 45 m. g = 10 m/s². Βρείτε τον χρόνο πτώσης.",
+        (
+            '{"scenario_id":"free_fall","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"release"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,"value":45,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"dt","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_free_fall_find_vy_impact():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα πέφτει ελεύθερα από ύψος 45 m. g = 10 m/s². Βρείτε την ταχύτητα πρόσκρουσης.",
+        (
+            '{"scenario_id":"free_fall","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"release"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,"value":45,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"vy","scope_kind":"state","phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_uniform_motion_find_dx():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα κινείται ευθύγραμμα ομαλά με ταχύτητα 5 m/s για 8 s. Βρείτε τη μετατόπιση.",
+        (
+            '{"scenario_id":"kinematics_1d_uniform","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"start"},'
+            '{"phase_id":"p1","event":"end"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["constant_velocity"]}],'
+            '"givens":['
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","body":1,"value":5,"unit":"m/s"},'
+            '{"symbol":"dt","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":8,"unit":"s"}],'
+            '"goal":{"symbol":"dx","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_kinematics_1d_find_x1():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα ξεκινά από x=5 m με ταχύτητα 10 m/s και επιτάχυνση 2 m/s². Βρείτε τη θέση μετά από 4 s.",
+        (
+            '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"start"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"x0","scope_kind":"state","phase":"p0","body":1,"value":5,"unit":"m"},'
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","body":1,"value":10,"unit":"m/s"},'
+            '{"symbol":"ax","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":2,"unit":"m/s^2"},'
+            '{"symbol":"dt","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":4,"unit":"s"}],'
+            '"goal":{"symbol":"x","scope_kind":"state","phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_projectile_find_range():
+    result = generate_teacher_paths_from_statement(
+        "Ένα βλήμα εκτοξεύεται με ταχύτητα 20 m/s υπό γωνία 30° ως προς το οριζόντιο. g=10. Βρείτε το βεληνεκές.",
+        (
+            '{"scenario_id":"projectile_same_level","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"apex"},'
+            '{"phase_id":"p2","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p2","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,"value":20,"unit":"m/s"},'
+            '{"symbol":"theta","scope_kind":"state","phase":"p0","body":1,"value":30,"unit":"deg"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"dx","scope_kind":"segment","from_phase":"p0","to_phase":"p2","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_vertical_throw_find_initial_velocity():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα εκτοξεύεται κατακόρυφα και φτάνει στο μέγιστο ύψος σε 2 s. g=10. Βρείτε την αρχική ταχύτητα.",
+        (
+            '{"scenario_id":"vertical_throw_to_top","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"apex"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"},'
+            '{"symbol":"dt","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":2,"unit":"s"}],'
+            '"goal":{"symbol":"vy0","scope_kind":"state","phase":"p0","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_oblique_lower_landing_find_range():
+    result = generate_teacher_paths_from_statement(
+        "Ένα βλήμα εκτοξεύεται με 20 m/s υπό 30° από ύψος 15 m. g=10. Βρείτε το οριζόντιο βεληνεκές.",
+        (
+            '{"scenario_id":"oblique_lower_landing","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,"value":20,"unit":"m/s"},'
+            '{"symbol":"theta","scope_kind":"state","phase":"p0","body":1,"value":30,"unit":"deg"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,"value":15,"unit":"m"}],'
+            '"goal":{"symbol":"dx","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_rough_surface_find_friction_force():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα μάζας 8 kg κινείται σε τραχεία επιφάνεια με μ=0.4. g=10. Βρείτε τη δύναμη τριβής.",
+        (
+            '{"scenario_id":"horizontal_rough_surface","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"start"},'
+            '{"phase_id":"p1","event":"end"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["contact","rough_surface"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":8,"unit":"kg"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"},'
+            '{"symbol":"mu","scope_kind":"body_constant","body":1,"value":0.4,"unit":""}],'
+            '"goal":{"symbol":"f","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_horizontal_launch_find_vm_impact():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα εκτοξεύεται οριζόντια με 30 m/s από ύψος 125 m. g=10. Βρείτε το μέτρο ταχύτητας κατά την πρόσκρουση.",
+        (
+            '{"scenario_id":"horizontal_launch","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"impact"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"vx","scope_kind":"state","phase":"p0","body":1,"value":30,"unit":"m/s"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,"value":125,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"vm","scope_kind":"state","phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True

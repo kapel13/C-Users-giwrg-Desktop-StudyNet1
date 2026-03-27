@@ -49,3 +49,21 @@ rough_surface_find_mu = ExerciseDefinition(
     goal=body_constant("mu", 1),
     expected_value=0.3,
 )
+
+
+# ── Harder exercises ──
+
+
+rough_surface_find_friction_force = ExerciseDefinition(
+    id="rough_surface_find_friction_force",
+    title="Rough surface: find friction force from mass and coefficient",
+    scenario_id="horizontal_rough_surface",
+    givens={
+        body_constant("m", 1): 8.0,
+        gravity(): 10.0,
+        body_constant("mu", 1): 0.4,
+    },
+    goal=segment("f", "p0", "p1", 1),
+    # W=80, N=80, f=μN=0.4*80=32
+    expected_value=32.0,
+)

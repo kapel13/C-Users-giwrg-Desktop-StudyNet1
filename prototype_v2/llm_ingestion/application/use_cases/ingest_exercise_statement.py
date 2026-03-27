@@ -35,6 +35,7 @@ from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
     ScopedBuildResult,
     build_quantity_ref,
 )
+from prototype_v2.subject_modules.physics.domain.quantities import state
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
 from prototype_v2.subject_modules.physics.domain.relation_spec import RelationSpec
 from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS, resolve_scenario
@@ -125,6 +126,37 @@ def _apply_descending_vy_sign(
     for ref in list(givens):
         if ref.name == "vy" and ref.phase in descending_phases and givens[ref] > 0:
             givens[ref] = -givens[ref]
+
+
+def _apply_default_origin_givens(
+    givens: dict[QuantityRef, float],
+    phase_events: tuple[StatementPhaseEvent, ...],
+    body_count: int,
+) -> None:
+    """Apply the platform convention that a single body starts at the origin."""
+    if body_count != 1:
+        return
+
+    origin_phase = phase_events[0].phase_id if phase_events else "p0"
+    if not origin_phase:
+        origin_phase = "p0"
+
+    givens.setdefault(state("x", origin_phase, 1), 0.0)
+    givens.setdefault(state("y", origin_phase, 1), 0.0)
+
+
+def _apply_default_single_body_binding(
+    scoped: StatementScopedQuantity,
+    body_count: int,
+) -> StatementScopedQuantity:
+    """Default omitted body bindings to body 1 for single-body statements."""
+    if (
+        body_count == 1
+        and scoped.body is None
+        and scoped.scope_kind in {"state", "segment", "body_constant"}
+    ):
+        return replace(scoped, body=1)
+    return scoped
 
 
 def _interactions_to_relations(
@@ -423,9 +455,13 @@ def _build_scoped_exercise(
         return frozenset()
 
     # Build goal ref
-    goal_result = build_quantity_ref(
+    scoped_goal = _apply_default_single_body_binding(
         extraction.scoped_goal,
-        regime_tags=_local_regime_tags(extraction.scoped_goal),
+        extraction.body_count,
+    )
+    goal_result = build_quantity_ref(
+        scoped_goal,
+        regime_tags=_local_regime_tags(scoped_goal),
         field_prefix="goal",
     )
     if goal_result.issue:
@@ -436,6 +472,10 @@ def _build_scoped_exercise(
     # Build given refs
     givens: dict[QuantityRef, float] = {}
     for scoped_given in extraction.scoped_givens:
+        scoped_given = _apply_default_single_body_binding(
+            scoped_given,
+            extraction.body_count,
+        )
         result = build_quantity_ref(
             scoped_given,
             regime_tags=_local_regime_tags(scoped_given),
@@ -469,23 +509,23 @@ def _build_scoped_exercise(
 
     # ── Sign correction for descending vy ──────────────────────
     _apply_descending_vy_sign(givens, extraction.phase_events, scenario_id)
+    _apply_default_origin_givens(givens, extraction.phase_events, extraction.body_count)
 
     if not givens:
         return None, issues
 
-    # Determine exercise-level allowed_rule_families override
+    # Determine exercise-level allowed_rule_families override.
+    #
+    # For registered scenarios we intentionally keep this empty so the
+    # prepared exercise uses the full curated scenario slice. Regime-derived
+    # families are still useful as extraction/debug metadata, but they are
+    # too incomplete to safely replace the scenario rule set because they do
+    # not capture every valid scenario-specific constraint/invariant.
     exercise_families = ()  # empty = use scenario defaults
     segment_rule_families: dict[str, tuple[str, ...]] = {}
     if dynamic_scenario is not None:
         exercise_families = allowed_rule_families
         segment_rule_families = extracted_segment_rule_families
-    elif allowed_rule_families and scenario_id in SCENARIOS:
-        # Only pass families that the scenario also allows
-        scenario = resolve_scenario(scenario_id)
-        scenario_set = set(scenario.allowed_rule_families)
-        exercise_families = tuple(
-            f for f in allowed_rule_families if f in scenario_set
-        )
 
     relations = _interactions_to_relations(
         extraction.interactions,

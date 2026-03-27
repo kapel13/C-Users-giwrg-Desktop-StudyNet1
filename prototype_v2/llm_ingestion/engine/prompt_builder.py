@@ -82,7 +82,8 @@ def build_statement_ingestion_prompt(
         "=== Field rules ===\n\n"
 
         f"{scenario_rule}"
-        "- body_count: conservative integer estimate; default to 1 when unclear.\n\n"
+        "- body_count: conservative integer estimate; default to 1 when unclear.\n"
+        "  For single-body statements, use body: 1 on state, segment, and body_constant quantities.\n\n"
 
         "- phase_events: array of checkpoints where the physical state changes.\n"
         f"  Allowed event values: {events_list}.\n"
@@ -141,6 +142,8 @@ def build_statement_ingestion_prompt(
         "- Never confuse position (where the body IS) with displacement (how far it MOVED).\n"
         "- If the statement says 'starts at position x=...' or 'is at x=...', emit x/x0 "
         "as scope_kind: 'state', never as dx.\n"
+        "- Platform convention: if a single-body statement does not specify an initial position, "
+        "assume body 1 starts at the axes origin and emit x0=0 and y0=0 at p0.\n"
         "- In a horizontal launch the launch velocity is purely horizontal -> "
         "use symbol \"vx\" (or \"v0\"), NOT \"vm\". "
         "\"vm\" is only for the magnitude of a velocity that has both x and y components "
@@ -150,7 +153,7 @@ def build_statement_ingestion_prompt(
         "A force acts over a time interval, it is NOT a body property.\n"
         "- Mass (m) is a body property -> use scope_kind: \"body_constant\" with body.\n"
         f"{uncertainty_rule}"
-        "- Do not infer givens or goals that are not stated.\n"
+        "- Do not infer givens or goals that are not stated, except for the default single-body origin convention above.\n"
         "- Prefer weak extraction over hallucinated completeness.\n"
         "- Do NOT output equations or useful formulas.\n"
         "- Use 'constant_acceleration_shared' ONLY when the statement explicitly says "

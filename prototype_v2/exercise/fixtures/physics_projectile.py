@@ -283,3 +283,39 @@ same_level_projectile_find_impact_vy_via_forces = ExerciseDefinition(
         "dynamics.newton_y",
     ),
 )
+
+
+# ── Harder exercises ──
+
+
+projectile_find_range = ExerciseDefinition(
+    id="projectile_find_range",
+    title="Same-level projectile: find horizontal range (multi-step)",
+    scenario_id="projectile_same_level",
+    givens={
+        state("vm", "p0", 1): 20.0,
+        state("th", "p0", 1): 30.0,
+        gravity(): 10.0,
+    },
+    goal=segment("dx", "p0", "p2", 1),
+    # vx=20cos30=10√3, vy=10, dt=2*10/10=2, dx=10√3*2=20√3
+    expected_value=20.0 * math.sqrt(3.0),
+)
+
+
+projectile_find_peak_speed_via_energy = ExerciseDefinition(
+    id="projectile_find_peak_speed_via_energy",
+    title="Same-level projectile: find speed at peak via energy conservation",
+    scenario_id="projectile_same_level",
+    givens={
+        body_constant("m", 1): 2.0,
+        state("vm", "p0", 1): 20.0,
+        gravity(): 10.0,
+        state("y", "p0", 1): 0.0,
+        state("y", "p1", 1): 5.0,
+    },
+    goal=state("vm", "p1", 1),
+    # ½mv0² + mgy0 = ½mv1² + mgy1 → 400 + 0 = v1² + 100 → v1=√300=10√3
+    expected_value=10.0 * math.sqrt(3.0),
+    allowed_rule_families=("energy.gravity_conservation",),
+)

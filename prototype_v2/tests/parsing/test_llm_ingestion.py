@@ -542,7 +542,52 @@ def test_ingest_exercise_statement_with_new_scoped_format():
     assert {
         ref.render(): val
         for ref, val in exercise.givens.items()
-    } == {"y_p0_b1": 20.0, "g": 10.0}
+    } == {"x_p0_b1": 0.0, "y_p0_b1": 20.0, "g": 10.0}
+
+
+def test_ingest_scoped_single_body_defaults_origin_and_body_binding():
+    payload = json.dumps({
+        "scenario_id": "vertical_throw_to_top",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "apex"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["free_flight", "constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "vy0", "scope_kind": "state", "phase": "p0",
+             "value": 10, "unit": "m/s"},
+            {"symbol": "g", "scope_kind": "global",
+             "value": 10, "unit": "m/s^2"},
+        ],
+        "goal": {
+            "symbol": "y", "scope_kind": "state",
+            "phase": "p1",
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "A body is thrown vertically upward with speed 10 m/s. Find the maximum height.",
+        payload,
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "y_p1_b1"
+    assert {
+        ref.render(): val
+        for ref, val in exercise.givens.items()
+    } == {
+        "vy_p0_b1": 10.0,
+        "g": 10.0,
+        "x_p0_b1": 0.0,
+        "y_p0_b1": 0.0,
+    }
 
 
 # ── Test: Unknown regime tag produces issue ──
@@ -858,6 +903,45 @@ def test_build_dynamic_scenario_def_from_extraction_data():
     assert "projectile.constraint_vertical_free_flight" in scenario.allowed_rule_families
     assert "structural.state_segment_link_x" in scenario.allowed_rule_families
     assert "structural.state_segment_link_y" in scenario.allowed_rule_families
+
+
+def test_registered_scenario_keeps_full_curated_rule_slice():
+    payload = json.dumps({
+        "scenario_id": "projectile_same_level",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "apex"},
+            {"phase_id": "p2", "event": "impact"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p2",
+             "tags": ["free_flight", "constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "v0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 20, "unit": "m/s"},
+            {"symbol": "theta", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 30, "unit": "deg"},
+            {"symbol": "g", "scope_kind": "global",
+             "value": 10, "unit": "m/s^2"},
+        ],
+        "goal": {
+            "symbol": "dx", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p2", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "A projectile is launched and lands at the same level. Find the range.",
+        payload,
+    )
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.allowed_rule_families == ()
+    assert "projectile.constraint_same_level" in exercise.active_rule_families
+    assert set(exercise.active_rule_families) == set(exercise.scenario.allowed_rule_families)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1211,3 +1295,5 @@ def test_prompt_builder_includes_position_vs_displacement_rule():
     assert "POSITIONS" in prompt
     assert "DISPLACEMENT" in prompt
     assert "Never confuse position" in prompt
+    assert "use body: 1" in prompt
+    assert "x0=0 and y0=0 at p0" in prompt

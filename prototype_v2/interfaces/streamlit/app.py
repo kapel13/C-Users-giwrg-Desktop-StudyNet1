@@ -28,6 +28,9 @@ from prototype_v2.llm_ingestion.application.use_cases.generate_teacher_paths_fro
 from prototype_v2.llm_ingestion.application.use_cases.generate_teacher_paths_from_statement import (
     generate_teacher_paths_from_statement,
 )
+from prototype_v2.llm_ingestion.engine.response_parser import (
+    parse_statement_extraction_json,
+)
 from prototype_v2.path_discovery.application.dto import TeacherPathGenerationResult
 from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths import (
     generate_teacher_paths,
@@ -244,6 +247,46 @@ def _regime_segment_rows(regime_segments: tuple[Any, ...]) -> list[dict[str, Any
     ]
 
 
+def _extracted_interaction_rows(raw_extraction_payload: str) -> list[dict[str, Any]]:
+    if not raw_extraction_payload:
+        return []
+    try:
+        extraction = parse_statement_extraction_json(raw_extraction_payload)
+    except (_json.JSONDecodeError, TypeError, ValueError):
+        return []
+    return [
+        {
+            "type": interaction.interaction_type,
+            "phase": interaction.interaction_phase,
+            "bodies": list(interaction.interaction_bodies),
+            "axes": list(interaction.interaction_axes),
+        }
+        for interaction in extraction.interactions
+    ]
+
+
+def _relation_rows(relations: tuple[Any, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": relation.kind,
+            "body_a": relation.body_a,
+            "body_b": relation.body_b,
+            "phase": relation.phase,
+            "end_phase": relation.end_phase or "",
+        }
+        for relation in relations
+    ]
+
+
+def _relation_summary(exercise: ExerciseDefinition | None) -> dict[str, Any]:
+    if exercise is None or not exercise.relations:
+        return {}
+    return {
+        "relation_count": len(exercise.relations),
+        "relation_kinds": tuple(sorted({relation.kind for relation in exercise.relations})),
+    }
+
+
 def _rule_family_rows(families: tuple[str, ...]) -> list[dict[str, Any]]:
     return [{"rule_family": family} for family in families]
 
@@ -262,12 +305,16 @@ def _prepared_exercise_payload(path_preparation: Any) -> dict[str, Any] | None:
     exercise = path_preparation.prepared_exercise
     if exercise is None:
         return None
+    scenario = exercise.scenario
     return {
         "exercise_id": exercise.id,
         "title": exercise.title,
         "scenario_id": exercise.scenario_id,
+        "body_count": scenario.body_count,
+        "phase_count": scenario.phase_count,
         "goal": exercise.goal.render(),
         "givens": {ref.render(): value for ref, value in exercise.givens.items()},
+        "relations": _relation_rows(exercise.relations),
     }
 
 
@@ -291,6 +338,13 @@ def _prepared_rule_family_rows(path_preparation: Any) -> list[dict[str, Any]]:
     return _rule_family_rows(exercise.active_rule_families)
 
 
+def _prepared_relation_rows(path_preparation: Any) -> list[dict[str, Any]]:
+    exercise = path_preparation.prepared_exercise
+    if exercise is None:
+        return []
+    return _relation_rows(exercise.relations)
+
+
 def _field_name_rows(values: tuple[str, ...]) -> list[dict[str, Any]]:
     return [{"field": value} for value in values]
 
@@ -306,6 +360,7 @@ def _teacher_path_step_rows(
         {
             "step_index": step_index,
             "variant_id": step.variant_id,
+            "family": step.family,
             "formula_text": step.formula_text or "",
             "produced": step.produced.render(),
             "produced_value": step.produced_value,
@@ -335,7 +390,7 @@ def _teacher_fixture_overview(
     exercise: ExerciseDefinition,
     teacher_paths: TeacherPathGenerationResult,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "mode": _MODE_FIXTURE,
         "exercise_id": exercise.id,
         "title": exercise.title,
@@ -345,6 +400,8 @@ def _teacher_fixture_overview(
         "path_outcome_code": teacher_paths.outcome_code.value,
         "summary": teacher_paths.summary,
     }
+    payload.update(_relation_summary(exercise))
+    return payload
 
 
 def _teacher_custom_overview(result: TeacherStatementPathFlowResult) -> dict[str, Any]:
@@ -363,6 +420,21 @@ def _teacher_custom_overview(result: TeacherStatementPathFlowResult) -> dict[str
             ref.render(): value
             for ref, value in prepared_exercise.givens.items()
         }
+        payload.update(_relation_summary(prepared_exercise))
+    return payload
+
+
+def _matching_debug_summary_payload(
+    teacher_paths: TeacherPathGenerationResult,
+    prepared_exercise: ExerciseDefinition | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "teacher_path_count": teacher_paths.path_count,
+        "teacher_has_paths": teacher_paths.has_paths,
+        "teacher_was_capped": teacher_paths.was_capped,
+        "teacher_outcome_code": teacher_paths.outcome_code.value,
+    }
+    payload.update(_relation_summary(prepared_exercise))
     return payload
 
 
@@ -802,6 +874,12 @@ def _render_llm_result(
     scenario = teacher_flow.ingestion.extraction_snapshot.scenario
     snapshot = teacher_flow.ingestion.extraction_snapshot
     path_preparation = teacher_flow.ingestion.path_preparation
+    extraction = teacher_flow.ingestion
+    prepared_ex = path_preparation.prepared_exercise
+    summary_body_count = prepared_ex.scenario.body_count if prepared_ex is not None else scenario.body_count
+    summary_phase_count = prepared_ex.scenario.phase_count if prepared_ex is not None else (
+        len(snapshot.phase_events) or scenario.phase_count
+    )
 
     st.write(
         {
@@ -809,20 +887,22 @@ def _render_llm_result(
             "ingestion_outcome_code": teacher_flow.ingestion.outcome_code,
             "path_preparation_outcome_code": path_preparation.outcome_code,
             "path_generation_executed": teacher_flow.path_generation_executed,
+            "body_count": summary_body_count,
+            "phase_count": summary_phase_count,
             "summary": teacher_flow.summary,
         }
     )
 
-    col1, col2, col3, col4, col5 = st.columns(5)
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
     col1.metric("Ingestion", teacher_flow.ingestion.outcome_code)
     col2.metric("Path prep", path_preparation.outcome_code)
     col3.metric("Scoped path", "yes" if path_preparation.scoped_path_used else "no")
-    prepared_ex = path_preparation.prepared_exercise
     scenario_label = scenario.resolved_scenario_id or scenario.raw_scenario_id or "-"
     if prepared_ex is not None and getattr(prepared_ex, "scenario_override", None) is not None:
         scenario_label = f"Dynamic ({scenario.raw_scenario_id})" if scenario.raw_scenario_id else "Dynamic"
     col4.metric("Scenario", scenario_label)
-    col5.metric("Checkpoints", len(snapshot.phase_events) or scenario.phase_count)
+    col5.metric("Body count", summary_body_count)
+    col6.metric("Phase count", summary_phase_count)
 
     if not path_preparation.scoped_path_used and not path_preparation.has_prepared_exercise:
         st.warning(
@@ -861,6 +941,13 @@ def _render_llm_result(
         else:
             st.info("No regime segments were extracted.")
 
+    st.write("Extracted interactions")
+    interaction_rows = _extracted_interaction_rows(extraction.raw_extraction_payload)
+    if interaction_rows:
+        st.table(interaction_rows)
+    else:
+        st.info("No interactions were extracted.")
+
     st.write("Rule families derived from regimes")
     derived_family_rows = _rule_family_rows(snapshot.regime_derived_families)
     if derived_family_rows:
@@ -868,7 +955,6 @@ def _render_llm_result(
     else:
         st.info("No regime-derived rule families are available.")
 
-    extraction = teacher_flow.ingestion
     if snapshot.phase_events:
         st.write("Extracted givens (scoped)")
         try:
@@ -963,6 +1049,8 @@ def _render_llm_result(
                     "exercise_id": prepared_exercise["exercise_id"],
                     "title": prepared_exercise["title"],
                     "scenario_id": prepared_exercise["scenario_id"],
+                    "body_count": prepared_exercise["body_count"],
+                    "phase_count": prepared_exercise["phase_count"],
                     "goal": prepared_exercise["goal"],
                 }
             ]
@@ -975,6 +1063,14 @@ def _render_llm_result(
         if prepared_family_rows:
             st.write("Prepared rule families")
             st.table(prepared_family_rows)
+    st.write("Derived relations")
+    prepared_relation_rows = _prepared_relation_rows(path_preparation)
+    if prepared_relation_rows:
+        st.table(prepared_relation_rows)
+    elif path_preparation.has_prepared_exercise:
+        st.info("No derived relations were produced for this exercise.")
+    else:
+        st.info("No derived relations are available because no prepared exercise was built.")
     if path_preparation.blocking_fields:
         st.write("Blocking fields")
         st.table(_field_name_rows(path_preparation.blocking_fields))
@@ -1018,15 +1114,9 @@ def _render_student_result(
 def _render_matching_debug(
     teacher_paths: TeacherPathGenerationResult,
     feedback: SubmissionEvaluationFeedback | None,
+    prepared_exercise: ExerciseDefinition | None = None,
 ) -> None:
-    st.write(
-        {
-            "teacher_path_count": teacher_paths.path_count,
-            "teacher_has_paths": teacher_paths.has_paths,
-            "teacher_was_capped": teacher_paths.was_capped,
-            "teacher_outcome_code": teacher_paths.outcome_code.value,
-        }
-    )
+    st.write(_matching_debug_summary_payload(teacher_paths, prepared_exercise))
     if teacher_paths.path_previews:
         st.write("Teacher paths")
         st.table(_teacher_path_rows(teacher_paths))
@@ -1159,7 +1249,11 @@ def main() -> None:
         _render_student_result(student_text, feedback)
 
     with matching_tab:
-        _render_matching_debug(teacher_paths, feedback)
+        _render_matching_debug(
+            teacher_paths,
+            feedback,
+            teacher_flow.ingestion.path_preparation.prepared_exercise if teacher_flow is not None else None,
+        )
 
 
 if __name__ == "__main__":

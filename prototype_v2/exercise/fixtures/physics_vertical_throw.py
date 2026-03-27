@@ -64,3 +64,20 @@ vertical_throw_energy_find_y_peak = ExerciseDefinition(
     goal=state("y", "p1", 1),
     expected_value=20.0,
 )
+
+
+# ── Harder exercises ──
+
+
+vertical_throw_find_vy0_from_dt = ExerciseDefinition(
+    id="vertical_throw_find_vy0_from_dt",
+    title="Vertical throw to top: find initial velocity from time to peak",
+    scenario_id="vertical_throw_to_top",
+    givens={
+        gravity(): 10.0,
+        segment("dt", "p0", "p1", 1): 2.0,
+    },
+    goal=state("vy", "p0", 1),
+    # vy_p1=0 (constraint), ay=-g=-10, vy0 = vy1 - ay*dt = 0 - (-10)*2 = 20
+    expected_value=20.0,
+)
