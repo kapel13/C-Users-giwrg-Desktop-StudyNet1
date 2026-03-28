@@ -142,15 +142,51 @@ def build_statement_ingestion_prompt(
         "- Never confuse position (where the body IS) with displacement (how far it MOVED).\n"
         "- If the statement says 'starts at position x=...' or 'is at x=...', emit x/x0 "
         "as scope_kind: 'state', never as dx.\n"
+        "- If the statement gives a HEIGHT or a vertical LOCATION (e.g. 'from height 30 m', "
+        "'at height 10 m', 'reaches the ground'), prefer y/y0 as state quantities, not dy.\n"
+        "- For statements like 'falls from height 30 m to the ground', emit y0=30 at p0 and "
+        "use an impact checkpoint; do NOT encode the 30 m as dy=+30.\n"
+        "- If the statement says the body has descended or fallen some vertical distance and you "
+        "must encode it as dy, respect the platform sign convention: downward dy is negative.\n"
         "- Platform convention: if a single-body statement does not specify an initial position, "
         "assume body 1 starts at the axes origin and emit x0=0 and y0=0 at p0.\n"
         "- In a horizontal launch the launch velocity is purely horizontal -> "
         "use symbol \"vx\" (or \"v0\"), NOT \"vm\". "
         "\"vm\" is only for the magnitude of a velocity that has both x and y components "
         "(e.g. at impact in oblique/horizontal launch).\n"
+        "- In purely vertical single-body motion (free fall, vertical throw), "
+        "when the statement asks for the body's velocity at a checkpoint, use "
+        "\"vy\", NOT \"vm\".\n"
+        "- Reserve \"vm\" for statements that explicitly ask for the magnitude/speed "
+        "(e.g. 'speed', 'magnitude', Greek 'metron taxytitas') or for cases where "
+        "both x and y velocity components are present.\n"
+        "- Example: 'find the velocity after it has fallen 10 m' -> use vy at that "
+        "checkpoint. Example: 'find the magnitude of the impact speed' -> use vm.\n"
         "- Force components (fx, fny, fnx) are INTERVAL quantities -> "
         "use scope_kind: \"segment\" with from_phase and to_phase. "
         "A force acts over a time interval, it is NOT a body property.\n"
+        "- Distinguish force roles carefully in horizontal-force / friction problems.\n"
+        "- Use \"fx\" for an applied horizontal force on the body.\n"
+        "- Use \"f\" for the friction force magnitude.\n"
+        "- Use \"fnx\" for the net/resultant horizontal force on the body.\n"
+        "- Never rewrite an applied force \"fx\" into a net/resultant force \"fnx\".\n"
+        "- If the statement says a horizontal force is applied, emit fx as a segment given.\n"
+        "- If the statement says friction has magnitude 5 N, emit f as a segment given.\n"
+        "- If the statement asks for the net/resultant force, emit fnx as the goal, "
+        "not fx and not a generic F.\n"
+        "- If the statement asks for the friction force, emit f as the goal, "
+        "not a generic F.\n"
+        "- In mixed force+motion statements, separate FORCE ANALYSIS from MOTION ANALYSIS "
+        "as reasoning layers, but keep them on the SAME physical segment when the forces and "
+        "the motion happen over the same time interval.\n"
+        "- Do NOT invent an extra checkpoint just because a human solution would first find "
+        "the net force and then use Newton/kinematics.\n"
+        "- Add a new phase ONLY if the statement describes a real regime change: the force "
+        "stops, friction changes, contact changes, acceleration changes, the body loses "
+        "contact, or a new event such as impact/apex/encounter happens.\n"
+        "- Example: 'force 20 N, friction 5 N, find the velocity after 4 s' should use one "
+        "segment p0->p1 with fx, f, m, dt, v0 and goal vx at p1; do NOT split it into one "
+        "force segment and then a separate motion segment if the interval is the same.\n"
         "- Mass (m) is a body property -> use scope_kind: \"body_constant\" with body.\n"
         f"{uncertainty_rule}"
         "- Do not infer givens or goals that are not stated, except for the default single-body origin convention above.\n"
@@ -331,6 +367,52 @@ def build_statement_ingestion_prompt(
         '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
         '"to_phase":"p1","body":1,"value":5,"unit":"s"}],'
         '"goal":{"symbol":"v","scope_kind":"state",'
+        '"phase":"p1","body":1}}\n\n'
+
+        "Example 8b — Rough surface resultant force (2 phases):\n"
+        "Statement: \"A body of mass 5 kg is pushed with a horizontal force of 20 N "
+        "on a rough floor. The friction force has magnitude 5 N. "
+        "Find the resultant force on the body.\"\n"
+        '{"scenario_id":"horizontal_rough_surface","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"start"},'
+        '{"phase_id":"p1","event":"end"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["contact","rough_surface"]}],'
+        '"givens":['
+        '{"symbol":"m","scope_kind":"body_constant","body":1,'
+        '"value":5,"unit":"kg"},'
+        '{"symbol":"fx","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":20,"unit":"N"},'
+        '{"symbol":"f","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"N"}],'
+        '"goal":{"symbol":"fnx","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
+
+        "Example 8c — Mixed force and motion on the same segment (2 phases):\n"
+        "Statement: \"A body starts from rest on a rough horizontal floor. "
+        "A horizontal force of 20 N acts on it, the friction force is 5 N, "
+        "and the mass is 5 kg. Find the velocity after 4 s.\"\n"
+        '{"scenario_id":"horizontal_rough_surface","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"start"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["contact","rough_surface","constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","body":1,'
+        '"value":0,"unit":"m/s"},'
+        '{"symbol":"m","scope_kind":"body_constant","body":1,'
+        '"value":5,"unit":"kg"},'
+        '{"symbol":"fx","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":20,"unit":"N"},'
+        '{"symbol":"f","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":5,"unit":"N"},'
+        '{"symbol":"dt","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":4,"unit":"s"}],'
+        '"goal":{"symbol":"vx","scope_kind":"state",'
         '"phase":"p1","body":1}}\n\n'
 
         "Example 9 — Two-body encounter (1D, 2 phases):\n"

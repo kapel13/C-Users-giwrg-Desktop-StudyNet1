@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+import unicodedata
 
 from prototype_v2.exercise.domain.exercise import ExerciseDefinition
 from prototype_v2.llm_ingestion.application.dto import (
@@ -35,10 +36,20 @@ from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
     ScopedBuildResult,
     build_quantity_ref,
 )
-from prototype_v2.subject_modules.physics.domain.quantities import state
+from prototype_v2.subject_modules.physics.domain.quantities import (
+    body_constant,
+    gravity,
+    segment,
+    state,
+)
 from prototype_v2.subject_modules.physics.domain.quantity_ref import QuantityRef
 from prototype_v2.subject_modules.physics.domain.relation_spec import RelationSpec
-from prototype_v2.subject_modules.physics.domain.scenario import SCENARIOS, resolve_scenario
+from prototype_v2.subject_modules.physics.domain.scenario import (
+    PhaseIndex,
+    SCENARIOS,
+    ScenarioDef,
+    resolve_scenario,
+)
 
 _CONTRACT_VERSION = "teacher_statement_ingestion.v1"
 _KNOWN_SYMBOLS = {
@@ -97,6 +108,64 @@ _ALWAYS_DESCENDING_VY_SCENARIOS: frozenset[str] = frozenset({
 _DESCENDING_PHASE_EVENTS: frozenset[str] = frozenset({
     "after_given_time",
     "impact",
+})
+
+_RESULTANT_FORCE_KEYWORDS: frozenset[str] = frozenset({
+    "συνισταμ",
+    "resultant",
+    "net force",
+    "netforce",
+})
+
+_ATOMIC_WEIGHT_SYMBOLS: frozenset[str] = frozenset({
+    "m",
+    "g",
+    "w",
+})
+
+_ATOMIC_FORCE_ANALYSIS_SYMBOLS: frozenset[str] = frozenset({
+    "m",
+    "g",
+    "w",
+    "n",
+    "mu",
+    "f",
+    "fx",
+    "fnx",
+    "ax",
+})
+
+_VERTICAL_ONLY_SPEED_GOAL_SCENARIOS: frozenset[str] = frozenset({
+    "free_fall",
+    "vertical_throw_to_top",
+})
+
+_SPEED_MAGNITUDE_KEYWORDS: frozenset[str] = frozenset({
+    "magnitude",
+    "metron taxytitas",
+    "speed",
+    "μετρο",
+})
+
+_CONTACT_SURFACE_KEYWORDS: frozenset[str] = frozenset({
+    "δαπεδ",
+    "επιφαν",
+    "floor",
+    "surface",
+    "table",
+    "contact",
+    "οριζοντ",
+    "horizontal",
+})
+
+_NORMAL_FORCE_KEYWORDS: frozenset[str] = frozenset({
+    "κανονικ",
+    "normal",
+})
+
+_ACCELERATION_KEYWORDS: frozenset[str] = frozenset({
+    "επιταχυν",
+    "acceleration",
 })
 
 
@@ -304,6 +373,161 @@ def _normalize_goal(raw_goal: str) -> StatementSymbolHint | None:
     )
 
 
+def _fold_keyword_text(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(
+        char
+        for char in decomposed
+        if not unicodedata.combining(char)
+    )
+
+
+def _statement_explicitly_requests_speed_magnitude(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _SPEED_MAGNITUDE_KEYWORDS)
+
+
+def _statement_requests_resultant_force(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _RESULTANT_FORCE_KEYWORDS)
+
+
+def _statement_mentions_contact_surface(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _CONTACT_SURFACE_KEYWORDS)
+
+
+def _statement_requests_normal_force(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _NORMAL_FORCE_KEYWORDS)
+
+
+def _statement_requests_acceleration(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _ACCELERATION_KEYWORDS)
+
+
+def _statement_mentions_applied_force(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return (
+        ("ασκειτ" in folded and "δυναμ" in folded)
+        or "applied force" in folded
+        or "horizontal force" in folded
+        or "ωθει" in folded
+        or "push" in folded
+    )
+
+
+def _normalize_rough_surface_force_symbols(
+    extraction: StatementExtraction,
+    statement_text: str,
+    scenario_id: str,
+) -> StatementExtraction:
+    """Normalize rough-surface force-role confusions without global aliases."""
+    if scenario_id != "horizontal_rough_surface":
+        return extraction
+
+    requests_resultant_force = _statement_requests_resultant_force(statement_text)
+    mentions_applied_force = _statement_mentions_applied_force(statement_text)
+
+    goal_symbol = extraction.goal
+    scoped_goal = extraction.scoped_goal
+    if requests_resultant_force and _normalize_symbol(goal_symbol) in {"f", "fx"}:
+        goal_symbol = "fnx"
+    if (
+        scoped_goal is not None
+        and requests_resultant_force
+        and _normalize_symbol(scoped_goal.symbol) in {"f", "fx"}
+    ):
+        scoped_goal = replace(scoped_goal, symbol="fnx")
+
+    scoped_givens = extraction.scoped_givens
+    given_details = extraction.given_details
+    givens = extraction.givens
+
+    normalized_given_symbols = tuple(
+        _normalize_symbol(scoped_given.symbol)
+        for scoped_given in scoped_givens
+    )
+    fnx_given_indices = tuple(
+        index
+        for index, normalized_symbol in enumerate(normalized_given_symbols)
+        if normalized_symbol == "fnx"
+    )
+    has_friction_given = any(
+        normalized_symbol == "f"
+        for normalized_symbol in normalized_given_symbols
+    )
+    has_applied_force_given = any(
+        normalized_symbol == "fx"
+        for normalized_symbol in normalized_given_symbols
+    )
+
+    if (
+        mentions_applied_force
+        and has_friction_given
+        and not has_applied_force_given
+        and len(fnx_given_indices) == 1
+    ):
+        target_index = fnx_given_indices[0]
+        scoped_givens = tuple(
+            replace(scoped_given, symbol="fx")
+            if index == target_index else scoped_given
+            for index, scoped_given in enumerate(scoped_givens)
+        )
+        if len(given_details) == len(extraction.scoped_givens):
+            given_details = tuple(
+                replace(detail, symbol=scoped_givens[index].symbol)
+                for index, detail in enumerate(given_details)
+            )
+            givens = tuple(detail.symbol for detail in given_details)
+
+    return replace(
+        extraction,
+        goal=goal_symbol,
+        scoped_goal=scoped_goal,
+        givens=givens,
+        given_details=given_details,
+        scoped_givens=scoped_givens,
+    )
+
+
+def _prefer_vy_goal_for_vertical_motion(
+    extraction: StatementExtraction,
+    statement_text: str,
+    scenario_id: str,
+) -> StatementExtraction:
+    """Rewrite ambiguous vertical-only vm goals to vy unless magnitude is explicit."""
+    if scenario_id not in _VERTICAL_ONLY_SPEED_GOAL_SCENARIOS:
+        return _normalize_rough_surface_force_symbols(
+            extraction,
+            statement_text,
+            scenario_id,
+        )
+    if _normalize_symbol(extraction.goal) != "vm":
+        return _normalize_rough_surface_force_symbols(
+            extraction,
+            statement_text,
+            scenario_id,
+        )
+    if _statement_explicitly_requests_speed_magnitude(statement_text):
+        return _normalize_rough_surface_force_symbols(
+            extraction,
+            statement_text,
+            scenario_id,
+        )
+
+    scoped_goal = extraction.scoped_goal
+    if scoped_goal is not None and _normalize_symbol(scoped_goal.symbol) == "vm":
+        scoped_goal = replace(scoped_goal, symbol="vy")
+
+    return _normalize_rough_surface_force_symbols(
+        replace(extraction, goal="vy", scoped_goal=scoped_goal),
+        statement_text,
+        scenario_id,
+    )
+
+
 
 # ── Regime segment validation ────────────────────────────────────
 
@@ -353,6 +577,196 @@ def _resolve_allowed_rule_families(
     return ()
 
 
+def _build_atomic_weight_magnitude_exercise(
+    statement_text: str,
+    extraction: StatementExtraction,
+) -> tuple[ExerciseDefinition | None, list[IngestionIssue]]:
+    """Build a tiny synthetic dynamic exercise for atomic weight formulas."""
+    issues: list[IngestionIssue] = []
+
+    if extraction.phase_events or extraction.regime_segments:
+        return None, issues
+    if extraction.body_count not in (0, 1):
+        return None, issues
+
+    normalized_goal = _normalize_symbol(extraction.goal)
+    if normalized_goal not in _ATOMIC_WEIGHT_SYMBOLS:
+        return None, issues
+
+    normalized_givens: dict[str, StatementGiven] = {}
+    for detail in extraction.given_details:
+        normalized = _normalize_symbol(detail.symbol)
+        if normalized not in _ATOMIC_WEIGHT_SYMBOLS:
+            return None, issues
+        normalized_givens.setdefault(normalized, detail)
+
+    required_pairs = {
+        "w": frozenset({"m", "g"}),
+        "m": frozenset({"w", "g"}),
+        "g": frozenset({"w", "m"}),
+    }
+    if frozenset(normalized_givens) != required_pairs[normalized_goal]:
+        return None, issues
+    if any(detail.value is None for detail in normalized_givens.values()):
+        return None, issues
+
+    synthetic_scenario = ScenarioDef(
+        id="_dynamic",
+        phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+        body_count=1,
+        allowed_rule_families=("dynamics.weight_magnitude",),
+    )
+
+    givens: dict[QuantityRef, float] = {}
+    for symbol, detail in normalized_givens.items():
+        if symbol == "m":
+            givens[body_constant("m", 1)] = float(detail.value)
+        elif symbol == "g":
+            givens[gravity()] = float(detail.value)
+        elif symbol == "w":
+            givens[segment("w", "p0", "p1", 1)] = float(detail.value)
+
+    goal_map = {
+        "m": body_constant("m", 1),
+        "g": gravity(),
+        "w": segment("w", "p0", "p1", 1),
+    }
+
+    try:
+        exercise = ExerciseDefinition(
+            id=f"atomic_weight_dynamic_{normalized_goal}",
+            title=f"Ingested atomic weight statement: {statement_text[:60].strip()}",
+            scenario_id="_dynamic",
+            givens=givens,
+            goal=goal_map[normalized_goal],
+            allowed_rule_families=("dynamics.weight_magnitude",),
+            segment_rule_families={"p0:p1": ("dynamics.weight_magnitude",)},
+            scenario_override=synthetic_scenario,
+        )
+    except Exception:
+        return None, issues
+
+    return exercise, issues
+
+
+def _build_atomic_force_analysis_exercise(
+    statement_text: str,
+    extraction: StatementExtraction,
+) -> tuple[ExerciseDefinition | None, list[IngestionIssue]]:
+    """Build a synthetic single-segment exercise for atomic force analysis."""
+    issues: list[IngestionIssue] = []
+
+    if extraction.phase_events or extraction.regime_segments:
+        return None, issues
+    if extraction.body_count not in (0, 1):
+        return None, issues
+
+    normalized_goal = _normalize_symbol(extraction.goal)
+    if normalized_goal not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS:
+        return None, issues
+
+    normalized_givens: dict[str, StatementGiven] = {}
+    for detail in extraction.given_details:
+        normalized = _normalize_symbol(detail.symbol)
+        if normalized not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS:
+            return None, issues
+        normalized_givens.setdefault(normalized, detail)
+
+    if not normalized_givens or any(detail.value is None for detail in normalized_givens.values()):
+        return None, issues
+    if set(normalized_givens) | {normalized_goal} <= _ATOMIC_WEIGHT_SYMBOLS:
+        return None, issues
+
+    mentions_contact_surface = _statement_mentions_contact_surface(statement_text)
+    requests_normal_force = _statement_requests_normal_force(statement_text)
+    requests_resultant_force = _statement_requests_resultant_force(statement_text)
+    requests_acceleration = _statement_requests_acceleration(statement_text)
+    mentions_applied_force = _statement_mentions_applied_force(statement_text)
+    mentions_friction = (
+        "τριβ" in _fold_keyword_text(statement_text)
+        or "friction" in _fold_keyword_text(statement_text)
+        or "rough" in _fold_keyword_text(statement_text)
+        or "τραχει" in _fold_keyword_text(statement_text)
+    )
+
+    all_symbols = set(normalized_givens) | {normalized_goal}
+    contact_context = (
+        mentions_contact_surface
+        or requests_normal_force
+        or mentions_friction
+        or any(symbol in all_symbols for symbol in {"n", "mu"})
+    )
+
+    families: set[str] = set()
+
+    if any(symbol in all_symbols for symbol in {"m", "g", "w"}):
+        families.add("dynamics.weight_magnitude")
+
+    if contact_context and any(symbol in all_symbols for symbol in {"n", "w", "mu", "f", "fx", "fnx"}):
+        families.add("rough_surface.constraint_normal_horizontal")
+
+    if contact_context and any(symbol in all_symbols for symbol in {"mu", "f", "n"}):
+        families.add("dynamics.friction")
+
+    if any(symbol in all_symbols for symbol in {"fx", "f", "fnx"}):
+        if contact_context and (
+            any(symbol in all_symbols for symbol in {"f", "mu", "n"})
+            or requests_resultant_force
+            or mentions_friction
+        ):
+            families.add("rough_surface.constraint_horizontal_net_force")
+        elif "f" not in all_symbols and "mu" not in all_symbols and "n" not in all_symbols:
+            families.add("kinematics.constraint_net_equals_applied")
+
+    if any(symbol in all_symbols for symbol in {"fnx", "ax"}):
+        families.add("dynamics.newton_x")
+    elif requests_acceleration and "fx" in all_symbols and "m" in all_symbols:
+        families.update((
+            "dynamics.newton_x",
+            "kinematics.constraint_net_equals_applied",
+        ))
+
+    if not families:
+        return None, issues
+
+    synthetic_scenario = ScenarioDef(
+        id="_dynamic",
+        phases=(PhaseIndex("p0"), PhaseIndex("p1")),
+        body_count=1,
+        allowed_rule_families=tuple(sorted(families)),
+    )
+
+    def _ref_for(symbol: str) -> QuantityRef:
+        if symbol == "m":
+            return body_constant("m", 1)
+        if symbol == "mu":
+            return body_constant("mu", 1)
+        if symbol == "g":
+            return gravity()
+        return segment(symbol, "p0", "p1", 1)
+
+    givens = {
+        _ref_for(symbol): float(detail.value)
+        for symbol, detail in normalized_givens.items()
+    }
+
+    try:
+        exercise = ExerciseDefinition(
+            id=f"atomic_force_dynamic_{normalized_goal}",
+            title=f"Ingested atomic force statement: {statement_text[:60].strip()}",
+            scenario_id="_dynamic",
+            givens=givens,
+            goal=_ref_for(normalized_goal),
+            allowed_rule_families=tuple(sorted(families)),
+            segment_rule_families={"p0:p1": tuple(sorted(families))},
+            scenario_override=synthetic_scenario,
+        )
+    except Exception:
+        return None, issues
+
+    return exercise, issues
+
+
 # ── Scoped exercise builder ──────────────────────────────────────
 
 def _build_scoped_exercise(
@@ -366,6 +780,20 @@ def _build_scoped_exercise(
     Returns (exercise_or_none, issues).
     """
     issues: list[IngestionIssue] = []
+
+    atomic_exercise, atomic_issues = _build_atomic_weight_magnitude_exercise(
+        statement_text,
+        extraction,
+    )
+    if atomic_exercise is not None:
+        return atomic_exercise, atomic_issues
+
+    atomic_force_exercise, atomic_force_issues = _build_atomic_force_analysis_exercise(
+        statement_text,
+        extraction,
+    )
+    if atomic_force_exercise is not None:
+        return atomic_force_exercise, atomic_force_issues
 
     if not extraction.scoped_givens or extraction.scoped_goal is None:
         return None, issues
@@ -848,6 +1276,11 @@ def ingest_exercise_statement(
         return _guarded_parse_failure(statement_text, extraction_payload, exc)
 
     scenario = _scenario_hint(extraction)
+    extraction = _prefer_vy_goal_for_vertical_motion(
+        extraction,
+        statement_text,
+        scenario.resolved_scenario_id,
+    )
 
     # ── Regime validation ──
     regime_issues = _validate_regime_segments(extraction.regime_segments)

@@ -484,6 +484,26 @@ def test_scoped_quantity_builder_canonicalizes_v0_to_vm_in_2d_context():
     assert result.ref.render() == "vm_p0_b1"
 
 
+def test_scoped_quantity_builder_keeps_fx_as_applied_force_in_1d_context():
+    from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
+        build_quantity_ref,
+    )
+    from prototype_v2.llm_ingestion.engine.response_parser import (
+        StatementScopedQuantity,
+    )
+
+    sq = StatementScopedQuantity(
+        symbol="fx", scope_kind="segment",
+        from_phase="p0", to_phase="p1", body=1,
+    )
+    result = build_quantity_ref(
+        sq, regime_tags=frozenset({"constant_acceleration"}),
+    )
+
+    assert result.ok
+    assert result.ref.render() == "fx_p0_p1_b1"
+
+
 def test_scoped_quantity_builder_canonicalizes_v0_to_vx_in_1d_context():
     from prototype_v2.llm_ingestion.engine.scoped_quantity_builder import (
         build_quantity_ref,
@@ -591,6 +611,291 @@ def test_ingest_scoped_single_body_defaults_origin_and_body_binding():
 
 
 # ── Test: Unknown regime tag produces issue ──
+
+def test_ingest_remaps_vertical_vm_goal_to_vy_when_statement_requests_velocity():
+    payload = json.dumps({
+        "scenario_id": "free_fall",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "release"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["free_flight", "constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "y0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 20, "unit": "m"},
+            {"symbol": "g", "scope_kind": "global",
+             "value": 10, "unit": "m/s^2"},
+            {"symbol": "dy", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": -10, "unit": "m"},
+        ],
+        "goal": {
+            "symbol": "vm", "scope_kind": "state",
+            "phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Σώμα αφήνεται από ύψος 20 m. Να βρεις την ταχύτητά του όταν έχει διανύσει το μισό της κατακόρυφης διαδρομής.",
+        payload,
+    )
+
+    assert result.exercise_candidate.goal is not None
+    assert result.exercise_candidate.goal.normalized_symbol == "vy"
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "vy_p1_b1"
+
+
+def test_ingest_keeps_vertical_vm_goal_when_statement_explicitly_requests_magnitude():
+    payload = json.dumps({
+        "scenario_id": "free_fall",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "release"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["free_flight", "constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "y0", "scope_kind": "state", "phase": "p0",
+             "body": 1, "value": 20, "unit": "m"},
+            {"symbol": "g", "scope_kind": "global",
+             "value": 10, "unit": "m/s^2"},
+            {"symbol": "dy", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": -10, "unit": "m"},
+        ],
+        "goal": {
+            "symbol": "vm", "scope_kind": "state",
+            "phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Σώμα αφήνεται από ύψος 20 m. Να βρεις το μέτρο της ταχύτητάς του όταν έχει διανύσει το μισό της κατακόρυφης διαδρομής.",
+        payload,
+    )
+
+    assert result.exercise_candidate.goal is not None
+    assert result.exercise_candidate.goal.normalized_symbol == "vm"
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "vm_p1_b1"
+
+
+def test_ingest_normalizes_rough_surface_force_roles_without_global_aliasing():
+    payload = json.dumps({
+        "scenario_id": "horizontal_rough_surface",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "start"},
+            {"phase_id": "p1", "event": "end"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["contact", "rough_surface"]},
+        ],
+        "givens": [
+            {"symbol": "m", "scope_kind": "body_constant",
+             "body": 1, "value": 5, "unit": "kg"},
+            {"symbol": "fnx", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 20, "unit": "N"},
+            {"symbol": "f", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 5, "unit": "N"},
+        ],
+        "goal": {
+            "symbol": "F", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Σε ένα σώμα μάζας 5 kg ασκείται οριζόντια δύναμη 20 N, ενώ η τριβή "
+        "που δέχεται από το δάπεδο έχει μέτρο 5 N. Να υπολογίσεις τη "
+        "συνισταμένη δύναμη που ασκείται στο σώμα.",
+        payload,
+    )
+
+    assert result.exercise_candidate.goal is not None
+    assert result.exercise_candidate.goal.normalized_symbol == "fnx"
+    assert tuple(
+        hint.normalized_symbol for hint in result.exercise_candidate.givens
+    ) == ("m", "fx", "f")
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "fnx_p0_p1_b1"
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
+    } == {
+        "m_b1": 5.0,
+        "fx_p0_p1_b1": 20.0,
+        "f_p0_p1_b1": 5.0,
+        "x_p0_b1": 0.0,
+        "y_p0_b1": 0.0,
+    }
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_weight_dynamic_exercise_without_registered_scenario():
+    result = ingest_exercise_statement(
+        "Ένα σώμα έχει μάζα 8 kg. Να υπολογίσεις το βάρος του όπου g=10 m/s^2.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":8,"unit":"kg"},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"w"}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.outcome_code == "ready"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "w_p0_p1_b1"
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
+    } == {
+        "m_b1": 8.0,
+        "g": 10.0,
+    }
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_weight_dynamic_exercise_from_scoped_payload():
+    result = ingest_exercise_statement(
+        "Atomic scoped weight statement.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":8,"unit":"kg"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"w","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.outcome_code == "ready"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "w_p0_p1_b1"
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
+    } == {
+        "m_b1": 8.0,
+        "g": 10.0,
+    }
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_normal_force_dynamic_exercise():
+    result = ingest_exercise_statement(
+        "Ένα σώμα μάζας 8 kg βρίσκεται σε οριζόντιο δάπεδο. "
+        "Να υπολογίσεις την κανονική δύναμη όπου g=10 m/s^2.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":8,"unit":"kg"},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"n"}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "n_p0_p1_b1"
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_friction_dynamic_exercise():
+    result = ingest_exercise_statement(
+        "Ένα σώμα μάζας 5 kg βρίσκεται σε τραχιά οριζόντια επιφάνεια με "
+        "συντελεστή τριβής μ=0.4. Δίνεται g=10 m/s^2. Να υπολογίσεις τη δύναμη τριβής.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":5,"unit":"kg"},'
+            '{"symbol":"mu","value":0.4,"unit":""},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"f"}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "f_p0_p1_b1"
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_newton_x_dynamic_exercise_from_scoped_payload():
+    result = ingest_exercise_statement(
+        "Atomic scoped acceleration statement.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":2,"unit":"kg"},'
+            '{"symbol":"fx","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":4,"unit":"N"}],'
+            '"goal":{"symbol":"ax","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "ax_p0_p1_b1"
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_builds_atomic_newton_x_dynamic_exercise():
+    result = ingest_exercise_statement(
+        "Σε ένα σώμα μάζας 2 kg ασκείται οριζόντια δύναμη 4 N. "
+        "Να υπολογίσεις την επιτάχυνση.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":2,"unit":"kg"},'
+            '{"symbol":"fx","value":4,"unit":"N"}],'
+            '"goal":"ax"}'
+        ),
+    )
+
+    assert result.outcome_code == "usable"
+    assert result.path_preparation.has_prepared_exercise is True
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "ax_p0_p1_b1"
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
 
 def test_ingest_reports_unknown_regime_tag():
     payload = json.dumps({
@@ -1295,5 +1600,38 @@ def test_prompt_builder_includes_position_vs_displacement_rule():
     assert "POSITIONS" in prompt
     assert "DISPLACEMENT" in prompt
     assert "Never confuse position" in prompt
+    assert "HEIGHT or a vertical LOCATION" in prompt
+    assert "falls from height 30 m to the ground" in prompt
+    assert "do NOT encode the 30 m as dy=+30" in prompt
+    assert "downward dy is negative" in prompt
+    assert "purely vertical single-body motion" in prompt
+    assert "use \"vy\", NOT \"vm\"" in prompt
+    assert "magnitude of the impact speed" in prompt
     assert "use body: 1" in prompt
     assert "x0=0 and y0=0 at p0" in prompt
+
+
+def test_prompt_builder_includes_force_role_rules_for_rough_surface():
+    prompt = build_statement_ingestion_prompt("Any statement.")
+
+    assert "Distinguish force roles carefully" in prompt
+    assert "Use \"fx\" for an applied horizontal force" in prompt
+    assert "Use \"f\" for the friction force magnitude" in prompt
+    assert "Use \"fnx\" for the net/resultant horizontal force" in prompt
+    assert (
+        "Never rewrite an applied force \"fx\" into a net/resultant force "
+        "\"fnx\"" in prompt
+    )
+    assert "If the statement asks for the net/resultant force, emit fnx as the goal" in prompt
+    assert "If the statement asks for the friction force, emit f as the goal" in prompt
+    assert "Example 8b" in prompt
+    assert "FORCE ANALYSIS" in prompt
+    assert "MOTION ANALYSIS" in prompt
+    assert "Do NOT invent an extra checkpoint" in prompt
+    assert "Add a new phase ONLY if the statement describes a real regime change" in prompt
+    assert "force 20 N, friction 5 N, find the velocity after 4 s" in prompt
+    assert "do NOT split it into one force segment and then a separate motion segment" in prompt
+    assert "Example 8c" in prompt
+    assert "\"horizontal_rough_surface\"" in prompt
+    assert "\"goal\":{\"symbol\":\"fnx\"" in prompt
+    assert "\"goal\":{\"symbol\":\"vx\"" in prompt

@@ -24,6 +24,13 @@ from prototype_v2.path_discovery.application.use_cases.generate_teacher_paths im
     generate_teacher_paths,
 )
 
+_OUTCOME_PRIORITY = {
+    "guarded": 0,
+    "fallback": 1,
+    "weak": 2,
+    "ready": 3,
+}
+
 
 def _provider_failure_result(
     statement_text: str,
@@ -111,6 +118,29 @@ def _extract_payload(
     return extract_payload(statement_text)
 
 
+def _result_priority(result: TeacherStatementPathFlowResult) -> tuple[int, int, int]:
+    prepared = (
+        1
+        if result.ingestion.path_preparation.prepared_exercise is not None
+        else 0
+    )
+    executed = 1 if result.path_generation_executed else 0
+    outcome = _OUTCOME_PRIORITY.get(result.outcome_code, -1)
+    return (prepared, executed, outcome)
+
+
+def _should_retry_without_scenario_limitation(
+    result: TeacherStatementPathFlowResult,
+    *,
+    restrict_to_registered_scenarios: bool,
+) -> bool:
+    return (
+        restrict_to_registered_scenarios
+        and result.ingestion.outcome_code == "fallback"
+        and result.ingestion.path_preparation.prepared_exercise is None
+    )
+
+
 def generate_teacher_paths_from_live_statement(
     statement_text: str,
     *,
@@ -138,9 +168,33 @@ def generate_teacher_paths_from_live_statement(
     except Exception as exc:
         return _provider_failure_result(statement_text, exc)
 
-    return generate_teacher_paths_from_statement(
+    strict_result = generate_teacher_paths_from_statement(
         statement_text,
         extraction_payload,
         max_paths=max_paths,
         max_depth=max_depth,
     )
+    if not _should_retry_without_scenario_limitation(
+        strict_result,
+        restrict_to_registered_scenarios=restrict_to_registered_scenarios,
+    ):
+        return strict_result
+
+    try:
+        relaxed_payload = _extract_payload(
+            active_adapter,
+            statement_text,
+            restrict_to_registered_scenarios=False,
+        )
+    except Exception:
+        return strict_result
+
+    relaxed_result = generate_teacher_paths_from_statement(
+        statement_text,
+        relaxed_payload,
+        max_paths=max_paths,
+        max_depth=max_depth,
+    )
+    if _result_priority(relaxed_result) > _result_priority(strict_result):
+        return relaxed_result
+    return strict_result

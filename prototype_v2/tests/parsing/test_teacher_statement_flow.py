@@ -374,6 +374,33 @@ def test_teacher_flow_free_fall_find_vy_impact():
     assert result.teacher_paths.has_paths is True
 
 
+def test_teacher_flow_free_fall_plain_velocity_goal_remaps_vm_to_vy():
+    result = generate_teacher_paths_from_statement(
+        "Σώμα μάζας 2 kg αφήνεται από ύψος 20 m. Θεωρούμε g = 10 m/s^2. Να βρεις την ταχύτητά του όταν έχει διανύσει το μισό της κατακόρυφης διαδρομής.",
+        (
+            '{"scenario_id":"free_fall","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"release"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["free_flight","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":2,"unit":"kg"},'
+            '{"symbol":"y0","scope_kind":"state","phase":"p0","body":1,"value":20,"unit":"m"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"},'
+            '{"symbol":"dy","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":-10,"unit":"m"}],'
+            '"goal":{"symbol":"vm","scope_kind":"state","phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.ingestion.path_preparation.prepared_exercise.goal.render() == "vy_p1_b1"
+    assert result.teacher_paths.has_paths is True
+
+
 def test_teacher_flow_uniform_motion_find_dx():
     result = generate_teacher_paths_from_statement(
         "Ένα σώμα κινείται ευθύγραμμα ομαλά με ταχύτητα 5 m/s για 8 s. Βρείτε τη μετατόπιση.",
@@ -520,6 +547,130 @@ def test_teacher_flow_rough_surface_find_friction_force():
     )
 
     assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_rough_surface_resultant_force_normalizes_goal_and_given_roles():
+    result = generate_teacher_paths_from_statement(
+        "Σε ένα σώμα μάζας 5 kg ασκείται οριζόντια δύναμη 20 N, ενώ η τριβή "
+        "που δέχεται από το δάπεδο έχει μέτρο 5 N. Να υπολογίσεις τη "
+        "συνισταμένη δύναμη που ασκείται στο σώμα.",
+        (
+            '{"scenario_id":"horizontal_rough_surface","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"start"},'
+            '{"phase_id":"p1","event":"end"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["contact","rough_surface"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":5,"unit":"kg"},'
+            '{"symbol":"fnx","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":20,"unit":"N"},'
+            '{"symbol":"f","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":5,"unit":"N"}],'
+            '"goal":{"symbol":"F","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_atomic_weight_statement_uses_symbol_driven_dynamic_fallback():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα έχει μάζα 8 kg. Να υπολογίσεις το βάρος του όπου g=10 m/s^2.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":8,"unit":"kg"},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"w"}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_atomic_weight_scoped_statement_uses_symbol_driven_dynamic_fallback():
+    result = generate_teacher_paths_from_statement(
+        "Atomic scoped weight statement.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":8,"unit":"kg"},'
+            '{"symbol":"g","scope_kind":"global","value":10,"unit":"m/s^2"}],'
+            '"goal":{"symbol":"w","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_atomic_normal_force_statement_uses_symbol_driven_dynamic_fallback():
+    result = generate_teacher_paths_from_statement(
+        "Ένα σώμα μάζας 8 kg βρίσκεται σε οριζόντιο δάπεδο. "
+        "Να υπολογίσεις την κανονική δύναμη όπου g=10 m/s^2.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":8,"unit":"kg"},'
+            '{"symbol":"g","value":10,"unit":"m/s^2"}],'
+            '"goal":"n"}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_atomic_newton_x_statement_uses_symbol_driven_dynamic_fallback():
+    result = generate_teacher_paths_from_statement(
+        "Σε ένα σώμα μάζας 2 kg ασκείται οριζόντια δύναμη 4 N. "
+        "Να υπολογίσεις την επιτάχυνση.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","value":2,"unit":"kg"},'
+            '{"symbol":"fx","value":4,"unit":"N"}],'
+            '"goal":"ax"}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code == "ready"
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_atomic_newton_x_scoped_statement_uses_symbol_driven_dynamic_fallback():
+    result = generate_teacher_paths_from_statement(
+        "Atomic scoped acceleration statement.",
+        (
+            '{"scenario_id":"","body_count":1,"phase_count":0,'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":2,"unit":"kg"},'
+            '{"symbol":"fx","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":4,"unit":"N"}],'
+            '"goal":{"symbol":"ax","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code == "ready"
     assert result.path_generation_executed is True
     assert result.has_prepared_exercise is True
     assert result.teacher_paths.has_paths is True

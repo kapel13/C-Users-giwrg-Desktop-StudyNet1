@@ -70,7 +70,7 @@ _SYMBOL_CANON: dict[str, str] = {
     "averagevelocityx": "vavgx",
     "n": "n",
     "f": "f",
-    "fx": "fnx",
+    "fx": "fx",
     "fnx": "fnx",
     "fny": "fny",
     "w": "w",

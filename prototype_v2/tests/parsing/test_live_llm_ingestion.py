@@ -53,6 +53,21 @@ class _RecordingAdapter:
         return self.payload
 
 
+class _SequencedRecordingAdapter:
+    def __init__(self, payload_by_restriction: dict[bool, str]) -> None:
+        self.payload_by_restriction = payload_by_restriction
+        self.calls: list[tuple[str, bool]] = []
+
+    def extract_payload_with_options(
+        self,
+        statement_text: str,
+        *,
+        restrict_to_registered_scenarios: bool,
+    ) -> str:
+        self.calls.append((statement_text, restrict_to_registered_scenarios))
+        return self.payload_by_restriction[restrict_to_registered_scenarios]
+
+
 def test_openai_statement_extraction_adapter_uses_responses_api_json_schema_contract():
     client = _FakeOpenAIClient(
         '{"scenario_id":"horizontal_launch","body_count":1,'
@@ -90,6 +105,10 @@ def test_openai_statement_extraction_adapter_uses_responses_api_json_schema_cont
     ]
     assert given_schema["properties"]["value"]["type"] == ["number", "null"]
     assert given_schema["properties"]["scope_kind"]["type"] == "string"
+    assert "interactions" in text["format"]["schema"]["properties"]
+    interaction_schema = text["format"]["schema"]["properties"]["interactions"]
+    assert interaction_schema["type"] == "array"
+    assert interaction_schema["items"]["required"] == ["type", "phase", "bodies", "axes"]
 
 
 def test_openai_statement_extraction_adapter_can_disable_registered_scenario_limitation():
@@ -151,6 +170,44 @@ def test_generate_teacher_paths_from_live_statement_forwards_scenario_limitation
     assert adapter.calls == [("A teacher statement outside the current registry.", False)]
     assert result.outcome_code == "fallback"
     assert result.path_generation_executed is False
+
+
+def test_generate_teacher_paths_from_live_statement_retries_without_scenario_limitation_after_strict_fallback():
+    strict_payload = (
+        '{"scenario_id":"mystery_motion","body_count":1,"phase_events":[],"regime_segments":[],'
+        '"givens":[{"symbol":"v0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":0,"unit":"m/s"}],'
+        '"goal":{"symbol":"dx","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""},'
+        '"interactions":[]}'
+    )
+    relaxed_payload = (
+        '{"scenario_id":"","body_count":1,'
+        '"phase_events":[{"phase_id":"p0","event":"launch"},{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":[{"from_phase":"p0","to_phase":"p1","tags":["constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"v0","scope_kind":"state","phase":"p0","from_phase":"","to_phase":"","body":1,"value":0,"unit":"m/s"},'
+        '{"symbol":"a","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":5,"unit":"m/s^2"},'
+        '{"symbol":"dt","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":10,"unit":"s"}],'
+        '"goal":{"symbol":"dx","scope_kind":"segment","phase":"","from_phase":"p0","to_phase":"p1","body":1,"value":null,"unit":""},'
+        '"interactions":[]}'
+    )
+    adapter = _SequencedRecordingAdapter({
+        True: strict_payload,
+        False: relaxed_payload,
+    })
+
+    result = generate_teacher_paths_from_live_statement(
+        "A body starts from rest and accelerates at 5 m/s^2 for 10 s. Find the displacement.",
+        adapter=adapter,
+        max_paths=3000,
+    )
+
+    assert adapter.calls == [
+        ("A body starts from rest and accelerates at 5 m/s^2 for 10 s. Find the displacement.", True),
+        ("A body starts from rest and accelerates at 5 m/s^2 for 10 s. Find the displacement.", False),
+    ]
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.ingestion.path_preparation.prepared_exercise is not None
 
 
 def test_generate_teacher_paths_from_live_statement_returns_guarded_result_on_provider_failure():

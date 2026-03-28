@@ -62,6 +62,24 @@ _SCOPED_QUANTITY_SCHEMA = {
     "additionalProperties": False,
 }
 
+_INTERACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "phase": {"type": "string", "minLength": 1},
+        "bodies": {
+            "type": "array",
+            "items": {"type": "integer"},
+        },
+        "axes": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+        },
+    },
+    "required": ["type", "phase", "bodies", "axes"],
+    "additionalProperties": False,
+}
+
 # ── Top-level schema ─────────────────────────────────────────────
 
 _TEXT_FORMAT = {
@@ -87,6 +105,10 @@ _TEXT_FORMAT = {
                     "items": _SCOPED_QUANTITY_SCHEMA,
                 },
                 "goal": _SCOPED_QUANTITY_SCHEMA,
+                "interactions": {
+                    "type": "array",
+                    "items": _INTERACTION_SCHEMA,
+                },
             },
             "required": [
                 "scenario_id",
@@ -95,6 +117,7 @@ _TEXT_FORMAT = {
                 "regime_segments",
                 "givens",
                 "goal",
+                "interactions",
             ],
             "additionalProperties": False,
         },
