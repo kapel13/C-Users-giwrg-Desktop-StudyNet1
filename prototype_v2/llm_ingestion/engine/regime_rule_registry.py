@@ -97,6 +97,9 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
     ),
 
     "no_friction": RegimeRuleEffect(
+        includes=(
+            "kinematics.constraint_net_equals_applied",
+        ),
         excludes=(
             "dynamics.friction",
             "rough_surface.constraint_horizontal_net_force",

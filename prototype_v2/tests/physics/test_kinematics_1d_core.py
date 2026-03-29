@@ -11,7 +11,11 @@ from prototype_v2.exercise.fixtures.physics_kinematics_1d import (
     stopping_time_find_dt,
 )
 from prototype_v2.path_discovery.engine.discovery_engine import discover_paths
-from prototype_v2.subject_modules.physics.domain.quantities import segment, state
+from prototype_v2.subject_modules.physics.domain.quantities import (
+    body_constant,
+    segment,
+    state,
+)
 from prototype_v2.subject_modules.physics.domain.skill_rules import (
     kinematics_1d_const_accel_rules,
 )
@@ -67,3 +71,26 @@ def test_kinematics_1d_invalid_rule_branch_is_skipped_without_crashing_discovery
     tree = discover_paths(exercise, kinematics_1d_const_accel_rules())
 
     assert tree.paths == ()
+
+
+def test_kinematics_1d_no_friction_bridge_can_derive_ax_from_fx_and_mass():
+    exercise = ExerciseDefinition(
+        id="kin_no_friction_find_ax",
+        title="find acceleration from applied force",
+        scenario_id="kinematics_1d_const_accel",
+        givens={
+            body_constant("m", 1): 2.0,
+            segment("fx", "p0", "p1", 1): 10.0,
+        },
+        goal=segment("ax", "p0", "p1", 1),
+    )
+
+    tree = discover_paths(exercise, kinematics_1d_const_accel_rules())
+
+    signatures = {path.signature for path in tree.paths}
+    assert "kin1d_constraint_fnx_eq_fx_p0_p1 -> newton_x_solve_a_p0_p1" in signatures
+
+    for path in tree.paths:
+        goal_steps = [step for step in path.steps if step.produced == segment("ax", "p0", "p1", 1)]
+        if goal_steps:
+            assert abs(goal_steps[0].produced_value - 5.0) < 1e-9

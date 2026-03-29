@@ -745,6 +745,95 @@ def test_ingest_normalizes_rough_surface_force_roles_without_global_aliasing():
     assert teacher_paths.has_paths is True
 
 
+def test_ingest_normalizes_applied_force_F_on_smooth_surface_and_builds_ax_path():
+    payload = json.dumps({
+        "scenario_id": "horizontal_smooth_surface",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["contact", "no_friction"]},
+        ],
+        "givens": [
+            {"symbol": "m", "scope_kind": "body_constant",
+             "body": 1, "value": 2, "unit": "kg"},
+            {"symbol": "F", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "N"},
+        ],
+        "goal": {
+            "symbol": "a", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "A body of mass 2 kg is acted on by a constant horizontal force F=10 N on a smooth floor. Find the acceleration.",
+        payload,
+    )
+
+    assert result.exercise_candidate.goal is not None
+    assert result.exercise_candidate.goal.normalized_symbol == "a"
+    assert tuple(
+        hint.normalized_symbol for hint in result.exercise_candidate.givens
+    ) == ("m", "fx")
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.goal.render() == "ax_p0_p1_b1"
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
+    } == {
+        "m_b1": 2.0,
+        "fx_p0_p1_b1": 10.0,
+        "x_p0_b1": 0.0,
+        "y_p0_b1": 0.0,
+    }
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_normalizes_raw_F_to_fx_from_no_friction_context_without_keyword_dependency():
+    payload = json.dumps({
+        "scenario_id": "horizontal_smooth_surface",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["contact", "no_friction"]},
+        ],
+        "givens": [
+            {"symbol": "m", "scope_kind": "body_constant",
+             "body": 1, "value": 2, "unit": "kg"},
+            {"symbol": "F", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "N"},
+        ],
+        "goal": {
+            "symbol": "a", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Smooth-surface acceleration statement.",
+        payload,
+    )
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert "fx_p0_p1_b1" in {ref.render() for ref in exercise.givens}
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
 def test_ingest_builds_atomic_weight_dynamic_exercise_without_registered_scenario():
     result = ingest_exercise_statement(
         "Ένα σώμα έχει μάζα 8 kg. Να υπολογίσεις το βάρος του όπου g=10 m/s^2.",

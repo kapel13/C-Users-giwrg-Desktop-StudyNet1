@@ -168,6 +168,14 @@ _ACCELERATION_KEYWORDS: frozenset[str] = frozenset({
     "acceleration",
 })
 
+_NO_FRICTION_KEYWORDS: frozenset[str] = frozenset({
+    "Î»ÎµÎ¹Î¿",
+    "smooth",
+    "no friction",
+    "without friction",
+    "Ï‡Ï‰ÏÎ¹Ï‚ Ï„ÏÎ¹Î²",
+})
+
 
 def _apply_descending_vy_sign(
     givens: dict[QuantityRef, float],
@@ -418,17 +426,43 @@ def _statement_mentions_applied_force(statement_text: str) -> bool:
     )
 
 
+def _statement_mentions_no_friction(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _NO_FRICTION_KEYWORDS)
+
+
 def _normalize_rough_surface_force_symbols(
     extraction: StatementExtraction,
     statement_text: str,
     scenario_id: str,
 ) -> StatementExtraction:
-    """Normalize rough-surface force-role confusions without global aliases."""
-    if scenario_id != "horizontal_rough_surface":
-        return extraction
+    """Normalize horizontal-force role confusions without global aliases."""
+    regime_tags = {
+        tag
+        for segment in extraction.regime_segments
+        for tag in segment.tags
+    }
 
     requests_resultant_force = _statement_requests_resultant_force(statement_text)
     mentions_applied_force = _statement_mentions_applied_force(statement_text)
+    mentions_no_friction = _statement_mentions_no_friction(statement_text)
+    mentions_friction = (
+        "Ï„ÏÎ¹Î²" in _fold_keyword_text(statement_text)
+        or "friction" in _fold_keyword_text(statement_text)
+        or "rough" in _fold_keyword_text(statement_text)
+        or "Ï„ÏÎ±Ï‡ÎµÎ¹" in _fold_keyword_text(statement_text)
+    )
+    force_context = (
+        scenario_id == "horizontal_rough_surface"
+        or "rough_surface" in regime_tags
+        or "contact" in regime_tags
+        or "no_friction" in regime_tags
+        or mentions_applied_force
+        or requests_resultant_force
+        or mentions_no_friction
+    )
+    if not force_context:
+        return extraction
 
     goal_symbol = extraction.goal
     scoped_goal = extraction.scoped_goal
@@ -462,6 +496,36 @@ def _normalize_rough_surface_force_symbols(
         normalized_symbol == "fx"
         for normalized_symbol in normalized_given_symbols
     )
+    generic_force_given_indices = tuple(
+        index
+        for index, scoped_given in enumerate(scoped_givens)
+        if scoped_given.symbol.strip() == "F"
+    )
+
+    if (
+        not has_applied_force_given
+        and len(generic_force_given_indices) == 1
+        and not (requests_resultant_force and not mentions_applied_force)
+        and (
+            mentions_applied_force
+            or "no_friction" in regime_tags
+            or mentions_no_friction
+            or not has_friction_given
+            or not mentions_friction
+        )
+    ):
+        target_index = generic_force_given_indices[0]
+        scoped_givens = tuple(
+            replace(scoped_given, symbol="fx")
+            if index == target_index else scoped_given
+            for index, scoped_given in enumerate(scoped_givens)
+        )
+        if len(given_details) == len(extraction.scoped_givens):
+            given_details = tuple(
+                replace(detail, symbol=scoped_givens[index].symbol)
+                for index, detail in enumerate(given_details)
+            )
+            givens = tuple(detail.symbol for detail in given_details)
 
     if (
         mentions_applied_force

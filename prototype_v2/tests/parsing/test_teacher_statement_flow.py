@@ -579,6 +579,30 @@ def test_teacher_flow_rough_surface_resultant_force_normalizes_goal_and_given_ro
     assert result.teacher_paths.has_paths is True
 
 
+def test_teacher_flow_smooth_surface_applied_force_F_can_find_acceleration():
+    result = generate_teacher_paths_from_statement(
+        "A body of mass 2 kg is acted on by a constant horizontal force F=10 N on a smooth floor. Find the acceleration.",
+        (
+            '{"scenario_id":"horizontal_smooth_surface","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["contact","no_friction"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":2,"unit":"kg"},'
+            '{"symbol":"F","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":10,"unit":"N"}],'
+            '"goal":{"symbol":"a","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+
+
 def test_teacher_flow_atomic_weight_statement_uses_symbol_driven_dynamic_fallback():
     result = generate_teacher_paths_from_statement(
         "Ένα σώμα έχει μάζα 8 kg. Να υπολογίσεις το βάρος του όπου g=10 m/s^2.",

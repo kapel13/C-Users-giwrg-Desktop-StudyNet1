@@ -147,7 +147,7 @@ def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
         + kinematics_1d_const_accel_core_laws(body=body)
         + newton_axis_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + weight_magnitude_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
-        + kinematics_1d_no_friction_constraints(body)
+        + kinematics_1d_no_friction_constraints(body=body)
     )
 
 
