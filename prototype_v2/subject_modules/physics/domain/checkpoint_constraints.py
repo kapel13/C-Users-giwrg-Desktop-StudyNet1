@@ -222,6 +222,38 @@ def horizontal_rough_surface_constraints(
     )
 
 
+def collinear_applied_force_sum_constraints(
+    start_phase: str = "p0",
+    end_phase: str = "p1",
+    body: int = 1,
+    max_terms: int = 6,
+) -> tuple[RuleVariant, ...]:
+    """Compose signed collinear force terms f1,f2,... into the applied force fx."""
+
+    fx = segment("fx", start_phase, end_phase, body)
+    rules: list[RuleVariant] = []
+
+    for count in range(2, max_terms + 1):
+        terms = tuple(segment(f"f{i}", start_phase, end_phase, body) for i in range(1, count + 1))
+        term_names = tuple(f"f{i}" for i in range(1, count + 1))
+
+        rules.append(
+            RuleVariant(
+                id=f"collinear_force_sum_fx_from_{'_'.join(term_names)}_{start_phase}_{end_phase}",
+                family="dynamics.collinear_force_sum_x",
+                needs=terms,
+                input_names=term_names,
+                produces=fx,
+                formula_text=f"{fx.render()} = " + " + ".join(term.render() for term in terms),
+                compute_fn=lambda _term_names=term_names, **kwargs: sum(
+                    kwargs[name] for name in _term_names
+                ),
+            )
+        )
+
+    return tuple(rules)
+
+
 def horizontal_launch_constraints(body: int = 1) -> tuple[RuleVariant, ...]:
     """Scenario facts for a horizontal launch from height."""
 

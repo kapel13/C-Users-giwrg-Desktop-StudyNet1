@@ -130,6 +130,10 @@ def build_statement_ingestion_prompt(
         '"bodies": [1, 2], "axes": ["x"]}}\n\n'
 
         "=== Extraction rules ===\n\n"
+        "- These teacher statements are primarily written in Greek school terminology.\n"
+        "- Prioritize Greek wording such as 'λείο οριζόντιο δάπεδο', 'χωρίς τριβές', "
+        "'τριβή', 'τραχύ δάπεδο', 'συνισταμένη δύναμη', 'κανονική δύναμη', and 'βάρος'.\n"
+        "- English words are secondary helpers; do not ignore explicit Greek surface/friction wording.\n"
         "- Preserve the teacher-facing symbol text (v0, theta, y0, etc.) — "
         "do NOT rewrite symbols into canonical ids.\n"
         "- Extract numeric values and units only when explicitly present.\n"
@@ -176,6 +180,19 @@ def build_statement_ingestion_prompt(
         "not fx and not a generic F.\n"
         "- If the statement asks for the friction force, emit f as the goal, "
         "not a generic F.\n"
+        "- If the statement gives MULTIPLE collinear forces on the same body, keep them as separate "
+        "segment givens using indexed symbols f1, f2, f3, ... in consecutive order.\n"
+        "- For Greek wording like 'δύο αντίθετες δυνάμεις F1 και F2 στην ίδια ευθεία', "
+        "encode signed collinear terms: choose the first named force as positive, and encode the opposite "
+        "force with a negative value (example: f1=+18, f2=-8).\n"
+        "- For wording like 'στην ίδια κατεύθυνση', keep the indexed force terms with the same sign.\n"
+        "- Do NOT collapse multiple named forces into one generic F. Preserve the separate signed force terms.\n"
+        "- If the statement says 'λείο οριζόντιο δάπεδο', 'λεία επιφάνεια', or "
+        "'χωρίς τριβές', treat the contact regime as no_friction, NOT rough_surface.\n"
+        "- If the statement mentions 'τριβή', 'τραχύ/τραχεία επιφάνεια', or a "
+        "coefficient of friction, treat the contact regime as rough_surface, NOT no_friction.\n"
+        "- Do NOT classify a smooth-floor statement as rough_surface just because "
+        "a horizontal force acts on the body.\n"
         "- In mixed force+motion statements, separate FORCE ANALYSIS from MOTION ANALYSIS "
         "as reasoning layers, but keep them on the SAME physical segment when the forces and "
         "the motion happen over the same time interval.\n"
@@ -370,9 +387,9 @@ def build_statement_ingestion_prompt(
         '"phase":"p1","body":1}}\n\n'
 
         "Example 8b — Rough surface resultant force (2 phases):\n"
-        "Statement: \"A body of mass 5 kg is pushed with a horizontal force of 20 N "
-        "on a rough floor. The friction force has magnitude 5 N. "
-        "Find the resultant force on the body.\"\n"
+        "Statement: \"Σε σώμα μάζας 5 kg ασκείται οριζόντια δύναμη 20 N σε τραχύ "
+        "οριζόντιο δάπεδο. Η τριβή έχει μέτρο 5 N. Να βρεθεί η συνισταμένη δύναμη "
+        "που ασκείται στο σώμα.\"\n"
         '{"scenario_id":"horizontal_rough_surface","body_count":1,'
         '"phase_events":['
         '{"phase_id":"p0","event":"start"},'
@@ -391,9 +408,9 @@ def build_statement_ingestion_prompt(
         '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 8c — Mixed force and motion on the same segment (2 phases):\n"
-        "Statement: \"A body starts from rest on a rough horizontal floor. "
-        "A horizontal force of 20 N acts on it, the friction force is 5 N, "
-        "and the mass is 5 kg. Find the velocity after 4 s.\"\n"
+        "Statement: \"Ένα σώμα ξεκινά από την ηρεμία σε τραχύ οριζόντιο δάπεδο. "
+        "Ασκείται πάνω του οριζόντια δύναμη 20 N, η τριβή έχει μέτρο 5 N "
+        "και η μάζα του είναι 5 kg. Να βρεθεί η ταχύτητα μετά από 4 s.\"\n"
         '{"scenario_id":"horizontal_rough_surface","body_count":1,'
         '"phase_events":['
         '{"phase_id":"p0","event":"start"},'
@@ -414,6 +431,44 @@ def build_statement_ingestion_prompt(
         '"to_phase":"p1","body":1,"value":4,"unit":"s"}],'
         '"goal":{"symbol":"vx","scope_kind":"state",'
         '"phase":"p1","body":1}}\n\n'
+
+        "Example 8d — Smooth horizontal floor in Greek wording (2 phases):\n"
+        "Statement: \"Σε σώμα μάζας 2 kg ασκείται οριζόντια σταθερή δύναμη F=10 N. "
+        "Το σώμα κινείται σε λείο οριζόντιο δάπεδο. Να βρεθεί η επιτάχυνση του σώματος.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["contact","no_friction","constant_acceleration"]}],'
+        '"givens":['
+        '{"symbol":"m","scope_kind":"body_constant","body":1,'
+        '"value":2,"unit":"kg"},'
+        '{"symbol":"fx","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":10,"unit":"N"}],'
+        '"goal":{"symbol":"ax","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
+
+        "Example 8e — Opposite collinear forces in Greek wording (2 phases):\n"
+        "Statement: \"Σε σώμα μάζας 5 kg ασκούνται στην ίδια ευθεία δύο αντίθετες "
+        "δυνάμεις F1=18 N και F2=8 N. Να βρεθεί η επιτάχυνση του σώματος.\"\n"
+        '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+        '"phase_events":['
+        '{"phase_id":"p0","event":"launch"},'
+        '{"phase_id":"p1","event":"after_given_time"}],'
+        '"regime_segments":['
+        '{"from_phase":"p0","to_phase":"p1",'
+        '"tags":["constant_acceleration","no_friction"]}],'
+        '"givens":['
+        '{"symbol":"m","scope_kind":"body_constant","body":1,'
+        '"value":5,"unit":"kg"},'
+        '{"symbol":"f1","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":18,"unit":"N"},'
+        '{"symbol":"f2","scope_kind":"segment","from_phase":"p0",'
+        '"to_phase":"p1","body":1,"value":-8,"unit":"N"}],'
+        '"goal":{"symbol":"ax","scope_kind":"segment",'
+        '"from_phase":"p0","to_phase":"p1","body":1}}\n\n'
 
         "Example 9 — Two-body encounter (1D, 2 phases):\n"
         "Statement: \"Two bodies start simultaneously. Body 1 starts from rest "

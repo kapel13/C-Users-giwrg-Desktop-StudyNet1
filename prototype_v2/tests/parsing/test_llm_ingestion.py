@@ -834,6 +834,92 @@ def test_ingest_normalizes_raw_F_to_fx_from_no_friction_context_without_keyword_
     assert teacher_paths.has_paths is True
 
 
+def test_ingest_greek_smooth_floor_overrides_rough_surface_scenario_hint():
+    payload = json.dumps({
+        "scenario_id": "horizontal_rough_surface",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["contact", "rough_surface", "constant_acceleration"]},
+        ],
+        "givens": [
+            {"symbol": "m", "scope_kind": "body_constant",
+             "body": 1, "value": 2, "unit": "kg"},
+            {"symbol": "F", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 10, "unit": "N"},
+        ],
+        "goal": {
+            "symbol": "a", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Σε σώμα μάζας m=2kg ασκείται οριζόντια σταθερή δύναμη F=10N. "
+        "Το σώμα κινείται σε λείο οριζόντιο δάπεδο. Ζητείται: Η επιτάχυνση του σώματος.",
+        payload,
+    )
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert exercise.scenario_id == "kinematics_1d_const_accel"
+    assert "fx_p0_p1_b1" in {ref.render() for ref in exercise.givens}
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
+def test_ingest_normalizes_opposite_collinear_forces_into_signed_terms():
+    payload = json.dumps({
+        "scenario_id": "kinematics_1d_const_accel",
+        "body_count": 1,
+        "phase_events": [
+            {"phase_id": "p0", "event": "launch"},
+            {"phase_id": "p1", "event": "after_given_time"},
+        ],
+        "regime_segments": [
+            {"from_phase": "p0", "to_phase": "p1",
+             "tags": ["constant_acceleration", "no_friction"]},
+        ],
+        "givens": [
+            {"symbol": "m", "scope_kind": "body_constant",
+             "body": 1, "value": 5, "unit": "kg"},
+            {"symbol": "F1", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 18, "unit": "N"},
+            {"symbol": "F2", "scope_kind": "segment", "from_phase": "p0",
+             "to_phase": "p1", "body": 1, "value": 8, "unit": "N"},
+        ],
+        "goal": {
+            "symbol": "a", "scope_kind": "segment",
+            "from_phase": "p0", "to_phase": "p1", "body": 1,
+        },
+    })
+
+    result = ingest_exercise_statement(
+        "Σε σώμα μάζας m=5kg ασκούνται στην ίδια ευθεία δύο αντίθετες δυνάμεις F1=18N και F2=8N. "
+        "Να βρεθεί η επιτάχυνση του σώματος.",
+        payload,
+    )
+
+    exercise = result.path_preparation.prepared_exercise
+    assert exercise is not None
+    assert {
+        ref.render(): value
+        for ref, value in exercise.givens.items()
+        if ref.render().startswith(("f1_", "f2_"))
+    } == {
+        "f1_p0_p1_b1": 18.0,
+        "f2_p0_p1_b1": -8.0,
+    }
+
+    teacher_paths = generate_teacher_paths(exercise)
+    assert teacher_paths.has_paths is True
+
+
 def test_ingest_builds_atomic_weight_dynamic_exercise_without_registered_scenario():
     result = ingest_exercise_statement(
         "Ένα σώμα έχει μάζα 8 kg. Να υπολογίσεις το βάρος του όπου g=10 m/s^2.",
@@ -1713,14 +1799,25 @@ def test_prompt_builder_includes_force_role_rules_for_rough_surface():
     )
     assert "If the statement asks for the net/resultant force, emit fnx as the goal" in prompt
     assert "If the statement asks for the friction force, emit f as the goal" in prompt
+    assert "primarily written in Greek school terminology" in prompt
+    assert "λείο οριζόντιο δάπεδο" in prompt
+    assert "χωρίς τριβές" in prompt
+    assert "τριβή" in prompt
+    assert "τραχύ/τραχεία επιφάνεια" in prompt
     assert "Example 8b" in prompt
     assert "FORCE ANALYSIS" in prompt
     assert "MOTION ANALYSIS" in prompt
     assert "Do NOT invent an extra checkpoint" in prompt
     assert "Add a new phase ONLY if the statement describes a real regime change" in prompt
-    assert "force 20 N, friction 5 N, find the velocity after 4 s" in prompt
+    assert "Ένα σώμα ξεκινά από την ηρεμία σε τραχύ οριζόντιο δάπεδο" in prompt
     assert "do NOT split it into one force segment and then a separate motion segment" in prompt
     assert "Example 8c" in prompt
+    assert "Example 8d" in prompt
+    assert "Example 8e" in prompt
     assert "\"horizontal_rough_surface\"" in prompt
+    assert "\"kinematics_1d_const_accel\"" in prompt
     assert "\"goal\":{\"symbol\":\"fnx\"" in prompt
     assert "\"goal\":{\"symbol\":\"vx\"" in prompt
+    assert "\"goal\":{\"symbol\":\"ax\"" in prompt
+    assert "δύο αντίθετες δυνάμεις F1 και F2" in prompt
+    assert "f1=+18, f2=-8" in prompt

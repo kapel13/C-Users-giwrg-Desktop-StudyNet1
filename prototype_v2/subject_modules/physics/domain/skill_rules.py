@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from prototype_v2.subject_modules.physics.domain.checkpoint_constraints import (
+    collinear_applied_force_sum_constraints,
     free_fall_constraints,
     horizontal_launch_constraints,
     horizontal_rough_surface_constraints,
@@ -145,6 +146,7 @@ def kinematics_1d_const_accel_rules(body: int = 1) -> tuple[RuleVariant, ...]:
         state_segment_linking_rules(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + mean_velocity_x_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + kinematics_1d_const_accel_core_laws(body=body)
+        + collinear_applied_force_sum_constraints(body=body)
         + newton_axis_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + weight_magnitude_laws(KINEMATICS_1D_CONST_ACCEL.phase_ids, body)
         + kinematics_1d_no_friction_constraints(body=body)
@@ -156,6 +158,7 @@ def horizontal_rough_surface_rules(body: int = 1) -> tuple[RuleVariant, ...]:
 
     return (
         mean_velocity_x_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
+        + collinear_applied_force_sum_constraints(body=body)
         + newton_axis_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
         + weight_magnitude_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
         + friction_scalar_laws(HORIZONTAL_ROUGH_SURFACE.phase_ids, body)
@@ -254,6 +257,10 @@ def kinematics_1d_const_accel_multi_rules(body: int = 1) -> tuple[RuleVariant, .
 
     for i in range(len(phases) - 1):
         rules.extend(
+            collinear_applied_force_sum_constraints(phases[i], phases[i + 1], body)
+        )
+    for i in range(len(phases) - 1):
+        rules.extend(
             kinematics_1d_no_friction_constraints(phases[i], phases[i + 1], body)
         )
 
@@ -314,6 +321,12 @@ def all_physics_rules(
         local_rules.extend(_filtered_rules(weight_magnitude_laws(local_phases, body), allowed_families))
         local_rules.extend(_filtered_rules(friction_scalar_laws(local_phases, body), allowed_families))
         local_rules.extend(_filtered_rules(projectile_gravity_energy_laws(local_phases, body), allowed_families))
+        local_rules.extend(
+            _filtered_rules(
+                collinear_applied_force_sum_constraints(start_phase, end_phase, body),
+                allowed_families,
+            )
+        )
         local_rules.extend(
             _filtered_rules(
                 kinematics_1d_const_accel_core_laws(start_phase, end_phase, body),

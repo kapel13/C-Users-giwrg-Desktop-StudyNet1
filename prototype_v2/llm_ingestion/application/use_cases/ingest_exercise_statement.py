@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+import re
 import unicodedata
 
 from prototype_v2.exercise.domain.exercise import ExerciseDefinition
@@ -135,6 +136,8 @@ _ATOMIC_FORCE_ANALYSIS_SYMBOLS: frozenset[str] = frozenset({
     "ax",
 })
 
+_INDEXED_FORCE_SYMBOL_PATTERN = re.compile(r"f\d+")
+
 _VERTICAL_ONLY_SPEED_GOAL_SCENARIOS: frozenset[str] = frozenset({
     "free_fall",
     "vertical_throw_to_top",
@@ -169,11 +172,33 @@ _ACCELERATION_KEYWORDS: frozenset[str] = frozenset({
 })
 
 _NO_FRICTION_KEYWORDS: frozenset[str] = frozenset({
-    "Î»ÎµÎ¹Î¿",
+    "λειο",
+    "λεια",
+    "λειος",
+    "χωρις τριβ",
+    "χωρις αντισταση",
     "smooth",
     "no friction",
     "without friction",
-    "Ï‡Ï‰ÏÎ¹Ï‚ Ï„ÏÎ¹Î²",
+})
+
+_ROUGH_SURFACE_KEYWORDS: frozenset[str] = frozenset({
+    "τριβ",
+    "τραχυ",
+    "τραχεια",
+    "συντελεστης τριβ",
+    "friction",
+    "rough",
+})
+
+_OPPOSITE_FORCE_KEYWORDS: frozenset[str] = frozenset({
+    "αντιθετ",
+    "opposite",
+})
+
+_SAME_DIRECTION_FORCE_KEYWORDS: frozenset[str] = frozenset({
+    "ιδια κατευθυν",
+    "same direction",
 })
 
 
@@ -345,6 +370,15 @@ def _normalize_symbol(symbol: str) -> str:
     return normalized
 
 
+def _is_indexed_force_symbol(symbol: str) -> bool:
+    return bool(_INDEXED_FORCE_SYMBOL_PATTERN.fullmatch(_normalize_symbol(symbol)))
+
+
+def _is_known_symbol(symbol: str) -> bool:
+    normalized = _normalize_symbol(symbol)
+    return normalized in _KNOWN_SYMBOLS or _is_indexed_force_symbol(normalized)
+
+
 def _normalize_symbols(
     raw_symbols: tuple[StatementGiven, ...],
     role: str,
@@ -361,7 +395,7 @@ def _normalize_symbols(
                 raw_symbol=raw_symbol.symbol,
                 normalized_symbol=normalized,
                 role=role,
-                recognized=normalized in _KNOWN_SYMBOLS,
+                recognized=_is_known_symbol(normalized),
                 numeric_value=raw_symbol.value if role == "given" else None,
                 unit=raw_symbol.unit if role == "given" else "",
             )
@@ -377,7 +411,7 @@ def _normalize_goal(raw_goal: str) -> StatementSymbolHint | None:
         raw_symbol=raw_goal,
         normalized_symbol=normalized,
         role="goal",
-        recognized=normalized in _KNOWN_SYMBOLS,
+        recognized=_is_known_symbol(normalized),
     )
 
 
@@ -431,6 +465,175 @@ def _statement_mentions_no_friction(statement_text: str) -> bool:
     return any(keyword in folded for keyword in _NO_FRICTION_KEYWORDS)
 
 
+def _statement_mentions_friction_or_rough_surface(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _ROUGH_SURFACE_KEYWORDS)
+
+
+def _statement_mentions_opposite_forces(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _OPPOSITE_FORCE_KEYWORDS)
+
+
+def _statement_mentions_same_direction_forces(statement_text: str) -> bool:
+    folded = _fold_keyword_text(statement_text)
+    return any(keyword in folded for keyword in _SAME_DIRECTION_FORCE_KEYWORDS)
+
+
+def _normalize_collinear_force_terms(
+    extraction: StatementExtraction,
+    statement_text: str,
+) -> StatementExtraction:
+    """Normalize indexed collinear force terms and infer signs from Greek wording."""
+    normalized_scoped_givens = [replace(scoped, symbol=_normalize_symbol(scoped.symbol)) for scoped in extraction.scoped_givens]
+    normalized_given_details = [
+        replace(detail, symbol=_normalize_symbol(detail.symbol))
+        for detail in extraction.given_details
+    ]
+
+    scoped_indexed = [
+        (index, scoped.symbol)
+        for index, scoped in enumerate(normalized_scoped_givens)
+        if _is_indexed_force_symbol(scoped.symbol)
+    ]
+    detail_indexed = [
+        (index, detail.symbol)
+        for index, detail in enumerate(normalized_given_details)
+        if _is_indexed_force_symbol(detail.symbol)
+    ]
+
+    if not scoped_indexed and not detail_indexed:
+        return extraction
+
+    mentions_opposite = _statement_mentions_opposite_forces(statement_text)
+    mentions_same_direction = _statement_mentions_same_direction_forces(statement_text)
+
+    def _force_order(symbol: str) -> int:
+        return int(symbol[1:])
+
+    if mentions_opposite and len(scoped_indexed) == 2:
+        for order, (index, _) in enumerate(sorted(scoped_indexed, key=lambda item: _force_order(item[1]))):
+            value = normalized_scoped_givens[index].value
+            if value is None:
+                continue
+            signed_value = abs(value) if order == 0 else -abs(value)
+            normalized_scoped_givens[index] = replace(normalized_scoped_givens[index], value=signed_value)
+
+    if mentions_opposite and len(detail_indexed) == 2:
+        for order, (index, _) in enumerate(sorted(detail_indexed, key=lambda item: _force_order(item[1]))):
+            value = normalized_given_details[index].value
+            if value is None:
+                continue
+            signed_value = abs(value) if order == 0 else -abs(value)
+            normalized_given_details[index] = replace(normalized_given_details[index], value=signed_value)
+    elif mentions_same_direction and detail_indexed:
+        for index, _ in detail_indexed:
+            value = normalized_given_details[index].value
+            if value is None:
+                continue
+            normalized_given_details[index] = replace(normalized_given_details[index], value=abs(value))
+
+    if mentions_same_direction and scoped_indexed:
+        for index, _ in scoped_indexed:
+            value = normalized_scoped_givens[index].value
+            if value is None:
+                continue
+            normalized_scoped_givens[index] = replace(normalized_scoped_givens[index], value=abs(value))
+
+    scoped_givens_tuple = tuple(normalized_scoped_givens)
+    given_details_tuple = tuple(normalized_given_details)
+    givens_tuple = tuple(detail.symbol for detail in given_details_tuple)
+
+    if (
+        scoped_givens_tuple == extraction.scoped_givens
+        and given_details_tuple == extraction.given_details
+        and givens_tuple == extraction.givens
+    ):
+        return extraction
+
+    return replace(
+        extraction,
+        scoped_givens=scoped_givens_tuple,
+        given_details=given_details_tuple,
+        givens=givens_tuple,
+    )
+
+
+def _normalize_contact_surface_scenario(
+    extraction: StatementExtraction,
+    statement_text: str,
+) -> StatementExtraction:
+    """Align smooth/rough surface hints with explicit teacher wording."""
+    regime_tags = {
+        tag
+        for segment in extraction.regime_segments
+        for tag in segment.tags
+    }
+    mentions_no_friction = _statement_mentions_no_friction(statement_text)
+    mentions_rough_surface = _statement_mentions_friction_or_rough_surface(statement_text)
+    contact_context = (
+        extraction.scenario_id in {
+            "horizontal_rough_surface",
+            "horizontal_smooth_surface",
+            "kinematics_1d_const_accel",
+        }
+        or bool(regime_tags & {"contact", "rough_surface", "no_friction"})
+        or _statement_mentions_contact_surface(statement_text)
+    )
+    if not contact_context:
+        return extraction
+
+    normalized_scenario_id = extraction.scenario_id
+    normalized_segments = extraction.regime_segments
+
+    if mentions_no_friction and not mentions_rough_surface:
+        if extraction.scenario_id in {
+            "",
+            "horizontal_rough_surface",
+            "horizontal_smooth_surface",
+        }:
+            normalized_scenario_id = "kinematics_1d_const_accel"
+
+        normalized_segments = tuple(
+            replace(
+                seg,
+                tags=tuple(sorted((set(seg.tags) - {"rough_surface"}) | {"contact", "no_friction"})),
+            )
+            if {"contact", "rough_surface", "no_friction"} & set(seg.tags)
+            else seg
+            for seg in extraction.regime_segments
+        )
+    elif mentions_rough_surface and not mentions_no_friction:
+        if extraction.scenario_id in {
+            "",
+            "horizontal_smooth_surface",
+            "kinematics_1d_const_accel",
+        }:
+            normalized_scenario_id = "horizontal_rough_surface"
+
+        normalized_segments = tuple(
+            replace(
+                seg,
+                tags=tuple(sorted((set(seg.tags) - {"no_friction"}) | {"contact", "rough_surface"})),
+            )
+            if {"contact", "rough_surface", "no_friction"} & set(seg.tags)
+            else seg
+            for seg in extraction.regime_segments
+        )
+
+    if (
+        normalized_scenario_id == extraction.scenario_id
+        and normalized_segments == extraction.regime_segments
+    ):
+        return extraction
+
+    return replace(
+        extraction,
+        scenario_id=normalized_scenario_id,
+        regime_segments=normalized_segments,
+    )
+
+
 def _normalize_rough_surface_force_symbols(
     extraction: StatementExtraction,
     statement_text: str,
@@ -446,12 +649,7 @@ def _normalize_rough_surface_force_symbols(
     requests_resultant_force = _statement_requests_resultant_force(statement_text)
     mentions_applied_force = _statement_mentions_applied_force(statement_text)
     mentions_no_friction = _statement_mentions_no_friction(statement_text)
-    mentions_friction = (
-        "Ï„ÏÎ¹Î²" in _fold_keyword_text(statement_text)
-        or "friction" in _fold_keyword_text(statement_text)
-        or "rough" in _fold_keyword_text(statement_text)
-        or "Ï„ÏÎ±Ï‡ÎµÎ¹" in _fold_keyword_text(statement_text)
-    )
+    mentions_friction = _statement_mentions_friction_or_rough_surface(statement_text)
     force_context = (
         scenario_id == "horizontal_rough_surface"
         or "rough_surface" in regime_tags
@@ -726,13 +924,19 @@ def _build_atomic_force_analysis_exercise(
         return None, issues
 
     normalized_goal = _normalize_symbol(extraction.goal)
-    if normalized_goal not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS:
+    if (
+        normalized_goal not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS
+        and not _is_indexed_force_symbol(normalized_goal)
+    ):
         return None, issues
 
     normalized_givens: dict[str, StatementGiven] = {}
     for detail in extraction.given_details:
         normalized = _normalize_symbol(detail.symbol)
-        if normalized not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS:
+        if (
+            normalized not in _ATOMIC_FORCE_ANALYSIS_SYMBOLS
+            and not _is_indexed_force_symbol(normalized)
+        ):
             return None, issues
         normalized_givens.setdefault(normalized, detail)
 
@@ -746,14 +950,10 @@ def _build_atomic_force_analysis_exercise(
     requests_resultant_force = _statement_requests_resultant_force(statement_text)
     requests_acceleration = _statement_requests_acceleration(statement_text)
     mentions_applied_force = _statement_mentions_applied_force(statement_text)
-    mentions_friction = (
-        "τριβ" in _fold_keyword_text(statement_text)
-        or "friction" in _fold_keyword_text(statement_text)
-        or "rough" in _fold_keyword_text(statement_text)
-        or "τραχει" in _fold_keyword_text(statement_text)
-    )
+    mentions_friction = _statement_mentions_friction_or_rough_surface(statement_text)
 
     all_symbols = set(normalized_givens) | {normalized_goal}
+    indexed_force_symbols = {symbol for symbol in all_symbols if _is_indexed_force_symbol(symbol)}
     contact_context = (
         mentions_contact_surface
         or requests_normal_force
@@ -772,7 +972,10 @@ def _build_atomic_force_analysis_exercise(
     if contact_context and any(symbol in all_symbols for symbol in {"mu", "f", "n"}):
         families.add("dynamics.friction")
 
-    if any(symbol in all_symbols for symbol in {"fx", "f", "fnx"}):
+    if indexed_force_symbols:
+        families.add("dynamics.collinear_force_sum_x")
+
+    if any(symbol in all_symbols for symbol in {"fx", "f", "fnx"}) or indexed_force_symbols:
         if contact_context and (
             any(symbol in all_symbols for symbol in {"f", "mu", "n"})
             or requests_resultant_force
@@ -784,7 +987,7 @@ def _build_atomic_force_analysis_exercise(
 
     if any(symbol in all_symbols for symbol in {"fnx", "ax"}):
         families.add("dynamics.newton_x")
-    elif requests_acceleration and "fx" in all_symbols and "m" in all_symbols:
+    elif requests_acceleration and ("fx" in all_symbols or indexed_force_symbols) and "m" in all_symbols:
         families.update((
             "dynamics.newton_x",
             "kinematics.constraint_net_equals_applied",
@@ -1339,6 +1542,8 @@ def ingest_exercise_statement(
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         return _guarded_parse_failure(statement_text, extraction_payload, exc)
 
+    extraction = _normalize_collinear_force_terms(extraction, statement_text)
+    extraction = _normalize_contact_surface_scenario(extraction, statement_text)
     scenario = _scenario_hint(extraction)
     extraction = _prefer_vy_goal_for_vertical_motion(
         extraction,

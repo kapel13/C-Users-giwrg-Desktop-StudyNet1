@@ -68,6 +68,7 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
             "structural.segment_time_composition",
             "structural.segment_dx_composition",
             "structural.segment_dy_composition",
+            "dynamics.collinear_force_sum_x",
             "dynamics.newton_x",
             "dynamics.weight_magnitude",
             "kinematics.constraint_net_equals_applied",
@@ -84,6 +85,7 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
 
     "rough_surface": RegimeRuleEffect(
         includes=(
+            "dynamics.collinear_force_sum_x",
             "dynamics.friction",
             "dynamics.newton_x",
             "dynamics.weight_magnitude",
@@ -98,6 +100,7 @@ TAG_RULE_EFFECTS: dict[str, RegimeRuleEffect] = {
 
     "no_friction": RegimeRuleEffect(
         includes=(
+            "dynamics.collinear_force_sum_x",
             "kinematics.constraint_net_equals_applied",
         ),
         excludes=(

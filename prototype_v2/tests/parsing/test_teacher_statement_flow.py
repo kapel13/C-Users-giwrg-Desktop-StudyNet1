@@ -723,3 +723,56 @@ def test_teacher_flow_horizontal_launch_find_vm_impact():
     assert result.path_generation_executed is True
     assert result.has_prepared_exercise is True
     assert result.teacher_paths.has_paths is True
+
+
+def test_teacher_flow_greek_smooth_floor_statement_overrides_rough_surface_payload():
+    result = generate_teacher_paths_from_statement(
+        "Σε σώμα μάζας m=2kg ασκείται οριζόντια σταθερή δύναμη F=10N. "
+        "Το σώμα κινείται σε λείο οριζόντιο δάπεδο. Ζητείται: Η επιτάχυνση του σώματος.",
+        (
+            '{"scenario_id":"horizontal_rough_surface","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["contact","rough_surface","constant_acceleration"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":2,"unit":"kg"},'
+            '{"symbol":"F","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":10,"unit":"N"}],'
+            '"goal":{"symbol":"a","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True
+    assert result.ingestion.path_preparation.prepared_exercise is not None
+    assert result.ingestion.path_preparation.prepared_exercise.scenario_id == "kinematics_1d_const_accel"
+
+
+def test_teacher_flow_opposite_collinear_forces_can_find_acceleration():
+    result = generate_teacher_paths_from_statement(
+        "Σε σώμα μάζας m=5kg ασκούνται στην ίδια ευθεία δύο αντίθετες δυνάμεις F1=18N και F2=8N. "
+        "Ζητείται: Η επιτάχυνση του σώματος.",
+        (
+            '{"scenario_id":"kinematics_1d_const_accel","body_count":1,'
+            '"phase_events":['
+            '{"phase_id":"p0","event":"launch"},'
+            '{"phase_id":"p1","event":"after_given_time"}],'
+            '"regime_segments":['
+            '{"from_phase":"p0","to_phase":"p1","tags":["constant_acceleration","no_friction"]}],'
+            '"givens":['
+            '{"symbol":"m","scope_kind":"body_constant","body":1,"value":5,"unit":"kg"},'
+            '{"symbol":"F1","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":18,"unit":"N"},'
+            '{"symbol":"F2","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1,"value":8,"unit":"N"}],'
+            '"goal":{"symbol":"a","scope_kind":"segment","from_phase":"p0","to_phase":"p1","body":1}}'
+        ),
+        max_paths=3000,
+    )
+
+    assert result.outcome_code in {"ready", "weak"}
+    assert result.path_generation_executed is True
+    assert result.has_prepared_exercise is True
+    assert result.teacher_paths.has_paths is True

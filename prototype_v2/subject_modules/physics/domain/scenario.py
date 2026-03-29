@@ -122,6 +122,7 @@ KINEMATICS_1D_CONST_ACCEL = ScenarioDef(
         "kinematics.v_squared_x",
         "kinematics.avg_velocity_x",
         "kinematics.mean_velocity_x",
+        "dynamics.collinear_force_sum_x",
         "dynamics.newton_x",
         "dynamics.weight_magnitude",
         "kinematics.constraint_net_equals_applied",
@@ -134,6 +135,7 @@ HORIZONTAL_ROUGH_SURFACE = ScenarioDef(
     phases=(PhaseIndex("p0"), PhaseIndex("p1")),
     body_count=1,
     allowed_rule_families=(
+        "dynamics.collinear_force_sum_x",
         "dynamics.newton_x",
         "dynamics.weight_magnitude",
         "dynamics.friction",
@@ -276,6 +278,7 @@ KINEMATICS_1D_CONST_ACCEL_MULTI = ScenarioDef(
         "kinematics.avg_velocity_x",
         "kinematics.mean_velocity_x",
         "kinematics.constant_acceleration_link_x",
+        "dynamics.collinear_force_sum_x",
         "dynamics.newton_x",
         "dynamics.weight_magnitude",
         "kinematics.constraint_net_equals_applied",

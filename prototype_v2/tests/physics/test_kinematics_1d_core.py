@@ -94,3 +94,28 @@ def test_kinematics_1d_no_friction_bridge_can_derive_ax_from_fx_and_mass():
         goal_steps = [step for step in path.steps if step.produced == segment("ax", "p0", "p1", 1)]
         if goal_steps:
             assert abs(goal_steps[0].produced_value - 5.0) < 1e-9
+
+
+def test_kinematics_1d_collinear_force_sum_can_derive_ax_from_signed_terms():
+    exercise = ExerciseDefinition(
+        id="kin_collinear_force_sum_find_ax",
+        title="find acceleration from signed collinear forces",
+        scenario_id="kinematics_1d_const_accel",
+        givens={
+            body_constant("m", 1): 5.0,
+            segment("f1", "p0", "p1", 1): 18.0,
+            segment("f2", "p0", "p1", 1): -8.0,
+        },
+        goal=segment("ax", "p0", "p1", 1),
+    )
+
+    tree = discover_paths(exercise, kinematics_1d_const_accel_rules())
+
+    assert tree.paths
+    assert any("collinear_force_sum_fx_from_f1_f2" in path.signature for path in tree.paths)
+    assert any("newton_x_solve_a_p0_p1" in path.signature for path in tree.paths)
+
+    for path in tree.paths:
+        goal_steps = [step for step in path.steps if step.produced == segment("ax", "p0", "p1", 1)]
+        if goal_steps:
+            assert abs(goal_steps[0].produced_value - 2.0) < 1e-9
