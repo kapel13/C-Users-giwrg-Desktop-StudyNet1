@@ -1,0 +1,1 @@
+"""exercise/domain — ExerciseDefinition model."""
