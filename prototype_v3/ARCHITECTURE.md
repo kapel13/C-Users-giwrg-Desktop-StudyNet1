@@ -455,13 +455,48 @@ def event_constraints(event: PhysicsEvent, phase_id: str, body: int):
 
 Το sign δεν αποφασίζεται τυχαία από τον BFS — είναι **δεδομένο από το event**.
 
+### Πρόβλημα 4 — Hardcoded `"p0"` Διάσπαρτα στον Κώδικα
+
+Τα hardcoded phases εμφανίζονται σε τρεις κατηγορίες:
+
+**Κατηγορία Α — Εξαλείφονται αυτόματα στο v3 (no action needed)**
+
+- `skill_rules.py` per-scenario functions (lines 176-237): φεύγουν με το 11→1 refactor
+- `core_laws.py` convenience wrappers (`projectile_same_level_core_laws`, `projectile_launch_core_laws`, `vertical_throw_to_top_core_laws`): γίνονται dead code — δεν τα καλεί κανείς
+
+**Κατηγορία Β — Ήδη στο plan (Πρόβλημα 2 παραπάνω)**
+
+- `projectile_launch_pair_laws` → fix με `start_phase` parameter ✓
+
+**Κατηγορία Γ — Νέα, δεν ήταν στο plan**
+
+Μέσα στο `all_physics_rules()` (το function που χρησιμοποιεί το v3):
+
+```python
+# ΠΡΙΝ — check ενάντια σε hardcoded string
+if start_phase == "p0" and "projectile.decomposition_horizontal" in allowed_families:
+    launch_decomposition_enabled = True
+...
+local_rules.extend(projectile_launch_decomposition_rules("p0", body))
+
+# ΜΕΤΑ — χρησιμοποιεί το πρώτο phase_id δυναμικά
+if i == 0 and "projectile.decomposition_horizontal" in allowed_families:
+    launch_decomposition_enabled = True
+...
+local_rules.extend(projectile_launch_decomposition_rules(phase_ids[0], body))
+```
+
+Και τα δύο ανήκουν στο `skill_rules.py` → `core_laws.py`.
+
 ### Αρχεία που Αφορούν τα Fixes
 
 | Fix | Αρχείο |
 |---|---|
 | 4 inverse trig rules | `physics/domain/core_laws.py` |
-| `start_phase` parameter | `physics/domain/core_laws.py` |
+| `start_phase` parameter σε `projectile_launch_pair_laws` | `physics/domain/core_laws.py` |
 | Sign via event context | `physics/domain/events.py` |
+| `if start_phase == "p0"` → `if i == 0` | `physics/domain/skill_rules.py` |
+| `launch_decomposition_rules("p0")` → `(phase_ids[0])` | `physics/domain/skill_rules.py` |
 
 ---
 
