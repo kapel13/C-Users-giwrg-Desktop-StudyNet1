@@ -1,508 +1,454 @@
-# prototype_v3 — Architecture Plan
+# prototype_v3 — Architecture
 
-## Context
+## Design Goals
 
-Το `prototype_v2` (branch: `codex/before-multy-body-refactor`) είναι physics-only.
-Έχει τέσσερα βασικά προβλήματα:
-
-1. **Solver coupling** — `RuleVariant`, `QuantityRef`, `State` είναι physics objects αλλά τα χρησιμοποιεί ο BFS solver → ο solver εξαρτάται από physics.
-2. **Ένας μόνο solver** — `path_discovery/engine/` περιέχει μόνο BFS, δεν υπάρχει χώρος για symbolic solver.
-3. **Mixed LLM infra** — `llm_ingestion/` ανακατεύει generic LLM infrastructure με physics-specific parsing.
-4. **Hardcoded scenarios** — 7 projectile scenarios × (hardcoded phases + hardcoded constraints + hardcoded families). Η διαφορά μεταξύ τους είναι μόνο ποιο event συμβαίνει σε κάθε phase.
-
-Στόχος: `prototype_v3` με multi-subject support (physics, math, ...), subject-agnostic solvers, και event-driven constraint inference που εξαλείφει τα hardcoded scenarios.
+1. **Multi-subject** — the solver and core infrastructure know nothing about physics. Physics (and future math) live in isolated subject modules.
+2. **Event-driven constraints** — a scenario is described by *what happens at each phase checkpoint* and *what physics regime applies between phases*, not by a hardcoded list of rule families per scenario id.
+3. **Self-contained exercise representation** — the LLM output is a `ParsedExercise` that fully describes the problem. No registry lookup needed at solve time.
+4. **Per-segment rule gating** — rule families are activated per segment, not globally across the whole exercise. This eliminates a known correctness bug in v2 where a `no_friction` tag on one segment excluded friction families from all other segments.
 
 ---
 
-## Μέρος Α — Multi-Subject Αρχιτεκτονική
-
-### Τι Μετακινείται στο shared_kernel
-
-`RuleVariant`, `QuantityRef`, `SolverState` φεύγουν από physics → `shared_kernel/domain/`:
-
-| v2 | v3 | Αλλαγή |
-|---|---|---|
-| `physics/domain/rule_models.py` → `RuleVariant` | `shared_kernel/domain/rule_variant.py` | Move + import fix |
-| `physics/domain/quantity_ref.py` → `QuantityRef` | `shared_kernel/domain/quantity_ref.py` | Move only |
-| `physics/domain/state.py` → `State` | `shared_kernel/domain/solver_state.py` → `SolverState` | Move + rename |
-
-### Solver Split
-
-| v2 | v3 |
-|---|---|
-| `path_discovery/engine/` (BFS μόνο) | `path_discovery/engines/numerical_bfs/` |
-| — | `path_discovery/engines/symbolic/` (placeholder) |
-
-Ο BFS solver αλλάζει μόνο imports — παίρνει `RuleVariant`/`SolverState` από `shared_kernel`.
-
-### LLM Infra Split
-
-| v2 | v3 |
-|---|---|
-| `llm_ingestion/engine/openai_adapter.py` | `llm_core/openai_adapter.py` (generic, no physics) |
-| `llm_ingestion/engine/correction_store.py` | `llm_core/correction_store.py` (generic) |
-| Υπόλοιπα `llm_ingestion/` | `subject_modules/physics/ingestion/` (physics-specific) |
-
-### Dependency Graph
+## Dependency Graph
 
 ```
-ΠΡΙΝ (v2):
-  path_discovery/engine ──────► physics/domain  ✗ (coupling)
-  llm_ingestion/ ─────────────► physics/domain  ✗ (mixed)
-
-ΜΕΤΑ (v3):
-  path_discovery/engines/* ───► shared_kernel   ✓ (subject-agnostic)
-  llm_core ───────────────────► (nothing)        ✓ (pure infra)
-  physics/ingestion ──────────► llm_core + physics/domain  ✓
-  math/ (future) ─────────────► shared_kernel   ✓
+path_discovery/engines/* ───► shared_kernel/domain        (subject-agnostic solver)
+llm_core ───────────────────► (nothing)                   (pure LLM infra)
+physics/domain ──────────────► shared_kernel/domain        (uses RuleVariant, QuantityRef, SolverState)
+physics/ingestion ───────────► llm_core + physics/domain   (LLM → ParsedExercise)
+exercise/domain ─────────────► shared_kernel/domain        (ParsedExercise lives here)
 ```
+
+Nothing in `path_discovery` or `llm_core` imports from `physics`.
 
 ---
 
-## Μέρος Β — Event-Driven Scenario Architecture
-
-### Το Πρόβλημα με τα 7 Projectile Scenarios
-
-Όλα έχουν **ίδιο regime** (free flight) — διαφέρουν μόνο στα events στα checkpoints:
-
-| Scenario | Phases | Constraints που προστίθενται |
-|---|---|---|
-| `PROJECTILE_SAME_LEVEL` | p0→p1→p2 | `dy_total=0` |
-| `OBLIQUE_LAUNCH` | p0→p1→p2 | `vy_p1=0` (apex) |
-| `OBLIQUE_AT_TIME` | p0→p1 | κανένα extra |
-| `OBLIQUE_LOWER_LANDING` | p0→p1 | `y_p1=0` |
-| `HORIZONTAL_LAUNCH` | p0→p1 | `vy_p0=0` + `y_p1=0` |
-| `FREE_FALL` | p0→p1 | `vy_p0=0` + `y_p1=0` |
-| `VERTICAL_THROW_TO_TOP` | p0→p1 | `vy_p1=0` (y-axis μόνο) |
-
-Όλα τα παραπάνω παράγουν `ax=0`, `ay=-g` από το free-flight regime.
-Η φλυαρία βρίσκεται στο `checkpoint_constraints.py` (250+ γραμμές, 12 functions).
-
-### Δύο Ορθογώνιες Έννοιες
-
-```
-Phase ─────── Segment ─────── Phase ─────── Segment ─────── Phase
-  ↑                              ↑                              ↑
-Event                          Event                          Event
-(τι ισχύει ΣΤΟ σημείο)         (τι ισχύει ΣΤΟ σημείο)
-
-               ↑                              ↑
-          segment_regime               segment_regime
-          (τι φυσική ισχύει ΜΕΤΑΞΥ)
-```
-
-**Events** → point constraints (στιγμιαία αλήθεια σε μια phase):
-
-| PhysicsEvent | Constraint |
-|---|---|
-| `APEX` | `vy_phase = 0` |
-| `GROUND_IMPACT` | `y_phase = 0` |
-| `SAME_LEVEL` | `dy_total = 0` |
-| `HORIZ_LAUNCH` | `vy_launch = 0` |
-| `FREE_FALL_DROP` | `vy_launch = 0` (χωρίς x-axis) |
-
-**Segment regimes** → ποιες rule families ενεργοποιούνται μεταξύ δύο phases.
-Υπάρχει ήδη στο v2 ως `TAG_RULE_EFFECTS` dict στο `regime_rule_registry.py` — **δεν αλλάζει**.
-Στο v3 το `ScenarioDef` παίρνει `segment_regimes: dict[tuple[str,str], list[str]]` αντί για flat `allowed_rule_families`.
-
-### Νέο ScenarioDef (data, όχι code)
-
-```python
-# ΠΡΙΝ — hardcoded phases + flat families list
-OBLIQUE_LAUNCH = ScenarioDef(
-    id="oblique_launch",
-    phases=(PhaseIndex("p0"), PhaseIndex("p1"), PhaseIndex("p2")),
-    allowed_rule_families=("projectile.velocity_update_y", ...),  # 15+ strings
-)
-
-# ΜΕΤΑ — semantic phases + events + per-segment regimes
-OBLIQUE_LAUNCH = ScenarioDef(
-    id="oblique_launch",
-    phases=("launch_0", "apex_1", "impact_2"),
-    body_count=1,
-    phase_events={"apex_1": PhysicsEvent.APEX, "impact_2": PhysicsEvent.GROUND_IMPACT},
-    segment_regimes={
-        ("launch_0", "apex_1"):  ["free_flight", "constant_acceleration"],
-        ("apex_1",   "impact_2"): ["free_flight", "constant_acceleration"],
-    },
-)
-```
-
-### Νέος skill_rules.py — 1 function αντί για 11
-
-```python
-# ΠΡΙΝ — 11 ξεχωριστές functions
-def oblique_launch_rules(body): ...
-def free_fall_rules(body): ...
-def horizontal_launch_rules(body): ...
-# ... x11
-
-# ΜΕΤΑ — 1 generic
-def rules_for_exercise(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ...]:
-    seg_families = resolve_segment_rule_families(exercise.regime_segments)
-    return (
-        all_physics_rules(exercise.phases, body, seg_families)  # ήδη υπάρχει
-        + infer_event_constraints(exercise.phase_events, body)  # καινούργιο
-    )
-```
-
----
-
-## Μέρος Γ — ScenarioDef vs ParsedExercise (Separation of Concerns)
-
-### Αρχιτεκτονική Απόφαση
-
-Το `ScenarioDef` **δεν εμπλέκεται** στο extraction pipeline.
-Είναι **organizational concept μόνο** — template library για teachers/curriculum.
-
-```
-LLM ingestion
-    ↓
-ParsedExercise(phases, phase_events, segment_regimes, known, unknown)
-    ↓
-rules_for_exercise()   ← δεν ξέρει ScenarioDef
-    ↓
-BFS solver
-
-━━━━━━━━━━━━━━━━━━━━━ ξεχωριστό ━━━━━━━━━━━━━━━━━━━━━
-
-ScenarioDef registry  ← curriculum / teacher UI μόνο
-```
-
-### Τι Σημαίνει για το LLM Output
-
-```python
-# ΠΡΙΝ — LLM βγάζει scenario_id → registry lookup → phases + families
-{"scenario_id": "oblique_launch", "givens": [...], "goal": {...}}
-
-# ΜΕΤΑ — LLM βγάζει self-contained ParsedExercise
-ParsedExercise(
-    phases=("launch_0", "apex_1", "impact_2"),
-    phase_events={"apex_1": "apex", "impact_2": "impact"},
-    segment_regimes=[
-        {"from_phase": "launch_0", "to_phase": "apex_1",
-         "tags": ["free_flight", "constant_acceleration"]},
-        ...
-    ],
-    known={...},
-    unknown="dx_launch_0_impact_2_b1",
-)
-```
-
-Δεν υπάρχει `scenario_id`. Η άσκηση εκφράζει τον εαυτό της πλήρως.
-
----
-
-## Μέρος Δ — Extraction Pipeline Αλλαγές
-
-### Τι Αλλάζει στο LLM Extraction
-
-#### `prompt_builder.py` — 4 αλλαγές
-
-1. **Αφαίρεση `scenario_id`** από το required JSON shape + όλα τα examples (9 examples ενημερώνονται)
-2. **Semantic phase naming** — rule αλλάζει από `"Phase ids: p0, p1, p2"` σε `"{event}_{index}"`:
-   ```
-   ΠΡΙΝ: {"phase_id": "p1", "event": "apex"}
-   ΜΕΤΑ: {"phase_id": "apex_1", "event": "apex"}
-   ```
-3. **Chain-of-thought scratchpad** πριν το JSON για complex exercises:
-   ```
-   Πριν βγάλεις JSON:
-   1. Πόσα σώματα και τι κάνει το καθένα;
-   2. Ποια events συμβαίνουν και σε ποια σειρά;
-   3. Τι φυσική ισχύει μεταξύ κάθε ζεύγους phases;
-   4. Τι δίνεται και τι ζητείται;
-   ```
-4. **Structured outputs** — αντί για "return JSON only", Pydantic schema στο API call:
-   ```python
-   response = client.beta.chat.completions.parse(
-       model="gpt-4o",
-       messages=[...],
-       response_format=ParsedExercise,
-   )
-   ```
-
-#### `regime_rule_registry.py` — 1 αλλαγή
-
-- Αφαίρεση `build_dynamic_scenario_def()` — δεν χρειάζεται πια
-- `TAG_RULE_EFFECTS`, `resolve_rule_families_from_tags()`, `resolve_segment_rule_families()` **παραμένουν unchanged**
-- **Bug fix**: `resolve_rule_families_from_segments()` είχε γνωστό transitional bug (global excludes εφαρμόζονταν σε όλα τα segments). Στο v3 χρησιμοποιείται αποκλειστικά το `resolve_segment_rule_families()` (per-segment) → bug φτιάχνεται αυτόματα.
-
-#### `mappers.py` — πλήρης αντικατάσταση
-
-```python
-# ΠΡΙΝ — ScenarioDef registry lookup
-def to_exercise_context(extraction):
-    if extraction.scenario_id in SCENARIOS:
-        scenario = resolve_scenario(extraction.scenario_id)
-        return ExerciseContext(scenario_id=scenario.id, ...)
-
-# ΜΕΤΑ — απευθείας από extraction data
-def to_parsed_exercise(extraction) -> ParsedExercise:
-    return ParsedExercise(
-        phases=phases_from_events(extraction.phase_events),
-        phase_events={e.phase_id: e.event for e in extraction.phase_events},
-        segment_regimes=resolve_segment_rule_families(extraction.regime_segments),
-        known=build_known_refs(extraction.givens),
-        unknown=build_goal_ref(extraction.goal),
-    )
-```
-
-#### `correction_store.py` — 1 μικρή αλλαγή
-
-Lookup γίνεται by `regime_tags` only — `scenario_id` πάντα `None`.
-
-#### `scoped_quantity_builder.py` — UNCHANGED
-
-Symbol canonicalization (`v0 → vm`, `theta → th`, κτλ.) + QuantityRef construction.
-Δουλεύει αυτόματα με semantic phase naming (περνάει το phase string as-is).
-
-#### `response_parser.py` — schema update
-
-Αφαίρεση `scenario_id` field από το parsed schema.
-
----
-
-## Μέρος Ε — Πλήρης Κατάλογος Αλλαγών
-
-### ΔΙΑΓΡΑΦΟΝΤΑΙ
-
-| Αρχείο | Λόγος |
-|---|---|
-| `physics/domain/checkpoint_constraints.py` | Absorbed από event-driven inference (`events.py`) |
-| `regime_rule_registry.py::build_dynamic_scenario_def()` | ScenarioDef φεύγει από extraction |
-| `scenario_id` field παντού στο extraction | ScenarioDef → organization only |
-| 10 per-scenario functions στο `skill_rules.py` | Αντικαθίστανται από 1 generic |
-| `PhaseIndex` + constraint `startswith("p")` | Semantic naming το αντικαθιστά |
-
-### ΠΡΟΣΤΙΘΕΝΤΑΙ
-
-| Αρχείο | Περιεχόμενο |
-|---|---|
-| `physics/domain/events.py` | `PhysicsEvent` enum + `event_constraints(event, phase_id, body)` |
-| `shared_kernel/domain/rule_variant.py` | `RuleVariant` (moved από physics) |
-| `shared_kernel/domain/quantity_ref.py` | `QuantityRef` (moved από physics) |
-| `shared_kernel/domain/solver_state.py` | `SolverState` (moved + renamed από `State`) |
-| `llm_core/openai_adapter.py` | Generic OpenAI adapter (moved από llm_ingestion) |
-| `llm_core/correction_store.py` | Correction store (moved από llm_ingestion) |
-| `path_discovery/engines/numerical_bfs/` | BFS engine (moved + renamed) |
-| `path_discovery/engines/symbolic/` | Placeholder για sympy |
-| `subject_modules/physics/ingestion/` | Physics-specific LLM parsing (moved από llm_ingestion) |
-| `subject_modules/math/` | Placeholder |
-
-### ΑΛΛΑΖΟΥΝ
-
-| Αρχείο | Τι αλλάζει |
-|---|---|
-| `physics/domain/scenario.py` | `ScenarioDef` χάνει `allowed_rule_families` + `PhaseIndex`, παίρνει `phase_events` + `segment_regimes` + semantic phase strings |
-| `physics/domain/skill_rules.py` | 11 functions → 1 generic `rules_for_exercise()` |
-| `physics/ingestion/engine/prompt_builder.py` | Αφαίρεση scenario_id, semantic phase naming, scratchpad, structured outputs |
-| `physics/ingestion/engine/mappers.py` | `to_exercise_context()` → `to_parsed_exercise()`, χωρίς registry lookup |
-| `physics/ingestion/engine/response_parser.py` | Schema: αφαίρεση scenario_id field |
-| `physics/ingestion/engine/correction_store.py` | Lookup by regime_tags only |
-| `path_discovery/engine/discovery_engine.py` | Imports από shared_kernel |
-| `path_discovery/engine/goal_reaching.py` | Imports από shared_kernel |
-
-### ΠΑΡΑΜΕΝΟΥΝ UNCHANGED
-
-| Αρχείο | |
-|---|---|
-| `physics/domain/core_laws.py` | Όλοι οι κινηματικοί νόμοι |
-| `physics/domain/dynamics_laws.py` | Newton, βαρύτητα, τριβή |
-| `physics/domain/structural_laws.py` | Segment composition |
-| `physics/domain/linking_laws.py` | State↔segment links |
-| `physics/domain/encounter_rules.py` | Cross-body linking |
-| `physics/domain/relation_spec.py` | RelationSpec |
-| `physics/domain/quantities.py` | Helper builders |
-| `physics/domain/policies.py` | Constants |
-| `physics/domain/derived_shortcuts.py` | Shortcuts |
-| `physics/ingestion/engine/scoped_quantity_builder.py` | Symbol canonicalization + QuantityRef build |
-| `physics/ingestion/engine/regime_rule_registry.py` (κυρίως) | `TAG_RULE_EFFECTS`, `resolve_segment_rule_families()` |
-| BFS αλγόριθμος | Ίδια λογική, μόνο import fix |
-| Teacher path generation flow | Unchanged |
-| Student evaluation flow | Unchanged |
-
----
-
-## Τελική Δομή prototype_v3/
+## Directory Structure
 
 ```
 prototype_v3/
 ├── shared_kernel/
 │   ├── domain/
-│   │   ├── value_object.py        # unchanged
-│   │   ├── exceptions.py          # unchanged
-│   │   ├── rule_variant.py        # ← MOVED από physics/domain/rule_models.py
-│   │   ├── quantity_ref.py        # ← MOVED από physics/domain/quantity_ref.py
-│   │   └── solver_state.py        # ← MOVED+RENAMED από physics/domain/state.py
-│   └── contracts/                 # unchanged
+│   │   ├── value_object.py
+│   │   ├── exceptions.py
+│   │   ├── quantity_ref.py        ← QuantityRef
+│   │   ├── rule_variant.py        ← RuleVariant
+│   │   └── solver_state.py        ← SolverState
+│   └── contracts/
 │
 ├── path_discovery/
-│   ├── domain/                    # unchanged (path, path_step, path_tree)
+│   ├── domain/
 │   ├── engines/
-│   │   ├── numerical_bfs/         # ← RENAMED από engine/ + import fix
-│   │   └── symbolic/              # ← NEW placeholder
-│   └── application/               # unchanged
+│   │   ├── numerical_bfs/         ← BFS engine
+│   │   └── symbolic/              ← placeholder
+│   └── application/
 │
-├── llm_core/                      # ← NEW (generic only)
-│   ├── openai_adapter.py          # ← MOVED από llm_ingestion/engine/
-│   └── correction_store.py        # ← MOVED από llm_ingestion/engine/
+├── llm_core/
+│   ├── openai_adapter.py          ← subject-agnostic OpenAI wrapper
+│   └── correction_store.py        ← subject-agnostic correction lookup
 │
 ├── subject_modules/
 │   ├── physics/
 │   │   ├── domain/
-│   │   │   ├── events.py          # ← NEW: PhysicsEvent + event_constraints()
-│   │   │   ├── scenario.py        # CHANGED: phase_events + segment_regimes
-│   │   │   ├── skill_rules.py     # CHANGED: 11→1 function
-│   │   │   ├── core_laws.py       # unchanged
-│   │   │   ├── dynamics_laws.py   # unchanged
-│   │   │   ├── structural_laws.py # unchanged
-│   │   │   ├── linking_laws.py    # unchanged
-│   │   │   ├── encounter_rules.py # unchanged
-│   │   │   ├── relation_spec.py   # unchanged
-│   │   │   ├── quantities.py      # unchanged
-│   │   │   ├── derived_shortcuts.py # unchanged
-│   │   │   └── policies.py        # unchanged
-│   │   │   # checkpoint_constraints.py → DELETED
-│   │   ├── engine/                # unchanged
-│   │   └── ingestion/             # ← MOVED από llm_ingestion/
+│   │   │   ├── core_laws.py       ← kinematic + trig primitives (parametric)
+│   │   │   ├── dynamics_laws.py
+│   │   │   ├── structural_laws.py
+│   │   │   ├── linking_laws.py
+│   │   │   ├── encounter_rules.py
+│   │   │   ├── events.py          ← PhysicsEvent enum + event_constraints()
+│   │   │   ├── scenario.py        ← ScenarioDef (organizational only)
+│   │   │   ├── skill_rules.py     ← rules_for_exercise() — single generic function
+│   │   │   ├── relation_spec.py
+│   │   │   ├── quantities.py
+│   │   │   ├── derived_shortcuts.py
+│   │   │   └── policies.py
+│   │   ├── engine/
+│   │   └── ingestion/
 │   │       ├── engine/
-│   │       │   ├── prompt_builder.py        # CHANGED (4 αλλαγές)
-│   │       │   ├── response_parser.py       # CHANGED (schema)
-│   │       │   ├── regime_rule_registry.py  # CHANGED (remove build_dynamic)
-│   │       │   ├── scoped_quantity_builder.py # unchanged
-│   │       │   └── mappers.py               # CHANGED (no registry lookup)
-│   │       └── application/                 # MOVED
-│   └── math/                      # ← NEW placeholder
+│   │       │   ├── prompt_builder.py
+│   │       │   ├── response_parser.py
+│   │       │   ├── regime_rule_registry.py
+│   │       │   ├── scoped_quantity_builder.py
+│   │       │   └── mappers.py
+│   │       └── application/
+│   │           └── use_cases/
+│   └── math/                      ← placeholder
 │
 ├── exercise/
-│   ├── domain/exercise.py         # import fix (shared_kernel)
-│   └── fixtures/physics/          # REORGANISED
+│   └── domain/
+│       └── exercise.py            ← ParsedExercise (Pydantic model)
 │
-├── bootstrap/                     # unchanged
-├── student_input_parser/          # import fix only
-├── submission_evaluation/         # import fix only
-└── interfaces/                    # import fix only
+├── bootstrap/
+├── student_input_parser/
+├── submission_evaluation/
+├── interfaces/
+└── tests/
 ```
 
 ---
 
-## Μέρος ΣΤ — Fixes στα Τριγωνομετρικά Laws
+## Core Data Structures
 
-### Πρόβλημα 1 — Λείπουν Αντίστροφες Αποσυνθέσεις
+### QuantityRef — `shared_kernel/domain/quantity_ref.py`
 
-Υπάρχουν `vx = vm·cos(θ)` και `vy = vm·sin(θ)` αλλά λείπουν οι αντίστροφες.
-Αν ο solver έχει `vx + θ` ή `vy + θ` ή `vx/vy + vm`, δεν μπορεί να βρει `vm` ή `θ`.
-
-**Fix** — 4 νέα RuleVariants στο `projectile_launch_decomposition_rules()` στο `core_laws.py`:
+A reference to a scalar physical quantity in the scoped solver. Identical semantics to v2's `physics/domain/quantity_ref.py`, moved here so the solver can use it without importing physics.
 
 ```python
-RuleVariant(needs=(vx, th), produces=vm,
-    compute_fn=lambda *, vx, th: vx / cos(radians(th)),  # guard: th ≠ 90°
-)
-RuleVariant(needs=(vy, th), produces=vm,
-    compute_fn=lambda *, vy, th: vy / sin(radians(th)),  # guard: th ≠ 0°
-)
-RuleVariant(needs=(vx, vm), produces=th,
-    compute_fn=lambda *, vx, vm: degrees(acos(vx / vm)),
-)
-RuleVariant(needs=(vy, vm), produces=th,
-    compute_fn=lambda *, vy, vm: degrees(asin(vy / vm)),
-)
+@dataclass(frozen=True)
+class QuantityRef(ValueObject):
+    name: str
+    phase: str | None = None        # None → global or body constant
+    body: int | None = None         # None → global constant
+    end_phase: str | None = None    # set → this is a segment quantity
+
+    # Invariants:
+    # - name must not be empty
+    # - end_phase requires phase
+    # - phase requires body
+    # - body must be positive
+
+    @property
+    def is_global(self) -> bool: ...
+    @property
+    def is_body_constant(self) -> bool: ...
+    @property
+    def is_segment(self) -> bool: ...
+    def render(self) -> str: ...     # stable string id for cycle detection
 ```
 
-### Πρόβλημα 2 — Hardcoded `"p0"` στο `projectile_launch_pair_laws`
+Phase strings are arbitrary — `"p0"`, `"launch_0"`, `"apex_1"` are all valid. No constraint on format.
+
+### RuleVariant — `shared_kernel/domain/rule_variant.py`
+
+One deterministic, fully-scoped rule. Identical to v2's `physics/domain/rule_models.py::RuleVariant`, moved here.
 
 ```python
-# ΠΡΙΝ — hardcoded start phase
-def projectile_launch_pair_laws(end_phase: str, body: int = 1):
-    projectile_launch_decomposition_rules("p0", body)  # ← πάντα p0
-
-# ΜΕΤΑ — parametric
-def projectile_launch_pair_laws(start_phase: str, end_phase: str, body: int = 1):
-    projectile_launch_decomposition_rules(start_phase, body)
+@dataclass(frozen=True)
+class RuleVariant:
+    id: str
+    family: str
+    needs: tuple[QuantityRef, ...]
+    produces: QuantityRef
+    compute_fn: ComputeFn          # Callable[..., float]
+    formula_text: str = ""
+    input_names: tuple[str, ...] = ()
 ```
 
-Απαραίτητο για v3 με semantic phase naming (`launch_0`, όχι `p0`).
+### SolverState — `shared_kernel/domain/solver_state.py`
 
-### Πρόβλημα 3 — Sign του `vy` (event-driven)
-
-Τώρα: `inverse_magnitude_vy` πάντα θετικό, `inverse_magnitude_vy_downward` πάντα αρνητικό.
-Ο BFS δοκιμάζει και τα δύο — μπορεί να επιστρέψει λάθος πρόσημο.
-
-**Fix** — το `GROUND_IMPACT` event εγχέει το signed variant απευθείας στο `events.py`:
+Immutable known-quantity set. Renamed from v2's `State` for clarity.
 
 ```python
-def event_constraints(event: PhysicsEvent, phase_id: str, body: int):
-    if event == PhysicsEvent.GROUND_IMPACT:
-        return (
-            RuleVariant(needs=(), produces=y_phase,
-                compute_fn=lambda: 0.0),                    # y = 0
-            RuleVariant(needs=(vm, vx), produces=vy_phase,
-                compute_fn=lambda *, vm, vx: -sqrt(vm²-vx²)),  # vy < 0 (descending)
-        )
-    if event == PhysicsEvent.APEX:
-        return (
-            RuleVariant(needs=(), produces=vy_phase,
-                compute_fn=lambda: 0.0),                    # vy = 0
-        )
-    if event == PhysicsEvent.HORIZ_LAUNCH:
-        return (
-            RuleVariant(needs=(), produces=vy_phase,
-                compute_fn=lambda: 0.0),                    # vy_launch = 0
-        )
+@dataclass(frozen=True)
+class SolverState:
+    quantities: dict[QuantityRef, float] = field(default_factory=dict)
+
+    def has(self, ref: QuantityRef) -> bool: ...
+    def has_all(self, refs: tuple[QuantityRef, ...]) -> bool: ...
+    def get(self, ref: QuantityRef) -> float: ...
+    def with_quantity(self, ref: QuantityRef, value: float) -> "SolverState": ...
+    def signature(self) -> str: ...    # for cycle detection, same logic as v2
 ```
 
-Το sign δεν αποφασίζεται τυχαία από τον BFS — είναι **δεδομένο από το event**.
+### ParsedExercise — `exercise/domain/exercise.py`
 
-### Πρόβλημα 4 — Hardcoded `"p0"` Διάσπαρτα στον Κώδικα
-
-Τα hardcoded phases εμφανίζονται σε τρεις κατηγορίες:
-
-**Κατηγορία Α — Εξαλείφονται αυτόματα στο v3 (no action needed)**
-
-- `skill_rules.py` per-scenario functions (lines 176-237): φεύγουν με το 11→1 refactor
-- `core_laws.py` convenience wrappers (`projectile_same_level_core_laws`, `projectile_launch_core_laws`, `vertical_throw_to_top_core_laws`): γίνονται dead code — δεν τα καλεί κανείς
-
-**Κατηγορία Β — Ήδη στο plan (Πρόβλημα 2 παραπάνω)**
-
-- `projectile_launch_pair_laws` → fix με `start_phase` parameter ✓
-
-**Κατηγορία Γ — Νέα, δεν ήταν στο plan**
-
-Μέσα στο `all_physics_rules()` (το function που χρησιμοποιεί το v3):
+The central output of the LLM pipeline and input to the solver. This is a Pydantic model (not just a dataclass) because it is also used as a `response_format` in OpenAI structured outputs.
 
 ```python
-# ΠΡΙΝ — check ενάντια σε hardcoded string
-if start_phase == "p0" and "projectile.decomposition_horizontal" in allowed_families:
-    launch_decomposition_enabled = True
-...
-local_rules.extend(projectile_launch_decomposition_rules("p0", body))
+class SegmentRegime(BaseModel):
+    from_phase: str
+    to_phase: str
+    tags: list[str]                # must be keys in TAG_RULE_EFFECTS
 
-# ΜΕΤΑ — χρησιμοποιεί το πρώτο phase_id δυναμικά
-if i == 0 and "projectile.decomposition_horizontal" in allowed_families:
-    launch_decomposition_enabled = True
-...
-local_rules.extend(projectile_launch_decomposition_rules(phase_ids[0], body))
+class ParsedExercise(BaseModel):
+    phases: list[str]              # ordered, e.g. ["launch_0", "apex_1", "impact_2"]
+    phase_events: dict[str, str]   # phase_id → event name, e.g. {"apex_1": "apex"}
+    segment_regimes: list[SegmentRegime]
+    body_count: int = 1
+    known: dict[str, float]        # QuantityRef.render() → value
+    unknown: str                   # QuantityRef.render() of the goal
+    relations: list[RelationSpec] = []
+
+    @model_validator(mode="after")
+    def validate_structure(self) -> "ParsedExercise":
+        # 1. All phase_events keys must be in phases
+        # 2. All segment from_phase/to_phase must be in phases
+        # 3. All segment tags must be known KNOWN_REGIME_TAGS
+        # 4. All QuantityRef renders in known/unknown must parse cleanly
+        # Raises ValidationError on any violation.
+        ...
 ```
 
-Και τα δύο ανήκουν στο `skill_rules.py` → `core_laws.py`.
+The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx_launch_0_b1"`, `"dx_launch_0_impact_2_b1"`). This is stable and human-readable.
 
-### Αρχεία που Αφορούν τα Fixes
+`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field.
 
-| Fix | Αρχείο |
+---
+
+## Module Specs
+
+### `shared_kernel/domain/`
+
+Contains `QuantityRef`, `RuleVariant`, `SolverState`, `ValueObject`, `InvariantViolation`. No subject-specific imports. These are the shared types that both the solver and physics domain use.
+
+### `path_discovery/engines/numerical_bfs/`
+
+BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. No physics imports.
+
+Core algorithm is unchanged from v2. The only difference is the import path:
+
+```python
+# v3
+from prototype_v3.shared_kernel.domain.rule_variant import RuleVariant
+from prototype_v3.shared_kernel.domain.solver_state import SolverState
+```
+
+`path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver.
+
+### `llm_core/`
+
+Generic LLM infrastructure — no physics knowledge.
+
+**`openai_adapter.py`** — wraps the OpenAI client. Accepts messages and a `response_format` Pydantic model. Returns the parsed model instance. Has no concept of exercises, phases, or rules.
+
+```python
+def parse_structured(
+    messages: list[dict],
+    response_format: type[BaseModel],
+    model: str = "gpt-4o",
+) -> BaseModel: ...
+```
+
+**`correction_store.py`** — stores and retrieves LLM correction examples. Lookup key is a frozenset of regime tags (not scenario_id). Returns correction pairs `(raw_text, corrected_json)`.
+
+Why tags-only as key: two exercises with the same regime tags share the same physical vocabulary and are likely to share the same LLM error patterns. v2 used `scenario_id` as key, which prevented reuse across structurally similar exercises.
+
+Caveat: exercises with the same tags but very different phase structures might receive inapplicable corrections. See Open Questions.
+
+### `subject_modules/physics/domain/`
+
+#### `core_laws.py` — parametric kinematic primitives
+
+All rule generators take explicit `start_phase`, `end_phase`, and `body` parameters. No default phase names. No convenience wrappers.
+
+Functions written in v3:
+
+- `projectile_vertical_motion_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]`
+- `projectile_horizontal_motion_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]`
+- `projectile_launch_decomposition_rules(launch_phase: str, body: int) -> tuple[RuleVariant, ...]`
+- `kinematics_1d_const_accel_core_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]`
+- `kinematics_1d_uniform_core_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]`
+- etc.
+
+The decomposition rules include **all 6 variants** (forward + inverse):
+
+```python
+# Forward:  vm, th → vx      (vx = vm·cos(th))
+# Forward:  vm, th → vy      (vy = vm·sin(th))
+# Inverse:  vx, th → vm      (vm = vx / cos(th),  guard: th ≠ 90°)
+# Inverse:  vy, th → vm      (vm = vy / sin(th),  guard: th ≠ 0°)
+# Inverse:  vx, vm → th      (th = acos(vx / vm))
+# Inverse:  vy, vm → th      (th = asin(vy / vm))
+```
+
+v2 only had the first two. Without the inverse rules, the solver cannot find `vm` or `th` when only components are given.
+
+#### `events.py` — PhysicsEvent enum and constraints
+
+```python
+class PhysicsEvent(str, Enum):
+    APEX         = "apex"
+    GROUND_IMPACT = "ground_impact"
+    SAME_LEVEL   = "same_level"
+    HORIZ_LAUNCH = "horiz_launch"
+    FREE_FALL_DROP = "free_fall_drop"
+
+
+def event_constraints(
+    event: PhysicsEvent,
+    phase_id: str,
+    body: int,
+    phases: list[str],          # full phase list, for segment-spanning constraints
+) -> tuple[RuleVariant, ...]:
+    ...
+```
+
+Each event produces a small set of `RuleVariant`s with `needs=()` (zero-argument) or with specific dependencies:
+
+| Event | Constraint |
 |---|---|
-| 4 inverse trig rules | `physics/domain/core_laws.py` |
-| `start_phase` parameter σε `projectile_launch_pair_laws` | `physics/domain/core_laws.py` |
-| Sign via event context | `physics/domain/events.py` |
-| `if start_phase == "p0"` → `if i == 0` | `physics/domain/skill_rules.py` |
-| `launch_decomposition_rules("p0")` → `(phase_ids[0])` | `physics/domain/skill_rules.py` |
+| `APEX` | `vy_phase = 0` |
+| `HORIZ_LAUNCH` | `vy_launch_phase = 0` |
+| `FREE_FALL_DROP` | `vy_launch_phase = 0` |
+| `SAME_LEVEL` | `dy_first_to_last = 0` (segment quantity spanning full trajectory) |
+| `GROUND_IMPACT` | `y_phase = 0` |
+
+`GROUND_IMPACT` does **not** hardcode the sign of `vy`. The sign of `vy` at impact is determined by the kinematic rules (velocity update laws), which will produce the correct sign given the initial conditions and regime. Hardcoding `vy < 0` would break any scenario where impact is upward (e.g. ceiling impact). See Open Questions if sign ambiguity causes BFS to return wrong-signed results in practice.
+
+#### `scenario.py` — ScenarioDef (organizational only)
+
+`ScenarioDef` is a data record used by the teacher UI and curriculum tools. It is **not part of the solve pipeline**.
+
+```python
+@dataclass(frozen=True)
+class ScenarioDef:
+    id: str
+    label: str
+    phases: tuple[str, ...]               # semantic names: "launch_0", "apex_1", ...
+    body_count: int
+    phase_events: dict[str, str]          # phase_id → event name
+    segment_regimes: dict[tuple[str, str], list[str]]   # (from, to) → tags
+```
+
+No `allowed_rule_families` field — that is derived at runtime from `segment_regimes` via `resolve_segment_rule_families()`.
+
+No `PhaseIndex` class — phases are plain strings.
+
+`SCENARIOS` dict and `resolve_scenario()` remain for teacher tooling.
+
+#### `skill_rules.py` — single generic function
+
+```python
+def rules_for_exercise(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ...]:
+    seg_families = resolve_segment_rule_families(exercise.segment_regimes)
+    return (
+        all_physics_rules(exercise.phases, body, seg_families)
+        + infer_event_constraints(exercise.phase_events, body, exercise.phases)
+    )
+```
+
+`all_physics_rules(phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`. It uses `phase_ids[0]` (not hardcoded `"p0"`) as the launch phase for decomposition rules.
+
+`infer_event_constraints` calls `event_constraints()` for each `(phase_id, event)` pair in `exercise.phase_events`.
+
+No per-scenario functions. No legacy fallback paths.
+
+### `subject_modules/physics/ingestion/`
+
+#### `regime_rule_registry.py`
+
+Kept from v2 with one removal:
+
+- `TAG_RULE_EFFECTS` — unchanged
+- `KNOWN_REGIME_TAGS` — unchanged
+- `resolve_rule_families_from_tags()` — unchanged
+- `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
+- `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
+- `build_dynamic_scenario_def()` — **not written** (not needed, ScenarioDef is not in the solve path)
+
+#### `prompt_builder.py`
+
+Builds the system + user messages for OpenAI. Outputs a `list[dict]` (messages) to pass to `llm_core.openai_adapter`.
+
+Phase naming rule: phase ids follow `"{event}_{index}"` pattern — e.g. `"launch_0"`, `"apex_1"`, `"impact_2"`. The prompt communicates this convention to the model.
+
+LLM extraction uses **two-step calling**:
+
+1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what is known/unknown).
+2. **Step 2 — Structured extraction**: pass the CoT output as context, then call with `response_format=ParsedExercise` to get the validated JSON.
+
+This is necessary because `response_format` (structured outputs) constrains the model to emit only schema-conforming JSON, which prevents free-text reasoning in the same call.
+
+#### `mappers.py`
+
+```python
+def to_parsed_exercise(extraction: ParsedExercise) -> ParsedExercise:
+    ...
+```
+
+In v3 this is nearly a pass-through — the structured output from the LLM is already a `ParsedExercise`. The mapper's job is to:
+1. Run `QuantityRef` construction from the string keys in `known`/`unknown` via `scoped_quantity_builder`
+2. Return a validated `ParsedExercise`
+
+No `ScenarioDef` registry lookup.
+
+#### `response_parser.py`
+
+Parses the raw OpenAI API response into a `ParsedExercise`. With structured outputs, this is mostly deserialization. No `scenario_id` field in the schema.
+
+#### `correction_store.py`
+
+Stores correction examples. Lookup by `frozenset(regime_tags)` across all segments. `scenario_id` is never used.
+
+### `subject_modules/math/`
+
+Empty placeholder. Future math module would provide its own `domain/` with math rules and `ingestion/` with a math-specific prompt builder. It would reuse `shared_kernel` types and `path_discovery/engines/` directly.
 
 ---
 
-## Verification
+## Validation Layer
 
-1. `pytest prototype_v3/tests/` — όλα τα tests πρέπει να περνάνε
-2. `python -c "from prototype_v3.path_discovery.engines.numerical_bfs.discovery_engine import discover_paths"` — χωρίς physics import error
-3. Ένα projectile exercise end-to-end: LLM → ParsedExercise (χωρίς scenario_id) → rules_for_exercise → BFS → paths
-4. Streamlit app: `streamlit run prototype_v3/interfaces/streamlit/app.py`
+After the LLM produces a `ParsedExercise`, the `@model_validator` in the Pydantic model runs these checks before any solve-time code executes:
+
+1. Every key in `phase_events` must be in `phases`
+2. Every `from_phase` and `to_phase` in `segment_regimes` must be in `phases`
+3. Every tag in every `segment_regimes[i].tags` must be in `KNOWN_REGIME_TAGS`
+4. `unknown` must be a parseable `QuantityRef.render()` string
+5. Every key in `known` must be a parseable `QuantityRef.render()` string
+
+Failures raise `ValidationError` immediately — before `rules_for_exercise()` or the BFS see the data.
+
+---
+
+## v2 Reference Notes
+
+These notes exist to explain *why* v3 makes certain choices. v2 is reference, not base.
+
+**Why no `scenario_id` in `ParsedExercise`:**
+v2's LLM pipeline produced a `scenario_id` → looked it up in the `SCENARIOS` registry → fetched phases and allowed families. This meant the LLM had to classify the exercise into a known bucket. In v3 the LLM describes the exercise directly. Adding a new exercise type does not require a new entry in the registry.
+
+**Why no `checkpoint_constraints.py`:**
+v2's `checkpoint_constraints.py` (596 lines, 12 functions) encoded the same constraint logic 12 times with hardcoded phase ids. In v3, constraints follow from events. The file does not exist.
+
+**Why phases are strings, not `PhaseIndex` objects:**
+v2's `PhaseIndex` validated that ids start with `"p"`. This prevented semantic naming. In v3, `"apex_1"` is a valid phase id. No wrapper class needed.
+
+**Why `resolve_rule_families_from_segments()` is not written:**
+v2's version applied excludes globally across all segments — a bug documented in the source. v3 uses only `resolve_segment_rule_families()` which resolves per-segment. The buggy function is not reproduced.
+
+**Why `projectile_launch_pair_laws` no longer exists as a named function:**
+v2's version hardcoded `"p0"` as the start phase internally. The decomposition rules are now part of `projectile_launch_decomposition_rules(launch_phase, body)`, called parametrically from `all_physics_rules` using `phase_ids[0]`.
+
+---
+
+## Open Questions
+
+### OQ-1: Sign of `vy` at impact — BFS ambiguity
+
+The current design lets the BFS determine the sign of `vy` at `GROUND_IMPACT` from the kinematic rules rather than injecting it from the event. In practice, `projectile_vertical_motion_laws` produces two variants: one for ascending and one for descending. The BFS will explore both and may return a path with the wrong sign.
+
+Options:
+- (a) Accept it — the solver returns multiple paths, the teacher/student flow picks the correct one.
+- (b) `GROUND_IMPACT` injects a signed constraint `vy ≤ 0` as a filter, not as a `RuleVariant`.
+- (c) Add a `direction` field to `PhysicsEvent`: `GROUND_IMPACT(direction="descending")` for normal projectiles, `GROUND_IMPACT(direction="ascending")` for ceiling impacts.
+
+Decision needed before implementing `events.py`.
+
+### OQ-2: Multi-body events
+
+`encounter_rules.py` links two bodies at a shared phase (same position or momentum transfer at collision). The current `PhysicsEvent` enum covers only single-body events. Multi-body scenarios need a way to express "at this phase, body 1 and body 2 are at the same position" or "at this phase, momentum is transferred".
+
+Options:
+- (a) Add `ENCOUNTER` / `COLLISION` / `SAME_POSITION` events to `PhysicsEvent`, with a `bodies: tuple[int, int]` parameter.
+- (b) Multi-body constraints come from `relations` field on `ParsedExercise` (already exists as `RelationSpec`) — not from events.
+- (c) Keep events single-body only; multi-body linking is a separate layer.
+
+Decision needed before multi-body exercises can use the event pipeline.
+
+### OQ-3: `correction_store` key granularity
+
+Lookup by `frozenset(regime_tags)` pools corrections across all exercises that share tags. Two exercises with tags `{"free_flight", "constant_acceleration"}` but with 2 vs 3 phases will share corrections, even if the LLM errors are phase-count-specific.
+
+Options:
+- (a) Accept it — corrections are approximate anyway, over-matching is tolerable.
+- (b) Add phase count to the key: `(frozenset(tags), phase_count)`.
+- (c) Add phase topology hash to the key (which phases have which events).
+
+### OQ-4: Two-step LLM calling — latency and cost
+
+The two-step approach (CoT call + structured extraction call) doubles the number of API calls per exercise. For the prototype this is acceptable. For production at scale it may not be.
+
+Options:
+- (a) Keep two-step — quality is more important than cost at this stage.
+- (b) Add a `reasoning: str` field to `ParsedExercise` and do it in one structured call. The model writes its reasoning into that field before filling the rest of the schema.
+- (c) Use `o1`/`o3` models which do internal CoT — single call, no extra field needed.
