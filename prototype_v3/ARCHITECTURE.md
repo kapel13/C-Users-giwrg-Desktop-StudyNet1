@@ -160,6 +160,15 @@ class SegmentRegime(BaseModel):
     to_phase: str
     tags: list[str]                # must be keys in TAG_RULE_EFFECTS
 
+class InteractionSpec(BaseModel):
+    """High-level cross-body interaction as extracted by the LLM."""
+    type: str                      # "encounter" | "overtake" | "collision"
+    phase: str                     # phase where interaction occurs
+    bodies: list[int]              # e.g. [1, 2]
+    axes: list[str]                # ["x"] | ["y"] | ["x", "y"]
+    shared_time_from: str = ""     # if set, bodies share time from this phase to interaction phase
+                                   # → produces same_dt RelationSpec (explicit, not inferred)
+
 class ParsedExercise(BaseModel):
     phases: list[str]              # ordered, e.g. ["launch_0", "apex_1", "impact_2"]
     phase_events: dict[str, str]   # phase_id → event name, e.g. {"apex_1": "apex"}
@@ -167,7 +176,8 @@ class ParsedExercise(BaseModel):
     body_count: int = 1
     known: dict[str, float]        # QuantityRef.render() → value
     unknown: str                   # QuantityRef.render() of the goal
-    relations: list[RelationSpec] = []
+    interactions: list[InteractionSpec] = []   # LLM-level, mapper converts to relations
+    relations: list[RelationSpec] = []         # populated by mapper, not by LLM
 
     @model_validator(mode="after")
     def validate_structure(self) -> "ParsedExercise":
@@ -175,6 +185,8 @@ class ParsedExercise(BaseModel):
         # 2. All segment from_phase/to_phase must be in phases
         # 3. All segment tags must be known KNOWN_REGIME_TAGS
         # 4. All QuantityRef renders in known/unknown must parse cleanly
+        # 5. All interaction phases must be in phases
+        # 6. All interaction body indices must be ≤ body_count
         # Raises ValidationError on any violation.
         ...
 ```
@@ -253,6 +265,10 @@ The decomposition rules include **all 6 variants** (forward + inverse):
 
 v2 only had the first two. Without the inverse rules, the solver cannot find `vm` or `th` when only components are given.
 
+**`inverse_magnitude_vy` scope rule**: the rules that derive `vy` from `vm`/`vx` (or vice versa) exist **only inside `projectile_launch_decomposition_rules`**, i.e. they apply exclusively to the launch phase. At every other phase, `vy` must be derived through the kinematic chain (`vy_end = vy_start + ay·t`). This eliminates sign ambiguity: the kinematic chain is always signed correctly, and there is no competing unsigned inverse rule at non-launch phases.
+
+The only exception is `GROUND_IMPACT` — if the kinematic chain is unavailable (under-constrained exercise), `events.py` provides a signed fallback rule `vy_impact = -sqrt(vm² - vx²)` (always negative, i.e. descending). This is a genuine fallback, not the primary derivation path.
+
 #### `events.py` — PhysicsEvent enum and constraints
 
 ```python
@@ -281,9 +297,16 @@ Each event produces a small set of `RuleVariant`s with `needs=()` (zero-argument
 | `HORIZ_LAUNCH` | `vy_launch_phase = 0` |
 | `FREE_FALL_DROP` | `vy_launch_phase = 0` |
 | `SAME_LEVEL` | `dy_first_to_last = 0` (segment quantity spanning full trajectory) |
-| `GROUND_IMPACT` | `y_phase = 0` |
+| `GROUND_IMPACT` | `y_phase = 0` + signed `vy` fallback |
 
-`GROUND_IMPACT` does **not** hardcode the sign of `vy`. The sign of `vy` at impact is determined by the kinematic rules (velocity update laws), which will produce the correct sign given the initial conditions and regime. Hardcoding `vy < 0` would break any scenario where impact is upward (e.g. ceiling impact). See Open Questions if sign ambiguity causes BFS to return wrong-signed results in practice.
+`GROUND_IMPACT` primary constraint: `y_phase = 0` (zero-argument rule).
+
+`GROUND_IMPACT` also provides a **fallback** signed rule for `vy` at impact:
+```python
+RuleVariant(needs=(vm_ref, vx_ref), produces=vy_impact_ref,
+    compute_fn=lambda *, vm, vx: -sqrt(vm**2 - vx**2))   # always negative (descending)
+```
+This fallback fires only when the kinematic chain cannot derive `vy_impact` (i.e. the exercise is missing time or intermediate velocity). The primary derivation path is always the kinematic chain `vy_end = vy_start + ay·t`, which produces the correct sign naturally.
 
 #### `scenario.py` — ScenarioDef (organizational only)
 
@@ -314,6 +337,7 @@ def rules_for_exercise(exercise: ParsedExercise, body: int) -> tuple[RuleVariant
     return (
         all_physics_rules(exercise.phases, body, seg_families)
         + infer_event_constraints(exercise.phase_events, body, exercise.phases)
+        + encounter_linking_rules(tuple(exercise.relations))
     )
 ```
 
@@ -356,11 +380,17 @@ def to_parsed_exercise(extraction: ParsedExercise) -> ParsedExercise:
     ...
 ```
 
-In v3 this is nearly a pass-through — the structured output from the LLM is already a `ParsedExercise`. The mapper's job is to:
-1. Run `QuantityRef` construction from the string keys in `known`/`unknown` via `scoped_quantity_builder`
-2. Return a validated `ParsedExercise`
+The mapper receives the LLM-produced `ParsedExercise` (with `interactions` populated, `relations` empty) and returns a fully resolved `ParsedExercise` with `relations` populated.
 
-No `ScenarioDef` registry lookup.
+Responsibilities:
+1. Convert each `InteractionSpec` → one or more `RelationSpec` objects:
+   - `encounter`/`overtake` + `axes=["x"]` → `RelationSpec(kind="same_x", ...)`
+   - `encounter`/`overtake` + `axes=["y"]` → `RelationSpec(kind="same_y", ...)`
+   - `shared_time_from` set → `RelationSpec(kind="same_dt", phase=shared_time_from, end_phase=interaction.phase, ...)`
+   - `collision` → no relations produced (laws not yet implemented)
+2. Run `QuantityRef` construction from string keys in `known`/`unknown` via `scoped_quantity_builder`
+
+No `ScenarioDef` registry lookup. No implicit inference of `same_dt` — it is only added when `shared_time_from` is explicitly set by the LLM.
 
 #### `response_parser.py`
 
@@ -368,7 +398,18 @@ Parses the raw OpenAI API response into a `ParsedExercise`. With structured outp
 
 #### `correction_store.py`
 
-Stores correction examples. Lookup by `frozenset(regime_tags)` across all segments. `scenario_id` is never used.
+Stores and retrieves LLM correction examples. `scenario_id` is never used.
+
+Lookup key:
+```python
+(
+    frozenset(all_regime_tags),          # what physics regime
+    len(phases),                          # how many checkpoints
+    frozenset(phase_events.values()),     # what events occur
+)
+```
+
+Fallback: if no exact match exists, retry with `frozenset(all_regime_tags)` only. This ensures a correction is returned when available, even if the phase structure differs slightly.
 
 ### `subject_modules/math/`
 
@@ -413,36 +454,17 @@ v2's version hardcoded `"p0"` as the start phase internally. The decomposition r
 
 ## Open Questions
 
-### OQ-1: Sign of `vy` at impact — BFS ambiguity
+### OQ-1: Sign of `vy` at impact — RESOLVED
 
-The current design lets the BFS determine the sign of `vy` at `GROUND_IMPACT` from the kinematic rules rather than injecting it from the event. In practice, `projectile_vertical_motion_laws` produces two variants: one for ascending and one for descending. The BFS will explore both and may return a path with the wrong sign.
+`inverse_magnitude_vy` rules exist only inside `projectile_launch_decomposition_rules` (launch phase only). At all other phases, `vy` is derived through the kinematic chain which is inherently signed. `GROUND_IMPACT` provides a signed fallback rule (`vy = -sqrt(vm²-vx²)`) only when the kinematic chain is unavailable.
 
-Options:
-- (a) Accept it — the solver returns multiple paths, the teacher/student flow picks the correct one.
-- (b) `GROUND_IMPACT` injects a signed constraint `vy ≤ 0` as a filter, not as a `RuleVariant`.
-- (c) Add a `direction` field to `PhysicsEvent`: `GROUND_IMPACT(direction="descending")` for normal projectiles, `GROUND_IMPACT(direction="ascending")` for ceiling impacts.
+### OQ-2: Multi-body events — RESOLVED
 
-Decision needed before implementing `events.py`.
+Multi-body constraints are not `PhysicsEvent`. They are expressed via `InteractionSpec` in `ParsedExercise.interactions` (LLM output), which the mapper converts to `RelationSpec` objects in `ParsedExercise.relations`. `PhysicsEvent` remains strictly single-body. Collision laws are not yet implemented — `interaction_type="collision"` produces no relations until then.
 
-### OQ-2: Multi-body events
+### OQ-3: `correction_store` key granularity — RESOLVED
 
-`encounter_rules.py` links two bodies at a shared phase (same position or momentum transfer at collision). The current `PhysicsEvent` enum covers only single-body events. Multi-body scenarios need a way to express "at this phase, body 1 and body 2 are at the same position" or "at this phase, momentum is transferred".
-
-Options:
-- (a) Add `ENCOUNTER` / `COLLISION` / `SAME_POSITION` events to `PhysicsEvent`, with a `bodies: tuple[int, int]` parameter.
-- (b) Multi-body constraints come from `relations` field on `ParsedExercise` (already exists as `RelationSpec`) — not from events.
-- (c) Keep events single-body only; multi-body linking is a separate layer.
-
-Decision needed before multi-body exercises can use the event pipeline.
-
-### OQ-3: `correction_store` key granularity
-
-Lookup by `frozenset(regime_tags)` pools corrections across all exercises that share tags. Two exercises with tags `{"free_flight", "constant_acceleration"}` but with 2 vs 3 phases will share corrections, even if the LLM errors are phase-count-specific.
-
-Options:
-- (a) Accept it — corrections are approximate anyway, over-matching is tolerable.
-- (b) Add phase count to the key: `(frozenset(tags), phase_count)`.
-- (c) Add phase topology hash to the key (which phases have which events).
+Key: `(frozenset(all_regime_tags), len(phases), frozenset(phase_events.values()))`. Fallback to `frozenset(tags)` only if no exact match.
 
 ### OQ-4: Two-step LLM calling — latency and cost
 
