@@ -387,6 +387,84 @@ prototype_v3/
 
 ---
 
+## Μέρος ΣΤ — Fixes στα Τριγωνομετρικά Laws
+
+### Πρόβλημα 1 — Λείπουν Αντίστροφες Αποσυνθέσεις
+
+Υπάρχουν `vx = vm·cos(θ)` και `vy = vm·sin(θ)` αλλά λείπουν οι αντίστροφες.
+Αν ο solver έχει `vx + θ` ή `vy + θ` ή `vx/vy + vm`, δεν μπορεί να βρει `vm` ή `θ`.
+
+**Fix** — 4 νέα RuleVariants στο `projectile_launch_decomposition_rules()` στο `core_laws.py`:
+
+```python
+RuleVariant(needs=(vx, th), produces=vm,
+    compute_fn=lambda *, vx, th: vx / cos(radians(th)),  # guard: th ≠ 90°
+)
+RuleVariant(needs=(vy, th), produces=vm,
+    compute_fn=lambda *, vy, th: vy / sin(radians(th)),  # guard: th ≠ 0°
+)
+RuleVariant(needs=(vx, vm), produces=th,
+    compute_fn=lambda *, vx, vm: degrees(acos(vx / vm)),
+)
+RuleVariant(needs=(vy, vm), produces=th,
+    compute_fn=lambda *, vy, vm: degrees(asin(vy / vm)),
+)
+```
+
+### Πρόβλημα 2 — Hardcoded `"p0"` στο `projectile_launch_pair_laws`
+
+```python
+# ΠΡΙΝ — hardcoded start phase
+def projectile_launch_pair_laws(end_phase: str, body: int = 1):
+    projectile_launch_decomposition_rules("p0", body)  # ← πάντα p0
+
+# ΜΕΤΑ — parametric
+def projectile_launch_pair_laws(start_phase: str, end_phase: str, body: int = 1):
+    projectile_launch_decomposition_rules(start_phase, body)
+```
+
+Απαραίτητο για v3 με semantic phase naming (`launch_0`, όχι `p0`).
+
+### Πρόβλημα 3 — Sign του `vy` (event-driven)
+
+Τώρα: `inverse_magnitude_vy` πάντα θετικό, `inverse_magnitude_vy_downward` πάντα αρνητικό.
+Ο BFS δοκιμάζει και τα δύο — μπορεί να επιστρέψει λάθος πρόσημο.
+
+**Fix** — το `GROUND_IMPACT` event εγχέει το signed variant απευθείας στο `events.py`:
+
+```python
+def event_constraints(event: PhysicsEvent, phase_id: str, body: int):
+    if event == PhysicsEvent.GROUND_IMPACT:
+        return (
+            RuleVariant(needs=(), produces=y_phase,
+                compute_fn=lambda: 0.0),                    # y = 0
+            RuleVariant(needs=(vm, vx), produces=vy_phase,
+                compute_fn=lambda *, vm, vx: -sqrt(vm²-vx²)),  # vy < 0 (descending)
+        )
+    if event == PhysicsEvent.APEX:
+        return (
+            RuleVariant(needs=(), produces=vy_phase,
+                compute_fn=lambda: 0.0),                    # vy = 0
+        )
+    if event == PhysicsEvent.HORIZ_LAUNCH:
+        return (
+            RuleVariant(needs=(), produces=vy_phase,
+                compute_fn=lambda: 0.0),                    # vy_launch = 0
+        )
+```
+
+Το sign δεν αποφασίζεται τυχαία από τον BFS — είναι **δεδομένο από το event**.
+
+### Αρχεία που Αφορούν τα Fixes
+
+| Fix | Αρχείο |
+|---|---|
+| 4 inverse trig rules | `physics/domain/core_laws.py` |
+| `start_phase` parameter | `physics/domain/core_laws.py` |
+| Sign via event context | `physics/domain/events.py` |
+
+---
+
 ## Verification
 
 1. `pytest prototype_v3/tests/` — όλα τα tests πρέπει να περνάνε
