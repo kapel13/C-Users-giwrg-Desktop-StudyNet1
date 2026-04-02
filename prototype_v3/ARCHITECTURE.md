@@ -466,11 +466,8 @@ Multi-body constraints are not `PhysicsEvent`. They are expressed via `Interacti
 
 Key: `(frozenset(all_regime_tags), len(phases), frozenset(phase_events.values()))`. Fallback to `frozenset(tags)` only if no exact match.
 
-### OQ-4: Two-step LLM calling — latency and cost
+### OQ-4: Two-step LLM calling — RESOLVED
 
-The two-step approach (CoT call + structured extraction call) doubles the number of API calls per exercise. For the prototype this is acceptable. For production at scale it may not be.
+The LLM is called **once per exercise**, by the teacher at upload time. The result is stored permanently in the database. Latency and cost are irrelevant — quality is the only criterion.
 
-Options:
-- (a) Keep two-step — quality is more important than cost at this stage.
-- (b) Add a `reasoning: str` field to `ParsedExercise` and do it in one structured call. The model writes its reasoning into that field before filling the rest of the schema.
-- (c) Use `o1`/`o3` models which do internal CoT — single call, no extra field needed.
+Decision: **two-step calling** (a). CoT call first (free-form reasoning), then structured extraction call with `response_format=ParsedExercise`. Maximum extraction quality at negligible one-time cost.
