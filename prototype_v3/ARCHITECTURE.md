@@ -383,6 +383,25 @@ LLM extraction uses **two-step calling**:
 
 This is necessary because `response_format` (structured outputs) constrains the model to emit only schema-conforming JSON, which prevents free-text reasoning in the same call.
 
+**Prompt content — what stays vs what is removed vs what is restructured:**
+
+The v2 prompt had ~50% of its extraction rules duplicating logic already enforced by `scoped_quantity_builder`. In v3:
+
+- **Removed**: rules that repeat what the canonicalizer/validator enforces (scope rules for state vs segment, symbol mappings that are in `_SYMBOL_CANON`, repeated position-vs-displacement variations)
+- **Kept**: high-level structure rules (how to identify phases, events, regimes), Greek terminology hints, static examples (updated for semantic phase naming and no `scenario_id`)
+- **Principle**: the prompt is not a symbol reference manual. It communicates structure. The canonicalizer enforces symbols.
+
+**LLM symbol responsibility**: the LLM must output canonical symbols directly — `vx`, `vy`, `vm`, `ax`, `ay`, `fx1`, `fx2` — never ambiguous forms like `v0`, `a`, `u`, `fx`. The system does not guess from regime context.
+
+#### `scoped_quantity_builder.py` — v3 changes
+
+**Removed:**
+- `_2D_PROJECTILE_OVERRIDES` — mapped `v0 → vm` in `free_flight` context. Incorrect for horizontal launch (where `v0 = vx`) and free fall (where `v0 = vy`).
+- `_1D_OVERRIDES` — mapped `v0 → vx` in 1D context.
+- `_AMBIGUOUS_SYMBOLS` set and all regime-based inference logic.
+
+**Principle**: the canonicalizer maps known aliases (`theta → th`, `x0 → x`, `t → dt`) but does not guess symbol meaning from regime context. If the LLM outputs `v0`, it is an error — not silently corrected.
+
 #### `mappers.py`
 
 ```python
