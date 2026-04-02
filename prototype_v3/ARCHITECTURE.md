@@ -118,6 +118,16 @@ class QuantityRef(ValueObject):
 
 Phase strings are arbitrary — `"p0"`, `"launch_0"`, `"apex_1"` are all valid. No constraint on format.
 
+#### Symbol canonicalization — `scoped_quantity_builder.py`
+
+The canonicalizer maps teacher-facing symbols to core quantity names. Key rules:
+
+- `v0`, `u`, `v`, `a` are **ambiguous** — the LLM must output the explicit canonical form (`vx`, `vy`, `vm`, `ax`, `ay`). The canonicalizer does not guess from regime context.
+- Indexed force symbols (`fx1`, `fx2`, `F1`, `th_F1`, ...) are accepted dynamically — any symbol matching `fx\d+`, `fy\d+`, `F\d+`, `th_F\d+` is valid.
+- The singular unindexed `fx` does not exist — always `fx1`.
+- `t` → `dt` (teacher "t" means segment duration).
+- `theta` / `θ` → `th`.
+
 ### RuleVariant — `shared_kernel/domain/rule_variant.py`
 
 One deterministic, fully-scoped rule. Identical to v2's `physics/domain/rule_models.py::RuleVariant`, moved here.
@@ -410,6 +420,63 @@ Lookup key:
 ```
 
 Fallback: if no exact match exists, retry with `frozenset(all_regime_tags)` only. This ensures a correction is returned when available, even if the phase structure differs slightly.
+
+### `dynamics_laws.py` — force decomposition and summation
+
+#### Symbol convention for forces
+
+Forces are always indexed, even when only one exists:
+
+| Symbol | Meaning | Scope |
+|---|---|---|
+| `F1`, `F2`, ... | magnitude of force i (always positive) | segment |
+| `th_F1`, `th_F2`, ... | angle of force i from horizontal (degrees) | segment |
+| `fx1`, `fx2`, ... | horizontal component of force i (signed) | segment |
+| `fy1`, `fy2`, ... | vertical component of force i (signed) | segment |
+| `fnx` | net horizontal force (sum of all fxi) | segment |
+| `fny` | net vertical force (sum of all fyi) | segment |
+| `f` | friction force magnitude | segment |
+| `n` | normal force | segment |
+| `w` | weight magnitude | segment |
+| `mu` | coefficient of friction | body_constant |
+
+The singular `fx` (unindexed) does not exist in v3. Always `fx1`, `fx2`, etc.
+
+#### `force_decomposition_rules(i, start, end, body)`
+
+Analogous to `projectile_launch_decomposition_rules`. For force index `i`, generates 6 variants:
+
+```python
+# Forward:   Fi, th_Fi → fxi     (fxi = Fi·cos(th_Fi))
+# Forward:   Fi, th_Fi → fyi     (fyi = Fi·sin(th_Fi))
+# Inverse:   fxi, th_Fi → Fi     (Fi = fxi / cos(th_Fi),  guard: th_Fi ≠ 90°)
+# Inverse:   fyi, th_Fi → Fi     (Fi = fyi / sin(th_Fi),  guard: th_Fi ≠ 0°)
+# Inverse:   fxi, Fi → th_Fi     (th_Fi = acos(fxi / Fi))
+# Inverse:   fyi, Fi → th_Fi     (th_Fi = asin(fyi / Fi))
+```
+
+Family: `dynamics.force_decomposition`.
+
+Called from `all_physics_rules()` for each force index present in the exercise's known/unknown quantities.
+
+#### `collinear_force_sum_rules(force_indices, start, end, body)`
+
+Generates the net force sum for a given set of force indices:
+
+```python
+# fnx = fx1 + fx2 + ...    (Newton sum on x-axis)
+# fny = fy1 + fy2 + ...    (Newton sum on y-axis)
+```
+
+Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
+
+The number of forces is determined at rule-generation time from the `ParsedExercise` — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices before calling this function.
+
+#### v2 reference
+
+v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces.
+
+---
 
 ### `subject_modules/math/`
 
