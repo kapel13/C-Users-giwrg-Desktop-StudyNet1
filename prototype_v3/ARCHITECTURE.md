@@ -370,18 +370,165 @@ Kept from v2 with one removal:
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
 - `build_dynamic_scenario_def()` — **not written** (not needed, ScenarioDef is not in the solve path)
 
+#### LLM Ingestion Pipeline — full flow
+
+```
+exercise statement (text)
+        │
+        ▼
+┌─────────────────────────────────────────────────────┐
+│  Step 1: build_cot_prompt(statement)                │
+│  → LLM call (free text)                             │
+│  → cot_output: reasoning about structure            │
+└─────────────────────────┬───────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────┐
+│  Step 2: build_extraction_prompt(statement,         │
+│                                  cot_output)        │
+│  → LLM call with response_format=ParsedExercise     │
+│  → raw_exercise: ParsedExercise (interactions set,  │
+│                                  relations empty)   │
+└─────────────────────────┬───────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────┐
+│  mapper: to_parsed_exercise(raw_exercise)           │
+│  1. InteractionSpec → RelationSpec                  │
+│  2. QuantityRef construction (canonicalization)     │
+│  3. Inject default origin (x=0, y=0 at phase[0])   │
+│  → final ParsedExercise (fully resolved)            │
+└─────────────────────────┬───────────────────────────┘
+                          │
+                          ▼
+              ParsedExercise → rules_for_exercise → BFS
+```
+
+---
+
+#### What the LLM receives
+
+**From the system (injected into prompt):**
+
+| Source | Content |
+|---|---|
+| `build_cot_prompt` | Exercise statement + reasoning questions |
+| `build_extraction_prompt` | Statement + CoT output + allowed events vocabulary + allowed regime tags vocabulary + canonical symbol vocabulary + phase naming convention + static examples (7-9) + dynamic correction examples (0-2 from correction_store) |
+
+**What the LLM does NOT receive:**
+- `_SYMBOL_CANON` dict — the canonicalizer runs after the LLM, not before
+- `KNOWN_REGIME_TAGS` as a code reference — only as a listed vocabulary in the prompt
+- Any `ScenarioDef` or scenario_id hints
+
+**What the LLM is responsible for outputting:**
+- Canonical symbols directly: `vx`, `vy`, `vm`, `ax`, `ay` — never ambiguous `v0`, `a`, `u`
+- Indexed force symbols: `fx1`, `fy1`, `F1`, `th_F1` — never unindexed `fx`
+- Phase ids in `"{event}_{index}"` format: `"launch_0"`, `"apex_1"`, `"impact_2"`
+- `interactions` with explicit `shared_time_from` when bodies share time
+
+---
+
+#### What the system adds AFTER the LLM (mapper responsibilities)
+
+**1. Default origin convention**
+
+For single-body exercises, the mapper injects `x=0` and `y=0` at `phases[0]` unless already present in `known`. This is a platform convention, not something the LLM should infer.
+
+**2. InteractionSpec → RelationSpec conversion**
+
+The LLM outputs high-level interactions (`encounter`, `overtake`, `collision`). The mapper converts them to structural `RelationSpec` objects (`same_x`, `same_y`, `same_dt`). The LLM does not output `RelationSpec` directly.
+
+**3. QuantityRef construction**
+
+The mapper calls `scoped_quantity_builder` to convert string keys in `known`/`unknown` into `QuantityRef` objects. This includes symbol canonicalization.
+
+**What is NOT added by the system in v3 (removed from v2):**
+
+- `_apply_descending_vy_sign()` — v2 had a post-processor that negated `vy` in descending scenarios. Removed: in v3 sign is handled by the kinematic chain and `GROUND_IMPACT` event.
+- Keyword detection hacks — v2's `ingest_exercise_statement.py` had ~15 keyword sets (`_NO_FRICTION_KEYWORDS`, `_ROUGH_SURFACE_KEYWORDS`, etc.) that re-analyzed the statement text after LLM extraction to catch mistakes. Removed: the CoT step + better prompt handles this.
+- `_apply_descending_vy_sign()` fallback — removed (see OQ-1 resolution).
+
+---
+
 #### `prompt_builder.py`
 
-Builds the system + user messages for OpenAI. Outputs a `list[dict]` (messages) to pass to `llm_core.openai_adapter`.
+Two functions:
 
-Phase naming rule: phase ids follow `"{event}_{index}"` pattern — e.g. `"launch_0"`, `"apex_1"`, `"impact_2"`. The prompt communicates this convention to the model.
+**`build_cot_prompt(statement: str) -> list[dict]`**
 
-LLM extraction uses **two-step calling**:
+System message asks the model to reason in free text:
+1. How many bodies and what does each do?
+2. What events happen and in what order?
+3. What physics regime applies between each pair of phases?
+4. What is given and what is asked?
 
-1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what is known/unknown).
-2. **Step 2 — Structured extraction**: pass the CoT output as context, then call with `response_format=ParsedExercise` to get the validated JSON.
+No JSON shape. No schema. Pure reasoning.
 
-This is necessary because `response_format` (structured outputs) constrains the model to emit only schema-conforming JSON, which prevents free-text reasoning in the same call.
+**`build_extraction_prompt(statement: str, cot_output: str) -> list[dict]`**
+
+System message contains:
+- Phase naming convention: `"{event}_{index}"`
+- Allowed event values (from `PhysicsEvent` enum)
+- Allowed regime tags (from `KNOWN_REGIME_TAGS`)
+- Symbol vocabulary (canonical names only — see table below)
+- Static examples (adapted from v2, with `scenario_id` removed and semantic phase names)
+- Dynamic correction examples (from `correction_store`, 0-2 entries)
+
+User message: statement + `\n\nReasoning:\n` + cot_output
+
+`response_format=ParsedExercise` is set on this call.
+
+**Symbol vocabulary in prompt** — only the genuinely useful hints, not what the canonicalizer already enforces:
+
+| Symbol group | Rule in prompt |
+|---|---|
+| `vx`, `vy`, `vm` | Always use explicit axis-qualified form. Never `v0`, `u`, `v`. |
+| `ax`, `ay` | Always explicit. Never `a`. |
+| `fx1`, `fx2`, ... | Always indexed. Never `fx`. |
+| `F1`, `th_F1` | Use when force given as magnitude + angle. |
+| `dt`, `dx`, `dy` | Segment quantities (interval). Not state. |
+| `x`, `y` | State quantities (position at checkpoint). Not segment. |
+| `f`, `n`, `mu`, `w` | Friction, normal, coefficient, weight. |
+
+**What is NOT in the prompt (handled by canonicalizer or validator):**
+- Scope rules (state vs segment) — enforced by `_STATE_ONLY_SYMBOLS` / `_SEGMENT_ONLY_SYMBOLS`
+- Unicode normalization (`θ → th`, `δx → dx`) — handled by canonicalizer
+- Repeated position-vs-displacement rules — one clear example suffices, not 4 rules saying the same thing
+
+**Static examples**: 7-9 examples adapted from v2 with:
+- `scenario_id` field removed
+- Phase ids updated to semantic naming (`"launch_0"` not `"p0"`)
+- `interactions` updated to include `shared_time_from` where relevant
+
+---
+
+#### `scoped_quantity_builder.py` — v3 changes
+
+**Removed:**
+- `_2D_PROJECTILE_OVERRIDES` — the entire block that mapped `v0 → vm` in free_flight context. This was incorrect for horizontal launch (where `v0` should be `vx`).
+- `_1D_OVERRIDES` — the block that mapped `v0 → vx` in 1D context.
+- `_AMBIGUOUS_SYMBOLS` set — no longer needed since the LLM is required to output canonical symbols directly.
+- Regime-based canonicalization logic (`_has_decomposition_context`, `_has_1d_context`).
+
+**Kept:**
+- `_SYMBOL_CANON` — direct mappings (`theta → th`, `x0 → x`, `t → dt`, etc.)
+- `_STATE_ONLY_SYMBOLS` / `_SEGMENT_ONLY_SYMBOLS` — scope compatibility enforcement
+- `build_quantity_ref()` — scope validation and QuantityRef construction
+
+**Updated:**
+- Indexed force symbols (`fx1`, `fy1`, `F1`, `th_F1`, ...) accepted via pattern match (`r"f[xy]\d+"`, `r"F\d+"`, `r"th_F\d+"`) — no need to enumerate them in `_SYMBOL_CANON`.
+- `fx` (unindexed) removed from `_SYMBOL_CANON` — not a valid v3 symbol.
+
+---
+
+#### `correction_store.py` — v3 changes
+
+`CorrectionExample` schema updated:
+- `scenario_id` field removed
+- `regime_tags` field added (replaces scenario_id for lookup)
+- `phase_count` field added
+
+Lookup key: `(frozenset(regime_tags), phase_count, frozenset(phase_events))` with fallback to `frozenset(regime_tags)` only (see OQ-3 resolution).
 
 #### `mappers.py`
 
