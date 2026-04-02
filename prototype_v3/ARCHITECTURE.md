@@ -393,6 +393,20 @@ The v2 prompt had ~50% of its extraction rules duplicating logic already enforce
 
 **LLM symbol responsibility**: the LLM must output canonical symbols directly — `vx`, `vy`, `vm`, `ax`, `ay`, `fx1`, `fx2` — never ambiguous forms like `v0`, `a`, `u`, `fx`. The system does not guess from regime context.
 
+**Phase references in rules and examples**: all rules and static examples use semantic phase naming. References to `p0` become `phases[0]` or `launch_0` / `drop_0` depending on context. Example:
+
+```
+# v2 (wrong):
+"Falls from height 30m" → y=30 at p0, NOT dy=+30
+
+# v3 (correct):
+"Falls from height 30m" → y=30 at the launch phase (phases[0]), NOT dy=+30
+```
+
+All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`, `p2 → impact_2` or `return_2` depending on scenario. No `scenario_id` field in any example.
+
+**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for single-body exercises when not already present. The prompt explicitly states this so the LLM does not duplicate it.
+
 #### `scoped_quantity_builder.py` — v3 changes
 
 **Removed:**
