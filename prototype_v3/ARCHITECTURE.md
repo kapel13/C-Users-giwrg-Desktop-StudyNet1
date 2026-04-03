@@ -170,19 +170,36 @@ class SegmentRegime(BaseModel):
     to_phase: str
     tags: list[str]                # must be keys in TAG_RULE_EFFECTS
 
+class BodyTimeline(BaseModel):
+    """Per-body phase structure. Each body has its own independent phase sequence."""
+    body: int                      # 1-indexed
+    phases: list[str]              # ordered phases for this body, e.g. ["launch_0", "apex_1", "impact_2"]
+    phase_events: dict[str, str]   # phase_id → event name, e.g. {"apex_1": "apex"}
+    segment_regimes: list[SegmentRegime]   # regime tags per segment for this body
+
 class InteractionSpec(BaseModel):
     """High-level cross-body interaction as extracted by the LLM."""
     type: str                      # "encounter" | "overtake" | "collision"
-    phase: str                     # phase where interaction occurs
-    bodies: list[int]              # e.g. [1, 2]
+    body_phases: dict[int, str]    # body_index → phase_id at the interaction point
+                                   # e.g. {1: "ground_2", 2: "meet_1"}
     axes: list[str]                # ["x"] | ["y"] | ["x", "y"]
-    shared_time_from: str = ""     # if set, bodies share time from this phase to interaction phase
-                                   # → produces same_dt RelationSpec (explicit, not inferred)
+    shared_time_from: dict[int, str] = {}
+                                   # body_index → phase_id where the shared time interval starts
+                                   # set when bodies start simultaneously from different phases
+                                   # e.g. {1: "launch_0", 2: "start_0"} → produces same_dt RelationSpec
+
+class RelationSpec(BaseModel):
+    """Structural cross-body equality constraint, produced by the mapper from InteractionSpec."""
+    kind: str                      # "same_x" | "same_y" | "same_dt"
+    body_a: int
+    body_b: int
+    phase_a: str                   # body_a's phase at the interaction
+    phase_b: str                   # body_b's phase at the interaction
+    end_phase_a: str = ""          # for same_dt: body_a's phase at the end of the shared interval
+    end_phase_b: str = ""          # for same_dt: body_b's phase at the end of the shared interval
 
 class ParsedExercise(BaseModel):
-    phases: list[str]              # ordered, e.g. ["launch_0", "apex_1", "impact_2"]
-    phase_events: dict[str, str]   # phase_id → event name, e.g. {"apex_1": "apex"}
-    segment_regimes: list[SegmentRegime]
+    body_timelines: list[BodyTimeline]     # one per body; replaces flat phases/phase_events/segment_regimes
     body_count: int = 1
     known: dict[str, float]        # QuantityRef.render() → value
     unknown: str                   # QuantityRef.render() of the goal
@@ -191,12 +208,13 @@ class ParsedExercise(BaseModel):
 
     @model_validator(mode="after")
     def validate_structure(self) -> "ParsedExercise":
-        # 1. All phase_events keys must be in phases
-        # 2. All segment from_phase/to_phase must be in phases
-        # 3. All segment tags must be known KNOWN_REGIME_TAGS
-        # 4. All QuantityRef renders in known/unknown must parse cleanly
-        # 5. All interaction phases must be in phases
-        # 6. All interaction body indices must be ≤ body_count
+        # 1. len(body_timelines) == body_count, all body indices unique and ≤ body_count
+        # 2. Per timeline: all phase_events keys must be in that timeline's phases
+        # 3. Per timeline: all segment from_phase/to_phase must be in that timeline's phases
+        # 4. Per timeline: all segment tags must be in KNOWN_REGIME_TAGS
+        # 5. All QuantityRef renders in known/unknown must parse cleanly
+        # 6. Per interaction: all body_phases keys must be valid body indices ≤ body_count
+        # 7. Per interaction: each body_phases[i] must be in body_timelines[i].phases
         # Raises ValidationError on any violation.
         ...
 ```
@@ -343,13 +361,16 @@ No `PhaseIndex` class — phases are plain strings.
 
 ```python
 def rules_for_exercise(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ...]:
-    seg_families = resolve_segment_rule_families(exercise.segment_regimes)
+    timeline = next(t for t in exercise.body_timelines if t.body == body)
+    seg_families = resolve_segment_rule_families(timeline.segment_regimes)
     return (
-        all_physics_rules(exercise.phases, body, seg_families)
-        + infer_event_constraints(exercise.phase_events, body, exercise.phases)
+        all_physics_rules(timeline.phases, body, seg_families)
+        + infer_event_constraints(timeline.phase_events, body, timeline.phases)
         + encounter_linking_rules(tuple(exercise.relations))
     )
 ```
+
+Each body gets rules derived from its own `BodyTimeline`. Bodies with different regimes (e.g. body 1 in free_flight, body 2 in constant_velocity) open different rule families and have no phase-name overlap.
 
 `all_physics_rules(phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`. It uses `phase_ids[0]` (not hardcoded `"p0"`) as the launch phase for decomposition rules.
 
@@ -421,8 +442,10 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 **New rules in v3 prompt (not in v2):**
 
 - Force as magnitude + angle: if statement gives `F=10N` at `θ=30°`, output `F1` and `th_F1` as segment givens — do NOT decompose manually into `fx1`/`fy1`. The solver handles decomposition via `force_decomposition_rules`.
-- `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Leave empty if start times differ or are unknown.
-- Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`.
+- Per-body timelines: output one `BodyTimeline` per body. Each body's phases are independent — body 1 may have `["launch_0", "apex_1", "ground_2"]` while body 2 has `["rest_0", "start_1"]`. Phase names for one body have no meaning for another.
+- Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`. Index is per-body and resets at 0.
+- Interaction `body_phases`: map each body to the phase it is at when the interaction occurs. These are phase names from each body's own timeline, not a shared global name.
+- `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Provide a per-body mapping `{body_index: start_phase_in_that_bodys_timeline}`. Leave empty if start times differ or are unknown.
 
 #### `scoped_quantity_builder.py` — v3 changes
 
@@ -443,11 +466,15 @@ def to_parsed_exercise(extraction: ParsedExercise) -> ParsedExercise:
 The mapper receives the LLM-produced `ParsedExercise` (with `interactions` populated, `relations` empty) and returns a fully resolved `ParsedExercise` with `relations` populated.
 
 Responsibilities:
-1. Convert each `InteractionSpec` → one or more `RelationSpec` objects:
-   - `encounter`/`overtake` + `axes=["x"]` → `RelationSpec(kind="same_x", ...)`
-   - `encounter`/`overtake` + `axes=["y"]` → `RelationSpec(kind="same_y", ...)`
-   - `shared_time_from` set → `RelationSpec(kind="same_dt", phase=shared_time_from, end_phase=interaction.phase, ...)`
-   - `collision` → no relations produced (laws not yet implemented)
+1. Convert each `InteractionSpec` → one or more `RelationSpec` objects.
+
+   For `encounter`/`overtake`, given `body_phases = {body_a: phase_a, body_b: phase_b}`:
+   - `axes=["x"]` → `RelationSpec(kind="same_x", body_a=..., body_b=..., phase_a=phase_a, phase_b=phase_b)`
+   - `axes=["y"]` → `RelationSpec(kind="same_y", body_a=..., body_b=..., phase_a=phase_a, phase_b=phase_b)`
+   - `shared_time_from` set → `RelationSpec(kind="same_dt", body_a=..., body_b=..., phase_a=shared_time_from[body_a], phase_b=shared_time_from[body_b], end_phase_a=phase_a, end_phase_b=phase_b)`
+
+   `collision` → no relations produced (laws not yet implemented).
+
 2. Run `QuantityRef` construction from string keys in `known`/`unknown` via `scoped_quantity_builder`
 
 No `ScenarioDef` registry lookup. No implicit inference of `same_dt` — it is only added when `shared_time_from` is explicitly set by the LLM.
@@ -587,11 +614,22 @@ Empty placeholder. Future math module would provide its own `domain/` with math 
 
 After the LLM produces a `ParsedExercise`, the `@model_validator` in the Pydantic model runs these checks before any solve-time code executes:
 
-1. Every key in `phase_events` must be in `phases`
-2. Every `from_phase` and `to_phase` in `segment_regimes` must be in `phases`
-3. Every tag in every `segment_regimes[i].tags` must be in `KNOWN_REGIME_TAGS`
-4. `unknown` must be a parseable `QuantityRef.render()` string
-5. Every key in `known` must be a parseable `QuantityRef.render()` string
+**Structure:**
+1. `len(body_timelines) == body_count`
+2. All `body_timeline.body` values are unique and in range `[1, body_count]`
+
+**Per body timeline:**
+3. Every key in `timeline.phase_events` must be in `timeline.phases`
+4. Every `from_phase` and `to_phase` in `timeline.segment_regimes` must be in `timeline.phases`
+5. Every tag in every `timeline.segment_regimes[i].tags` must be in `KNOWN_REGIME_TAGS`
+
+**Quantities:**
+6. `unknown` must be a parseable `QuantityRef.render()` string
+7. Every key in `known` must be a parseable `QuantityRef.render()` string
+
+**Interactions:**
+8. Every key in `interaction.body_phases` must be a valid body index ≤ `body_count`
+9. Every `interaction.body_phases[i]` must be in the corresponding body's `timeline.phases`
 
 Failures raise `ValidationError` immediately — before `rules_for_exercise()` or the BFS see the data.
 
