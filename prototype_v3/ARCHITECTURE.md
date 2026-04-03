@@ -514,20 +514,21 @@ class CorrectionExample:
     wrong_output: dict
     correct_output: dict
     correction_reason: str
-    regime_tags: tuple[str, ...]   # replaces v2 scenario_id
-    phase_count: int               # new
+    regime_tags: tuple[str, ...]          # all tags across all body timelines, flattened
+    phase_counts: tuple[int, ...]         # sorted phase count per body, e.g. (2, 3) for 2-body
+    phase_events: tuple[str, ...]         # all event names across all body timelines, sorted
 ```
 
-Lookup key:
+Lookup key (built from `ParsedExercise`):
 ```python
 (
-    frozenset(regime_tags),
-    phase_count,
-    frozenset(phase_events.values()),
+    frozenset(tag for t in exercise.body_timelines for seg in t.segment_regimes for tag in seg.tags),
+    tuple(sorted(len(t.phases) for t in exercise.body_timelines)),
+    frozenset(ev for t in exercise.body_timelines for ev in t.phase_events.values()),
 )
 ```
 
-Fallback: if no exact match exists, retry with `frozenset(regime_tags)` only.
+Fallback: if no exact match exists, retry with the first element only (`frozenset(all_tags)`).
 
 #### `ingest_exercise_statement` use case — orchestration
 
