@@ -407,6 +407,23 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 **Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for single-body exercises when not already present. The prompt explicitly states this so the LLM does not duplicate it.
 
+**Rules that remain in v3 prompt (kept from v2):**
+
+- Greek terminology priority: `λείο/λεία/χωρίς τριβές → no_friction`, `τριβή/τραχύ → rough_surface`
+- Force role distinction: `fx1` = applied horizontal force, `f` = friction magnitude, `fnx` = net/resultant. Never rewrite applied force as net force.
+- Do NOT invent extra checkpoints — add a new phase ONLY when regime actually changes (force stops, contact changes, apex/impact/encounter occurs). Do not split a segment just because the solution has two steps.
+- `"Falls from height 30m"` → `y=30` at launch phase, NOT `dy=+30`
+- Downward `dy` is negative (sign convention)
+- `constant_acceleration_shared` only when statement explicitly says acceleration is constant across ALL segments
+- Mass → `body_constant` scope
+- Prefer weak extraction over hallucinated completeness — omit if not stated
+
+**New rules in v3 prompt (not in v2):**
+
+- Force as magnitude + angle: if statement gives `F=10N` at `θ=30°`, output `F1` and `th_F1` as segment givens — do NOT decompose manually into `fx1`/`fy1`. The solver handles decomposition via `force_decomposition_rules`.
+- `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Leave empty if start times differ or are unknown.
+- Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`.
+
 #### `scoped_quantity_builder.py` — v3 changes
 
 **Removed:**
@@ -443,16 +460,49 @@ Parses the raw OpenAI API response into a `ParsedExercise`. With structured outp
 
 Stores and retrieves LLM correction examples. `scenario_id` is never used.
 
+`CorrectionExample` schema:
+```python
+@dataclass(frozen=True)
+class CorrectionExample:
+    statement: str
+    wrong_output: dict
+    correct_output: dict
+    correction_reason: str
+    regime_tags: tuple[str, ...]   # replaces v2 scenario_id
+    phase_count: int               # new
+```
+
 Lookup key:
 ```python
 (
-    frozenset(all_regime_tags),          # what physics regime
-    len(phases),                          # how many checkpoints
-    frozenset(phase_events.values()),     # what events occur
+    frozenset(regime_tags),
+    phase_count,
+    frozenset(phase_events.values()),
 )
 ```
 
-Fallback: if no exact match exists, retry with `frozenset(all_regime_tags)` only. This ensures a correction is returned when available, even if the phase structure differs slightly.
+Fallback: if no exact match exists, retry with `frozenset(regime_tags)` only.
+
+#### `ingest_exercise_statement` use case — orchestration
+
+```python
+def ingest_exercise_statement(statement: str) -> ParsedExercise:
+    # Step 1: CoT
+    cot_messages = build_cot_prompt(statement)
+    cot_output = openai_adapter.complete(cot_messages)
+
+    # Step 2: structured extraction
+    extraction_messages = build_extraction_prompt(statement, cot_output)
+    raw_exercise = openai_adapter.parse_structured(
+        extraction_messages,
+        response_format=ParsedExercise,
+    )
+
+    # Step 3: mapper
+    return to_parsed_exercise(raw_exercise)
+```
+
+The correction_store lookup happens inside `build_extraction_prompt` — it fetches 0-2 relevant examples and injects them into the prompt before the Step 2 call.
 
 ### `dynamics_laws.py` — force decomposition and summation
 
@@ -503,7 +553,23 @@ Generates the net force sum for a given set of force indices:
 
 Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
 
-The number of forces is determined at rule-generation time from the `ParsedExercise` — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices before calling this function.
+The number of forces is determined at rule-generation time from the `ParsedExercise` — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices before calling this function:
+
+```python
+import re
+_FORCE_IDX = re.compile(r"^f[xy](\d+)_|^F(\d+)_")
+
+def _extract_force_indices(exercise: ParsedExercise) -> set[int]:
+    all_keys = list(exercise.known.keys()) + [exercise.unknown]
+    indices: set[int] = set()
+    for key in all_keys:
+        m = _FORCE_IDX.match(key)
+        if m:
+            indices.add(int(m.group(1) or m.group(2)))
+    return indices
+```
+
+If no force indices are found, `collinear_force_sum_rules` is not called.
 
 #### v2 reference
 
