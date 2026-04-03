@@ -357,18 +357,29 @@ No `PhaseIndex` class — phases are plain strings.
 
 `SCENARIOS` dict and `resolve_scenario()` remain for teacher tooling.
 
-#### `skill_rules.py` — single generic function
+#### `skill_rules.py` — two-level rule assembly
 
 ```python
-def rules_for_exercise(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ...]:
+def rules_for_body(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ...]:
+    """Per-body rules only. No cross-body relations."""
     timeline = next(t for t in exercise.body_timelines if t.body == body)
     seg_families = resolve_segment_rule_families(timeline.segment_regimes)
     return (
         all_physics_rules(timeline.phases, body, seg_families)
         + infer_event_constraints(timeline.phase_events, body, timeline.phases)
-        + encounter_linking_rules(tuple(exercise.relations))
     )
+
+def all_rules_for_exercise(exercise: ParsedExercise) -> tuple[RuleVariant, ...]:
+    """Top-level entry point. Called once per exercise before the BFS."""
+    per_body = tuple(chain.from_iterable(
+        rules_for_body(exercise, b)
+        for b in range(1, exercise.body_count + 1)
+    ))
+    cross_body = encounter_linking_rules(tuple(exercise.relations))
+    return per_body + cross_body
 ```
+
+`encounter_linking_rules` is called exactly once at the top level — it produces cross-body constraints that belong to no single body. Calling it inside `rules_for_body` would add the same rules N times (once per body).
 
 Each body gets rules derived from its own `BodyTimeline`. Bodies with different regimes (e.g. body 1 in free_flight, body 2 in constant_velocity) open different rule families and have no phase-name overlap.
 
