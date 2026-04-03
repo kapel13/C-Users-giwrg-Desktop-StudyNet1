@@ -383,9 +383,17 @@ def all_rules_for_exercise(exercise: ParsedExercise) -> tuple[RuleVariant, ...]:
 
 Each body gets rules derived from its own `BodyTimeline`. Bodies with different regimes (e.g. body 1 in free_flight, body 2 in constant_velocity) open different rule families and have no phase-name overlap.
 
-`all_physics_rules(phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`. It uses `phase_ids[0]` (not hardcoded `"p0"`) as the launch phase for decomposition rules.
+`all_physics_rules(phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`.
 
-`infer_event_constraints` calls `event_constraints()` for each `(phase_id, event)` pair in `exercise.phase_events`.
+**Launch decomposition gating**: `projectile_launch_decomposition_rules` is called only if the first segment's rule families include `kinematics.projectile_launch_decomposition` — i.e. only when the body actually has a projectile launch. A body with `constant_velocity` or `constant_acceleration` as its first segment regime does not get decomposition rules, even though it has a `phases[0]`. The check is:
+
+```python
+first_seg_families = segment_rule_families.get((phase_ids[0], phase_ids[1]), set())
+if "kinematics.projectile_launch_decomposition" in first_seg_families:
+    rules += projectile_launch_decomposition_rules(phase_ids[0], body)
+```
+
+`infer_event_constraints` calls `event_constraints()` for each `(phase_id, event)` pair in `timeline.phase_events`.
 
 No per-scenario functions. No legacy fallback paths.
 
