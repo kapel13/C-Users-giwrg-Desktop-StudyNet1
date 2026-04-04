@@ -15,8 +15,9 @@
 path_discovery/engines/* ───► shared_kernel/domain        (subject-agnostic solver)
 llm_core ───────────────────► (nothing)                   (pure LLM infra)
 physics/domain ──────────────► shared_kernel/domain        (uses RuleVariant, QuantityRef, SolverState)
+physics/domain ──────────────► exercise/domain             (encounter_rules imports RelationSpec)
 physics/ingestion ───────────► llm_core + physics/domain   (LLM → ParsedExercise)
-exercise/domain ─────────────► shared_kernel/domain        (ParsedExercise lives here)
+exercise/domain ─────────────► shared_kernel/domain        (ParsedExercise + RelationSpec live here)
 ```
 
 Nothing in `path_discovery` or `llm_core` imports from `physics`.
@@ -58,7 +59,6 @@ prototype_v3/
 │   │   │   ├── events.py          ← PhysicsEvent enum + event_constraints()
 │   │   │   ├── scenario.py        ← ScenarioDef (organizational only)
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
-│   │   │   ├── relation_spec.py
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
 │   │   │   └── policies.py
@@ -397,6 +397,84 @@ if "kinematics.projectile_launch_decomposition" in first_seg_families:
 
 No per-scenario functions. No legacy fallback paths.
 
+### `dynamics_laws.py` — force decomposition and summation
+
+#### Symbol convention for forces
+
+Forces are always indexed, even when only one exists:
+
+| Symbol | Meaning | Scope |
+|---|---|---|
+| `F1`, `F2`, ... | magnitude of force i (always positive) | segment |
+| `th_F1`, `th_F2`, ... | angle of force i from horizontal (degrees) | segment |
+| `fx1`, `fx2`, ... | horizontal component of force i (signed) | segment |
+| `fy1`, `fy2`, ... | vertical component of force i (signed) | segment |
+| `fnx` | net horizontal force (sum of all fxi) | segment |
+| `fny` | net vertical force (sum of all fyi) | segment |
+| `f` | friction force magnitude | segment |
+| `n` | normal force | segment |
+| `w` | weight magnitude | segment |
+| `mu` | coefficient of friction | body_constant |
+
+The singular `fx` (unindexed) does not exist in v3. Always `fx1`, `fx2`, etc.
+
+#### `force_decomposition_rules(i, start, end, body)`
+
+Analogous to `projectile_launch_decomposition_rules`. For force index `i`, generates 6 variants:
+
+```python
+# Forward:   Fi, th_Fi → fxi     (fxi = Fi·cos(th_Fi))
+# Forward:   Fi, th_Fi → fyi     (fyi = Fi·sin(th_Fi))
+# Inverse:   fxi, th_Fi → Fi     (Fi = fxi / cos(th_Fi),  guard: th_Fi ≠ 90°)
+# Inverse:   fyi, th_Fi → Fi     (Fi = fyi / sin(th_Fi),  guard: th_Fi ≠ 0°)
+# Inverse:   fxi, Fi → th_Fi     (th_Fi = acos(fxi / Fi))
+# Inverse:   fyi, Fi → th_Fi     (th_Fi = asin(fyi / Fi))
+```
+
+Family: `dynamics.force_decomposition`.
+
+Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `_b{body}` suffix).
+
+#### `collinear_force_sum_rules(force_indices, start, end, body)`
+
+Generates the net force sum for a given set of force indices:
+
+```python
+# fnx = fx1 + fx2 + ...    (Newton sum on x-axis)
+# fny = fy1 + fy2 + ...    (Newton sum on y-axis)
+```
+
+Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
+
+The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `_b{body}` suffix in the QuantityRef render string:
+
+```python
+import re
+_FORCE_IDX = re.compile(r"^f[xy](\d+)_|^F(\d+)_")
+
+def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
+    all_keys = list(exercise.known.keys()) + [exercise.unknown]
+    body_suffix = f"_b{body}"
+    indices: set[int] = set()
+    for key in all_keys:
+        if not key.endswith(body_suffix):
+            continue
+        m = _FORCE_IDX.match(key)
+        if m:
+            indices.add(int(m.group(1) or m.group(2)))
+    return indices
+```
+
+Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2_b2` which does not exist.
+
+If no force indices are found for the body, `collinear_force_sum_rules` is not called.
+
+#### v2 reference
+
+v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces.
+
+---
+
 #### `encounter_rules.py` — cross-body equality rules
 
 ```python
@@ -464,7 +542,7 @@ The v2 prompt had ~50% of its extraction rules duplicating logic already enforce
 
 All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`, `p2 → impact_2` or `return_2` depending on scenario. No `scenario_id` field in any example.
 
-**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for single-body exercises when not already present. The prompt explicitly states this so the LLM does not duplicate it.
+**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for body 1's first phase when not already present. For multi-body exercises, origin injection applies only to body 1; other bodies must have their initial position stated explicitly or left unconstrained. The prompt explicitly states this so the LLM does not duplicate it.
 
 **Rules that remain in v3 prompt (kept from v2):**
 
@@ -570,84 +648,6 @@ def ingest_exercise_statement(statement: str) -> ParsedExercise:
 
 The correction_store lookup happens inside `build_extraction_prompt` — it fetches 0-2 relevant examples and injects them into the prompt before the Step 2 call.
 
-### `dynamics_laws.py` — force decomposition and summation
-
-#### Symbol convention for forces
-
-Forces are always indexed, even when only one exists:
-
-| Symbol | Meaning | Scope |
-|---|---|---|
-| `F1`, `F2`, ... | magnitude of force i (always positive) | segment |
-| `th_F1`, `th_F2`, ... | angle of force i from horizontal (degrees) | segment |
-| `fx1`, `fx2`, ... | horizontal component of force i (signed) | segment |
-| `fy1`, `fy2`, ... | vertical component of force i (signed) | segment |
-| `fnx` | net horizontal force (sum of all fxi) | segment |
-| `fny` | net vertical force (sum of all fyi) | segment |
-| `f` | friction force magnitude | segment |
-| `n` | normal force | segment |
-| `w` | weight magnitude | segment |
-| `mu` | coefficient of friction | body_constant |
-
-The singular `fx` (unindexed) does not exist in v3. Always `fx1`, `fx2`, etc.
-
-#### `force_decomposition_rules(i, start, end, body)`
-
-Analogous to `projectile_launch_decomposition_rules`. For force index `i`, generates 6 variants:
-
-```python
-# Forward:   Fi, th_Fi → fxi     (fxi = Fi·cos(th_Fi))
-# Forward:   Fi, th_Fi → fyi     (fyi = Fi·sin(th_Fi))
-# Inverse:   fxi, th_Fi → Fi     (Fi = fxi / cos(th_Fi),  guard: th_Fi ≠ 90°)
-# Inverse:   fyi, th_Fi → Fi     (Fi = fyi / sin(th_Fi),  guard: th_Fi ≠ 0°)
-# Inverse:   fxi, Fi → th_Fi     (th_Fi = acos(fxi / Fi))
-# Inverse:   fyi, Fi → th_Fi     (th_Fi = asin(fyi / Fi))
-```
-
-Family: `dynamics.force_decomposition`.
-
-Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `_b{body}` suffix).
-
-#### `collinear_force_sum_rules(force_indices, start, end, body)`
-
-Generates the net force sum for a given set of force indices:
-
-```python
-# fnx = fx1 + fx2 + ...    (Newton sum on x-axis)
-# fny = fy1 + fy2 + ...    (Newton sum on y-axis)
-```
-
-Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
-
-The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `_b{body}` suffix in the QuantityRef render string:
-
-```python
-import re
-_FORCE_IDX = re.compile(r"^f[xy](\d+)_|^F(\d+)_")
-
-def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
-    all_keys = list(exercise.known.keys()) + [exercise.unknown]
-    body_suffix = f"_b{body}"
-    indices: set[int] = set()
-    for key in all_keys:
-        if not key.endswith(body_suffix):
-            continue
-        m = _FORCE_IDX.match(key)
-        if m:
-            indices.add(int(m.group(1) or m.group(2)))
-    return indices
-```
-
-Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2_b2` which does not exist.
-
-If no force indices are found for the body, `collinear_force_sum_rules` is not called.
-
-#### v2 reference
-
-v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces.
-
----
-
 ### `subject_modules/math/`
 
 Empty placeholder. Future math module would provide its own `domain/` with math rules and `ingestion/` with a math-specific prompt builder. It would reuse `shared_kernel` types and `path_discovery/engines/` directly.
@@ -696,7 +696,7 @@ v2's `PhaseIndex` validated that ids start with `"p"`. This prevented semantic n
 v2's version applied excludes globally across all segments — a bug documented in the source. v3 uses only `resolve_segment_rule_families()` which resolves per-segment. The buggy function is not reproduced.
 
 **Why `projectile_launch_pair_laws` no longer exists as a named function:**
-v2's version hardcoded `"p0"` as the start phase internally. The decomposition rules are now part of `projectile_launch_decomposition_rules(launch_phase, body)`, called parametrically from `all_physics_rules` using `phase_ids[0]`.
+v2's version hardcoded `"p0"` as the start phase internally. The decomposition rules are now part of `projectile_launch_decomposition_rules(launch_phase, body)`, called parametrically from `all_physics_rules` using `phase_ids[0]` — and only when the first segment's rule families include `kinematics.projectile_launch_decomposition`.
 
 ---
 
