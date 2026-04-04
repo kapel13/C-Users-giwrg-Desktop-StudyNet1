@@ -57,7 +57,7 @@ prototype_v3/
 │   │   │   ├── encounter_rules.py
 │   │   │   ├── events.py          ← PhysicsEvent enum + event_constraints()
 │   │   │   ├── scenario.py        ← ScenarioDef (organizational only)
-│   │   │   ├── skill_rules.py     ← rules_for_exercise() — single generic function
+│   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── relation_spec.py
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
@@ -259,7 +259,7 @@ def parse_structured(
 ) -> BaseModel: ...
 ```
 
-**`correction_store.py`** — stores and retrieves LLM correction examples. Lookup key is a frozenset of regime tags (not scenario_id). Returns correction pairs `(raw_text, corrected_json)`.
+**`correction_store.py`** — stores and retrieves LLM correction examples. Lookup key is a 3-tuple of (all regime tags, sorted per-body phase counts, all phase event names). Returns correction pairs `(raw_text, corrected_json)`.
 
 Why tags-only as key: two exercises with the same regime tags share the same physical vocabulary and are likely to share the same LLM error patterns. v2 used `scenario_id` as key, which prevented reuse across structurally similar exercises.
 
@@ -600,23 +600,28 @@ Generates the net force sum for a given set of force indices:
 
 Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
 
-The number of forces is determined at rule-generation time from the `ParsedExercise` — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices before calling this function:
+The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `_b{body}` suffix in the QuantityRef render string:
 
 ```python
 import re
 _FORCE_IDX = re.compile(r"^f[xy](\d+)_|^F(\d+)_")
 
-def _extract_force_indices(exercise: ParsedExercise) -> set[int]:
+def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
     all_keys = list(exercise.known.keys()) + [exercise.unknown]
+    body_suffix = f"_b{body}"
     indices: set[int] = set()
     for key in all_keys:
+        if body_suffix not in key:
+            continue
         m = _FORCE_IDX.match(key)
         if m:
             indices.add(int(m.group(1) or m.group(2)))
     return indices
 ```
 
-If no force indices are found, `collinear_force_sum_rules` is not called.
+Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2_b2` which does not exist.
+
+If no force indices are found for the body, `collinear_force_sum_rules` is not called.
 
 #### v2 reference
 
@@ -651,7 +656,7 @@ After the LLM produces a `ParsedExercise`, the `@model_validator` in the Pydanti
 8. Every key in `interaction.body_phases` must be a valid body index ≤ `body_count`
 9. Every `interaction.body_phases[i]` must be in the corresponding body's `timeline.phases`
 
-Failures raise `ValidationError` immediately — before `rules_for_exercise()` or the BFS see the data.
+Failures raise `ValidationError` immediately — before `rules_for_body()` / `all_rules_for_exercise()` or the BFS see the data.
 
 ---
 
@@ -688,7 +693,7 @@ Multi-body constraints are not `PhysicsEvent`. They are expressed via `Interacti
 
 ### OQ-3: `correction_store` key granularity — RESOLVED
 
-Key: `(frozenset(all_regime_tags), len(phases), frozenset(phase_events.values()))`. Fallback to `frozenset(tags)` only if no exact match.
+Key: `(frozenset(all_regime_tags), tuple(sorted(len(t.phases) for t in body_timelines)), frozenset(all_phase_events))`. Fallback to `frozenset(all_regime_tags)` only if no exact match.
 
 ### OQ-4: Two-step LLM calling — RESOLVED
 
