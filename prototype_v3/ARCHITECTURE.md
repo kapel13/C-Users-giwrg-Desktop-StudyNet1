@@ -714,6 +714,15 @@ Multi-body constraints are not `PhysicsEvent`. They are expressed via `Interacti
 
 Key: `(frozenset(all_regime_tags), tuple(sorted(len(t.phases) for t in body_timelines)), frozenset(all_phase_events))`. Fallback to `frozenset(all_regime_tags)` only if no exact match.
 
+### OQ-5: `exercise/domain/` scope for multi-subject — OPEN
+
+`ParsedExercise` currently lives in `exercise/domain/` as a shared representation. In practice it references physics concepts implicitly (regime tag names, event names). If a math module is added, it will need either:
+- (a) its own `ParsedExercise`-equivalent in `math/domain/`
+- (b) a truly generic `ParsedExercise` in `shared_kernel/` with subject-specific extensions
+- (c) the current `exercise/domain/` becoming physics-specific and the name reflecting that
+
+No decision needed until math module is scoped.
+
 ### OQ-4: Two-step LLM calling — RESOLVED
 
 The LLM is called **once per exercise**, by the teacher at upload time. The result is stored permanently in the database. Latency and cost are irrelevant — quality is the only criterion.
