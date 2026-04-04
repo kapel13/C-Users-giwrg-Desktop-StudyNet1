@@ -261,9 +261,9 @@ def parse_structured(
 
 **`correction_store.py`** — stores and retrieves LLM correction examples. Lookup key is a 3-tuple of (all regime tags, sorted per-body phase counts, all phase event names). Returns correction pairs `(raw_text, corrected_json)`.
 
-Why tags-only as key: two exercises with the same regime tags share the same physical vocabulary and are likely to share the same LLM error patterns. v2 used `scenario_id` as key, which prevented reuse across structurally similar exercises.
+Why regime tags drive the key: two exercises with the same regime tags share the same physical vocabulary and are likely to share the same LLM error patterns. v2 used `scenario_id` as key, which prevented reuse across structurally similar exercises. Phase counts and events are added to the key to further distinguish exercises with the same tags but different structure.
 
-Caveat: exercises with the same tags but very different phase structures might receive inapplicable corrections. See Open Questions.
+Caveat: exercises with similar but not identical keys may receive inapplicable corrections. The fallback (tags-only) trades precision for recall.
 
 ### `subject_modules/physics/domain/`
 
@@ -312,7 +312,7 @@ def event_constraints(
     event: PhysicsEvent,
     phase_id: str,
     body: int,
-    phases: list[str],          # full phase list, for segment-spanning constraints
+    phases: list[str],          # this body's phase list, for segment-spanning constraints
 ) -> tuple[RuleVariant, ...]:
     ...
 ```
@@ -396,6 +396,25 @@ if "kinematics.projectile_launch_decomposition" in first_seg_families:
 `infer_event_constraints` calls `event_constraints()` for each `(phase_id, event)` pair in `timeline.phase_events`.
 
 No per-scenario functions. No legacy fallback paths.
+
+#### `encounter_rules.py` — cross-body equality rules
+
+```python
+def encounter_linking_rules(relations: tuple[RelationSpec, ...]) -> tuple[RuleVariant, ...]:
+    ...
+```
+
+Converts each `RelationSpec` into a pair of bidirectional `RuleVariant`s:
+
+| `kind` | Rule produced |
+|---|---|
+| `same_x` | `x[body_a, phase_a] → x[body_b, phase_b]` and reverse |
+| `same_y` | `y[body_a, phase_a] → y[body_b, phase_b]` and reverse |
+| `same_dt` | `dt[body_a, phase_a→end_a] → dt[body_b, phase_b→end_b]` and reverse |
+
+Each direction is a `RuleVariant` with `needs=(ref_source,)`, `produces=ref_target`, `compute_fn=lambda x: x`. Family: `cross_body.encounter_linking`.
+
+Bidirectionality is necessary because the BFS does not know which body's quantity will be resolved first.
 
 ### `subject_modules/physics/ingestion/`
 
@@ -587,7 +606,7 @@ Analogous to `projectile_launch_decomposition_rules`. For force index `i`, gener
 
 Family: `dynamics.force_decomposition`.
 
-Called from `all_physics_rules()` for each force index present in the exercise's known/unknown quantities.
+Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `_b{body}` suffix).
 
 #### `collinear_force_sum_rules(force_indices, start, end, body)`
 
@@ -611,7 +630,7 @@ def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
     body_suffix = f"_b{body}"
     indices: set[int] = set()
     for key in all_keys:
-        if body_suffix not in key:
+        if not key.endswith(body_suffix):
             continue
         m = _FORCE_IDX.match(key)
         if m:
