@@ -721,3 +721,86 @@ Each subject is fully self-contained. `ParsedExercise` and all supporting types 
 The LLM is called **once per exercise**, by the teacher at upload time. The result is stored permanently in the database. Latency and cost are irrelevant — quality is the only criterion.
 
 Decision: **two-step calling** (a). CoT call first (free-form reasoning), then structured extraction call with `response_format=ParsedExercise`. Maximum extraction quality at negligible one-time cost.
+
+---
+
+## Implementation-Blocking Decisions
+
+### IBD-1: `QuantityRef.render()` format and parsing — RESOLVED
+
+**Problem**: v2's `render()` used `_` as separator everywhere. With semantic phase names like `"launch_0"`, `"contact_start_1"`, and indexed force names like `"th_F1"`, round-trip parsing (render string → QuantityRef) is ambiguous. Example: `"th_F1_launch_0_b1"` — where does the name end and the phase begin?
+
+**Decision**: Change separator to `|` in `render()`.
+
+```
+# global
+"g"
+
+# body_constant
+"m|b1"
+
+# state
+"vx|launch_0|b1"
+"th_F1|launch_0|b1"
+
+# segment
+"dx|launch_0|impact_2|b1"
+"fx1|contact_start_1|ground_2|b1"
+```
+
+**Parsing** (trivial):
+```python
+def parse_quantity_ref(s: str) -> QuantityRef:
+    parts = s.split("|")
+    if len(parts) == 1:
+        return QuantityRef(name=parts[0])                                      # global
+    if len(parts) == 2:
+        return QuantityRef(name=parts[0], body=int(parts[1][1:]))              # body_constant  ("b1" → 1)
+    if len(parts) == 3:
+        return QuantityRef(name=parts[0], phase=parts[1], body=int(parts[2][1:]))           # state
+    if len(parts) == 4:
+        return QuantityRef(name=parts[0], phase=parts[1], end_phase=parts[2], body=int(parts[3][1:]))  # segment
+    raise ValueError(f"unparseable QuantityRef render string: {s!r}")
+```
+
+`|` never appears in quantity names, phase names, or body suffixes. The format is unambiguous for any future quantity names or phase naming conventions.
+
+This is a breaking change from v2's `_`-separated render format. Acceptable because v3 is a rebuild.
+
+---
+
+### IBD-2: `all_physics_rules()` edge cases — RESOLVED
+
+The v3 `all_physics_rules(exercise, phase_ids, body, segment_rule_families)` function (called from `skill_rules.rules_for_body`) must handle the following cases explicitly:
+
+**Case 1 — Single-phase body (`len(phase_ids) == 1`)**
+
+Valid. A body with one phase has no segments and therefore no kinematic rules. Only event constraints from `timeline.phase_events` apply (e.g. a stationary reference body). `all_physics_rules` returns `()`. `rules_for_body` still calls `infer_event_constraints` which may return constraints for that phase.
+
+**Case 2 — Cross-segment spanning rules**
+
+Two categories:
+
+- **Consecutive-only**: kinematic rules (`kinematics_1d_const_accel_core_laws`, `kinematics_1d_uniform_core_laws`, `projectile_vertical_motion_laws`, `projectile_horizontal_motion_laws`). Generated only for `(phase_ids[i], phase_ids[i+1])` pairs. Reason: these laws hold between adjacent states; applying them across a regime change is physically wrong.
+
+- **All-pairs spanning**: `projectile_gravity_energy_laws` and `structural_segment_composition_rules`. Generated for all `(phase_ids[i], phase_ids[j])` pairs where `j > i`. Reason: energy conservation and structural displacement composition are valid across multiple segments. A student may legitimately apply energy conservation from launch directly to impact without going through apex.
+
+**Case 3 — `constant_acceleration_shared` linking rule**
+
+The cross-segment `ax` linking rule (`ax_seg1 = ax_seg2 = ... = ax_segN`) is generated when **at least two** of a body's segments carry the `constant_acceleration_shared` tag. If only one segment has the tag, no linking rule is produced (nothing to link). Implementation:
+
+```python
+shared_accel_segs = [
+    (phase_ids[i], phase_ids[i+1])
+    for i in range(len(phase_ids) - 1)
+    if "constant_acceleration_shared" in segment_rule_families.get(
+        (phase_ids[i], phase_ids[i+1]), set()
+    )
+]
+if len(shared_accel_segs) >= 2:
+    rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
+```
+
+**Case 4 — Empty `segment_regimes` with multiple phases**
+
+If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, this is a **`ValidationError`** in `ParsedExercise.validate_structure`. A body with multiple phases must declare at least one regime segment. Rationale: a timeline with phases but no regimes is an LLM extraction failure — it means the model identified checkpoints but forgot to describe the motion between them. Fail fast at validation rather than silently generating zero rules.
