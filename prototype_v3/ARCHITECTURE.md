@@ -473,6 +473,83 @@ v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` 
 
 ---
 
+#### `inclined_plane_laws.py` — NEW file (not in v2)
+
+Physics rules for motion on an inclined surface. All quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. If the body transitions to a flat surface in the next segment, `phi`, `gx`, `gy` are simply absent from that segment's rules.
+
+##### Symbol: `phi`
+
+The incline angle. Segment quantity: `phi|start|end|b1`. Distinct from `th` (velocity angle, state quantity used in projectile launch decomposition).
+
+The LLM may receive `θ` or `φ` from the teacher — the canonicalizer maps both to `phi` when they appear as segment givens in an `inclined_plane` regime. `th` remains reserved for the projectile velocity angle (state quantity). The distinction is enforced by the prompt: in an `inclined_plane` segment, the angle of the surface is always `phi`.
+
+##### New quantities in `quantities.py`
+
+```python
+def incline_angle(start: str, end: str, body: int) -> QuantityRef: ...   # phi, segment
+def incline_gx(start: str, end: str, body: int) -> QuantityRef: ...       # gx, segment
+def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy, segment
+```
+
+##### `inclined_gravity_decomposition_rules(start, end, body)` — 6 variants
+
+```python
+# Forward:  g, phi → gx     (gx = g·sin(phi))
+# Forward:  g, phi → gy     (gy = g·cos(phi))
+# Inverse:  gx, phi → g     (g = gx / sin(phi),   guard: phi ≠ 0°)
+# Inverse:  gy, phi → g     (g = gy / cos(phi),   guard: phi ≠ 90°)
+# Inverse:  gx, g → phi     (phi = asin(gx / g))
+# Inverse:  gy, g → phi     (phi = acos(gy / g))
+```
+
+Family: `inclined_plane.gravity_decomposition`.
+
+These are the only new rules needed to "unlock" the inclined coordinate system. Once `gx` and `gy` are derived, the existing dynamics rules (`friction_scalar_laws`, `newton_axis_laws`, `weight_magnitude_laws`) fire naturally using them as inputs.
+
+##### `inclined_normal_force_rules(start, end, body)` — 2 variants
+
+```python
+# n = m·gy    (normal force from perpendicular equilibrium)
+# gy = n / m  (inverse)
+```
+
+Family: `inclined_plane.normal_force`.
+
+This rule is new — it does not exist in v2. The existing `weight_y_laws` / `newton_axis_laws` compute `n = m·g` (flat surface assumption). On an inclined plane `n = m·gy ≠ m·g`. These two rule families must never both fire on the same segment — this is handled by tag exclusion: `inclined_plane` tag **excludes** the `dynamics.weight_y` family (which assumes flat surface).
+
+##### `inclined_height_displacement_rules(start, end, body)` — 3 variants
+
+```python
+# dy = dx·sin(phi)        (vertical drop from path length along incline)
+# dx = dy / sin(phi)      (path length from vertical drop,  guard: phi ≠ 0°)
+# phi = asin(dy / dx)     (incline angle from geometry)
+```
+
+Family: `inclined_plane.height_displacement`.
+
+`dy` here is the **vertical** displacement (state `y` difference, used by energy conservation). `dx` is the displacement **along the incline** (the kinematic segment displacement). This rule is the bridge between the inclined coordinate system and the standard vertical height used by `energy.gravity_conservation`.
+
+##### Integration with `all_physics_rules()`
+
+When `inclined_plane` is in the segment's rule families, `all_physics_rules` calls:
+
+```python
+rules += inclined_gravity_decomposition_rules(start, end, body)
+rules += inclined_normal_force_rules(start, end, body)
+rules += inclined_height_displacement_rules(start, end, body)
+```
+
+The segment also carries `constant_acceleration` or `uniform_velocity` tags which activate the existing kinematic rules along x. No kinematic rules are added by `inclined_plane` itself.
+
+##### What does NOT change
+
+- BFS engine: unchanged
+- `ParsedExercise` / `BodyTimeline`: unchanged
+- `encounter_rules.py`: unchanged
+- Events (`events.py`): no new events. Inclined plane boundaries are plain phase checkpoints. Exception: a body leaving an incline and becoming a projectile uses the existing `HORIZ_LAUNCH` event at the exit phase — this is a future compound scenario, not part of the basic inclined plane spec.
+
+---
+
 #### `encounter_rules.py` — cross-body equality rules
 
 ```python
@@ -496,10 +573,35 @@ Bidirectionality is necessary because the BFS does not know which body's quantit
 
 #### `regime_rule_registry.py`
 
-Kept from v2 with one removal:
+Kept from v2 with one removal and one addition:
 
-- `TAG_RULE_EFFECTS` — unchanged
-- `KNOWN_REGIME_TAGS` — unchanged
+**New tag: `inclined_plane`**
+
+```python
+"inclined_plane": TagRuleEffect(
+    includes=frozenset({
+        "inclined_plane.gravity_decomposition",
+        "inclined_plane.normal_force",
+        "inclined_plane.height_displacement",
+    }),
+    excludes=frozenset({
+        "dynamics.weight_y",   # flat-surface normal force (n=m·g) must not fire on inclined segments
+    }),
+),
+```
+
+`inclined_plane` is always combined with kinematic tags from the same segment (`constant_acceleration`, `uniform_velocity`, etc.) and optionally with `rough_surface` or `no_friction`. The tag combinations are not hardcoded — the LLM outputs whichever tags describe the physical regime of each segment independently. Examples:
+
+| Scenario | Tags on segment |
+|---|---|
+| Smooth incline, accelerating | `inclined_plane`, `no_friction`, `constant_acceleration` |
+| Rough incline, accelerating | `inclined_plane`, `rough_surface`, `constant_acceleration` |
+| Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
+
+- `TAG_RULE_EFFECTS` — extended with `inclined_plane` (see above)
+- `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`
+- `resolve_rule_families_from_tags()` — unchanged
+- `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
@@ -561,6 +663,10 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - Interaction `body_phases`: map each body to the phase it is at when the interaction occurs. These are phase names from each body's own timeline, not a shared global name.
 - `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Provide a per-body mapping `{body_index: start_phase_in_that_bodys_timeline}`. Leave empty if start times differ or are unknown.
 - **Static bodies always get 2 phases.** A body in force equilibrium (even with no motion, no time) must be modelled with 2 phases and a segment regime. The first phase is the initial state, the second is the analysis state. Example: a 5kg block resting on a surface → `phases=["rest_0", "rest_1"]`, `segment_regimes=[{from_phase: "rest_0", to_phase: "rest_1", tags: ["contact", "no_friction"]}]`. The `dt` quantity is irrelevant and will never be requested. Single-phase bodies are reserved exclusively for reference/anchor bodies (positional origin only, no force analysis).
+- **Inclined plane identification.** Greek terms: `"κεκλιμένο επίπεδο"`, `"κεκλιμένη επιφάνεια"` → tag `inclined_plane` on the segment. Combined with `rough_surface` if friction is present, `no_friction` if smooth, plus `constant_acceleration` or `uniform_velocity` depending on the motion.
+- **Inclined plane angle is `phi`, always a segment quantity.** The angle of the inclined surface (γωνία κλίσης / γωνία κεκλιμένου) is output as `phi` regardless of the symbol used in the statement (`θ`, `φ`, `α`). It is a segment given: `phi|start|end|b1`. Never output it as `th` (which is reserved for the projectile velocity angle) and never as a body_constant (since `phi` can change if the body transitions to a different surface).
+- **Inclined plane coordinate system: x along the incline, y perpendicular.** The x-axis points up the incline (positive direction). Displacement `dx` is along the incline. Displacement `dy` (vertical height difference) is a separate quantity connected to `dx` via the structural rule `dy = dx·sin(phi)`. Do NOT output `dx` as a vertical displacement. Do NOT conflate `dy` (vertical) with `dx` (along incline).
+- **Height on inclined plane.** If the statement gives a height `h`, output it as `y` state quantity at the relevant phase (vertical height, standard axes). The solver derives the path length `dx` from `dy` and `phi` via `inclined_plane.height_displacement`. Do NOT manually compute `dx = h/sin(phi)` in the extraction.
 - **`constant_acceleration_shared` only with explicit statement evidence.** Apply this tag to a segment only when the statement explicitly says the acceleration does not change across multiple segments (e.g. "η επιτάχυνση παραμένει σταθερή σε όλη τη διαδρομή"). A body that accelerates in one segment and decelerates in another has different `ax` per segment — use `constant_acceleration` on each individually. Never infer `constant_acceleration_shared` from kinematics alone.
 
 #### `scoped_quantity_builder.py` — v3 changes
@@ -570,7 +676,10 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - `_1D_OVERRIDES` — mapped `v0 → vx` in 1D context.
 - `_AMBIGUOUS_SYMBOLS` set and all regime-based inference logic.
 
-**Principle**: the canonicalizer maps known aliases (`theta → th`, `x0 → x`, `t → dt`) but does not guess symbol meaning from regime context. If the LLM outputs `v0`, it is an error — not silently corrected.
+**Added:**
+- `φ → phi`, `phi → phi` — incline angle aliases. Distinct from `theta/θ → th` (projectile velocity angle).
+
+**Principle**: the canonicalizer maps known aliases (`theta → th`, `x0 → x`, `t → dt`, `φ → phi`) but does not guess symbol meaning from regime context. If the LLM outputs `v0`, it is an error — not silently corrected.
 
 #### `mappers.py`
 
