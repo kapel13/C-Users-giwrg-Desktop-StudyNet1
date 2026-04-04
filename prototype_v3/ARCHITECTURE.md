@@ -542,7 +542,7 @@ The v2 prompt had ~50% of its extraction rules duplicating logic already enforce
 
 All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`, `p2 → impact_2` or `return_2` depending on scenario. No `scenario_id` field in any example.
 
-**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for single-body exercises when not already present. The prompt explicitly states this so the LLM does not duplicate it.
+**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for body 1's first phase when not already present. For multi-body exercises, only body 1 receives this injection; other bodies must have their initial position stated explicitly in the exercise or left unconstrained. The prompt explicitly states this so the LLM does not duplicate it.
 
 **Rules that remain in v3 prompt (kept from v2):**
 
