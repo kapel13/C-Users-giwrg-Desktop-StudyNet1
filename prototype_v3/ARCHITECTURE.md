@@ -560,6 +560,8 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`. Index is per-body and resets at 0.
 - Interaction `body_phases`: map each body to the phase it is at when the interaction occurs. These are phase names from each body's own timeline, not a shared global name.
 - `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Provide a per-body mapping `{body_index: start_phase_in_that_bodys_timeline}`. Leave empty if start times differ or are unknown.
+- **Static bodies always get 2 phases.** A body in force equilibrium (even with no motion, no time) must be modelled with 2 phases and a segment regime. The first phase is the initial state, the second is the analysis state. Example: a 5kg block resting on a surface → `phases=["rest_0", "rest_1"]`, `segment_regimes=[{from_phase: "rest_0", to_phase: "rest_1", tags: ["contact", "no_friction"]}]`. The `dt` quantity is irrelevant and will never be requested. Single-phase bodies are reserved exclusively for reference/anchor bodies (positional origin only, no force analysis).
+- **`constant_acceleration_shared` only with explicit statement evidence.** Apply this tag to a segment only when the statement explicitly says the acceleration does not change across multiple segments (e.g. "η επιτάχυνση παραμένει σταθερή σε όλη τη διαδρομή"). A body that accelerates in one segment and decelerates in another has different `ax` per segment — use `constant_acceleration` on each individually. Never infer `constant_acceleration_shared` from kinematics alone.
 
 #### `scoped_quantity_builder.py` — v3 changes
 
@@ -775,7 +777,18 @@ The v3 `all_physics_rules(exercise, phase_ids, body, segment_rule_families)` fun
 
 **Case 1 — Single-phase body (`len(phase_ids) == 1`)**
 
-Valid. A body with one phase has no segments and therefore no kinematic rules. Only event constraints from `timeline.phase_events` apply (e.g. a stationary reference body). `all_physics_rules` returns `()`. `rules_for_body` still calls `infer_event_constraints` which may return constraints for that phase.
+Valid. Single-phase bodies are **reference/anchor bodies by definition** — a body used only as a positional reference (e.g. `x=0`, `y=0` origin) with no force analysis. `all_physics_rules` returns `()`. `rules_for_body` still calls `infer_event_constraints` which may return constraints for that phase.
+
+**Static bodies with force analysis are not single-phase.** A body in equilibrium where forces are analysed (e.g. find normal force, find weight) always has 2 phases from the LLM — even if time plays no role. The LLM models the analysis interval as a segment:
+
+```
+phases=["static_0", "static_1"]
+segment_regimes=[{from_phase: "static_0", to_phase: "static_1", tags: ["contact", "no_friction"]}]
+```
+
+This gives the segment the necessary `contact` / `no_friction` tags so that `weight_magnitude_laws`, `newton_axis_laws`, and `friction_scalar_laws` fire correctly. The `dt` quantity for this segment is simply never referenced — it is generated as a rule but the BFS never needs it to reach the goal.
+
+The distinction is enforced at the prompt level, not the validator (see `prompt_builder.py` spec).
 
 **Case 2 — Cross-segment spanning rules**
 
@@ -800,6 +813,8 @@ shared_accel_segs = [
 if len(shared_accel_segs) >= 2:
     rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
 ```
+
+**Important**: `constant_acceleration_shared` must only be applied when the statement explicitly states that acceleration is constant across all relevant segments (e.g. "η επιτάχυνση παραμένει σταθερή"). A body that accelerates in one segment and decelerates in another has **different** `ax` values per segment — both segments get `constant_acceleration` individually but neither gets `constant_acceleration_shared`. The tag is not inferred from the physics; it is extracted directly from the statement. This is enforced at the prompt level (see `prompt_builder.py` spec).
 
 **Case 4 — Empty `segment_regimes` with multiple phases**
 
