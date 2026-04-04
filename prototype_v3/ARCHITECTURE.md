@@ -15,12 +15,12 @@
 path_discovery/engines/* ───► shared_kernel/domain        (subject-agnostic solver)
 llm_core ───────────────────► (nothing)                   (pure LLM infra)
 physics/domain ──────────────► shared_kernel/domain        (uses RuleVariant, QuantityRef, SolverState)
-physics/domain ──────────────► exercise/domain             (encounter_rules imports RelationSpec)
-physics/ingestion ───────────► llm_core + physics/domain + exercise/domain   (LLM → ParsedExercise)
-exercise/domain ─────────────► shared_kernel/domain        (ParsedExercise + RelationSpec live here)
+physics/ingestion ───────────► llm_core + physics/domain   (LLM → ParsedExercise)
 ```
 
 Nothing in `path_discovery` or `llm_core` imports from `physics`.
+
+Each subject module is fully self-contained: `ParsedExercise`, `RelationSpec`, `InteractionSpec`, `BodyTimeline` all live inside `physics/domain/`. There is no shared `exercise/` layer — if a math module is added, it defines its own equivalent structures with the freedom to express them as needed.
 
 ---
 
@@ -51,6 +51,8 @@ prototype_v3/
 ├── subject_modules/
 │   ├── physics/
 │   │   ├── domain/
+│   │   │   ├── parsed_exercise.py ← ParsedExercise, BodyTimeline, SegmentRegime,
+│   │   │   │                          InteractionSpec, RelationSpec
 │   │   │   ├── core_laws.py       ← kinematic + trig primitives (parametric)
 │   │   │   ├── dynamics_laws.py
 │   │   │   ├── structural_laws.py
@@ -73,10 +75,6 @@ prototype_v3/
 │   │       └── application/
 │   │           └── use_cases/
 │   └── math/                      ← placeholder
-│
-├── exercise/
-│   └── domain/
-│       └── exercise.py            ← ParsedExercise (Pydantic model)
 │
 ├── bootstrap/
 ├── student_input_parser/
@@ -160,9 +158,9 @@ class SolverState:
     def signature(self) -> str: ...    # for cycle detection, same logic as v2
 ```
 
-### ParsedExercise — `exercise/domain/exercise.py`
+### ParsedExercise — `physics/domain/parsed_exercise.py`
 
-The central output of the LLM pipeline and input to the solver. This is a Pydantic model (not just a dataclass) because it is also used as a `response_format` in OpenAI structured outputs.
+The central output of the physics LLM pipeline and input to the solver. This is a Pydantic model (not just a dataclass) because it is also used as a `response_format` in OpenAI structured outputs. It is physics-specific — a future math module would define its own equivalent in `math/domain/`.
 
 ```python
 class SegmentRegime(BaseModel):
@@ -221,7 +219,7 @@ class ParsedExercise(BaseModel):
 
 The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx_launch_0_b1"`, `"dx_launch_0_impact_2_b1"`). This is stable and human-readable.
 
-`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field.
+`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`) live in the same file.
 
 ---
 
@@ -714,14 +712,9 @@ Multi-body constraints are not `PhysicsEvent`. They are expressed via `Interacti
 
 Key: `(frozenset(all_regime_tags), tuple(sorted(len(t.phases) for t in body_timelines)), frozenset(all_phase_events))`. Fallback to `frozenset(all_regime_tags)` only if no exact match.
 
-### OQ-5: `exercise/domain/` scope for multi-subject — OPEN
+### OQ-5: `exercise/domain/` scope for multi-subject — RESOLVED
 
-`ParsedExercise` currently lives in `exercise/domain/` as a shared representation. In practice it references physics concepts implicitly (regime tag names, event names). If a math module is added, it will need either:
-- (a) its own `ParsedExercise`-equivalent in `math/domain/`
-- (b) a truly generic `ParsedExercise` in `shared_kernel/` with subject-specific extensions
-- (c) the current `exercise/domain/` becoming physics-specific and the name reflecting that
-
-No decision needed until math module is scoped.
+Each subject is fully self-contained. `ParsedExercise` and all supporting types moved to `physics/domain/parsed_exercise.py`. The `exercise/` top-level package is removed. A future math module defines its own data model in `math/domain/` with full freedom to express its structure differently. No shared exercise abstraction layer.
 
 ### OQ-4: Two-step LLM calling — RESOLVED
 
