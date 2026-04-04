@@ -63,6 +63,7 @@ prototype_v3/
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
+│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, normal force, height-displacement
 │   │   │   └── policies.py
 │   │   ├── engine/
 │   │   └── ingestion/
@@ -217,7 +218,7 @@ class ParsedExercise(BaseModel):
         ...
 ```
 
-The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx_launch_0_b1"`, `"dx_launch_0_impact_2_b1"`). This is stable and human-readable.
+The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx|launch_0|b1"`, `"dx|launch_0|impact_2|b1"`). This is stable and human-readable.
 
 `ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`) live in the same file.
 
@@ -444,15 +445,15 @@ Generates the net force sum for a given set of force indices:
 
 Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
 
-The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `_b{body}` suffix in the QuantityRef render string:
+The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `|b{body}` suffix in the QuantityRef render string:
 
 ```python
 import re
-_FORCE_IDX = re.compile(r"^f[xy](\d+)_|^F(\d+)_")
+_FORCE_IDX = re.compile(r"^f[xy](\d+)\||^F(\d+)\|")
 
 def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
     all_keys = list(exercise.known.keys()) + [exercise.unknown]
-    body_suffix = f"_b{body}"
+    body_suffix = f"|b{body}"
     indices: set[int] = set()
     for key in all_keys:
         if not key.endswith(body_suffix):
@@ -463,7 +464,7 @@ def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
     return indices
 ```
 
-Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2_b2` which does not exist.
+Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2|...|b2` which does not exist.
 
 If no force indices are found for the body, `collinear_force_sum_rules` is not called.
 
@@ -506,7 +507,12 @@ def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy, 
 
 Family: `inclined_plane.gravity_decomposition`.
 
-These are the only new rules needed to "unlock" the inclined coordinate system. Once `gx` and `gy` are derived, the existing dynamics rules (`friction_scalar_laws`, `newton_axis_laws`, `weight_magnitude_laws`) fire naturally using them as inputs.
+These rules unlock the inclined coordinate system. Once `gx` and `gy` are derived:
+- `inclined_normal_force_rules` uses `gy` to produce `n = m·gy`
+- `friction_scalar_laws` (existing) uses `n` to produce `f = μ·n`
+- `newton_axis_laws` (existing) uses `fnx`, `fny`, `m` — unchanged, operates on net forces along the inclined axes
+
+`newton_axis_laws` and `weight_magnitude_laws` do **not** take `gx`/`gy` as inputs. They are unaware of the inclined frame. The inclined-frame physics is fully expressed through the new rule families in this file.
 
 ##### `inclined_normal_force_rules(start, end, body)` — 3 variants
 
@@ -603,8 +609,6 @@ Kept from v2 with one removal and one addition:
 
 - `TAG_RULE_EFFECTS` — extended with `inclined_plane` (see above)
 - `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`
-- `resolve_rule_families_from_tags()` — unchanged
-- `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
@@ -931,3 +935,34 @@ if len(shared_accel_segs) >= 2:
 **Case 4 — Empty `segment_regimes` with multiple phases**
 
 If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, this is a **`ValidationError`** in `ParsedExercise.validate_structure`. A body with multiple phases must declare at least one regime segment. Rationale: a timeline with phases but no regimes is an LLM extraction failure — it means the model identified checkpoints but forgot to describe the motion between them. Fail fast at validation rather than silently generating zero rules.
+
+---
+
+## Open Decisions
+
+### OD-1: `dy` naming in inclined plane — OPEN
+
+The architecture uses `dy` in two conflicting senses:
+
+- In the **inclined coordinate system** (x along incline, y perpendicular): `dy` = perpendicular displacement = 0 for a body staying on the surface.
+- In `inclined_height_displacement_rules`: `dy` = **vertical** drop, used to bridge to `energy.gravity_conservation`.
+
+These two `dy` cannot be the same QuantityRef. Options:
+
+- **A**: Use `dy_v` (or `h`) for vertical drop and keep `dy` for the inclined-frame perpendicular displacement.
+- **B**: Since `dy` in the inclined frame is always 0 (and therefore never an interesting quantity), reuse `dy` to mean vertical drop in the inclined plane context — document the convention explicitly.
+- **C**: Introduce a dedicated `h` quantity (vertical height difference) separate from all `dy` conventions.
+
+Decision needed before implementing `inclined_plane_laws.py`.
+
+### OD-2: x-axis sign convention for inclined plane — OPEN
+
+The prompt currently says "The x-axis points up the incline (positive direction)". This means a body sliding **down** has negative `dx` and negative `ax` — which is physically correct but counterintuitive for students who expect positive values for a downward slide.
+
+Greek textbooks typically define positive x as the direction of motion. Options:
+
+- **A**: x positive = up the incline (standard physics convention, signs are always correct).
+- **B**: x positive = direction of motion (student-friendly, but requires the LLM to know the direction of motion before assigning the axis — fragile).
+- **C**: No fixed convention — the LLM chooses based on the exercise, and the sign of `ax`, `dx` in `known` reflects the choice.
+
+Decision needed before writing prompt examples for inclined plane.
