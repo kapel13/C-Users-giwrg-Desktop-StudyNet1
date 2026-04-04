@@ -16,7 +16,7 @@ path_discovery/engines/* ───► shared_kernel/domain        (subject-agnos
 llm_core ───────────────────► (nothing)                   (pure LLM infra)
 physics/domain ──────────────► shared_kernel/domain        (uses RuleVariant, QuantityRef, SolverState)
 physics/domain ──────────────► exercise/domain             (encounter_rules imports RelationSpec)
-physics/ingestion ───────────► llm_core + physics/domain   (LLM → ParsedExercise)
+physics/ingestion ───────────► llm_core + physics/domain + exercise/domain   (LLM → ParsedExercise)
 exercise/domain ─────────────► shared_kernel/domain        (ParsedExercise + RelationSpec live here)
 ```
 
@@ -365,7 +365,7 @@ def rules_for_body(exercise: ParsedExercise, body: int) -> tuple[RuleVariant, ..
     timeline = next(t for t in exercise.body_timelines if t.body == body)
     seg_families = resolve_segment_rule_families(timeline.segment_regimes)
     return (
-        all_physics_rules(timeline.phases, body, seg_families)
+        all_physics_rules(exercise, timeline.phases, body, seg_families)
         + infer_event_constraints(timeline.phase_events, body, timeline.phases)
     )
 
@@ -383,7 +383,7 @@ def all_rules_for_exercise(exercise: ParsedExercise) -> tuple[RuleVariant, ...]:
 
 Each body gets rules derived from its own `BodyTimeline`. Bodies with different regimes (e.g. body 1 in free_flight, body 2 in constant_velocity) open different rule families and have no phase-name overlap.
 
-`all_physics_rules(phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`.
+`all_physics_rules(exercise, phase_ids, body, segment_rule_families)` iterates over phase pairs and calls the parametric primitives from `core_laws.py`.
 
 **Launch decomposition gating**: `projectile_launch_decomposition_rules` is called only if the first segment's rule families include `kinematics.projectile_launch_decomposition` — i.e. only when the body actually has a projectile launch. A body with `constant_velocity` or `constant_acceleration` as its first segment regime does not get decomposition rules, even though it has a `phases[0]`. The check is:
 
@@ -397,7 +397,7 @@ if "kinematics.projectile_launch_decomposition" in first_seg_families:
 
 No per-scenario functions. No legacy fallback paths.
 
-### `dynamics_laws.py` — force decomposition and summation
+#### `dynamics_laws.py` — force decomposition and summation
 
 #### Symbol convention for forces
 
