@@ -500,17 +500,20 @@ def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy, 
 # Inverse:  gy, phi → g     (g = gy / cos(phi),   guard: phi ≠ 90°)
 # Inverse:  gx, g → phi     (phi = asin(gx / g))
 # Inverse:  gy, g → phi     (phi = acos(gy / g))
+# Cross:    gx, gy → phi    (phi = atan(gx / gy),  guard: gy ≠ 0)
+# Cross:    gx, gy → g      (g = sqrt(gx² + gy²))
 ```
 
 Family: `inclined_plane.gravity_decomposition`.
 
 These are the only new rules needed to "unlock" the inclined coordinate system. Once `gx` and `gy` are derived, the existing dynamics rules (`friction_scalar_laws`, `newton_axis_laws`, `weight_magnitude_laws`) fire naturally using them as inputs.
 
-##### `inclined_normal_force_rules(start, end, body)` — 2 variants
+##### `inclined_normal_force_rules(start, end, body)` — 3 variants
 
 ```python
 # n = m·gy    (normal force from perpendicular equilibrium)
 # gy = n / m  (inverse)
+# m = n / gy  (mass from normal force and gy,  guard: gy ≠ 0)
 ```
 
 Family: `inclined_plane.normal_force`.
