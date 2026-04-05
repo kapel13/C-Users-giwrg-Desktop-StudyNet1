@@ -298,9 +298,13 @@ def _kinematics_1d_uniform(
     start: str, end: str, body: int,
     vel: str, disp: str,
 ) -> tuple[RuleVariant, ...]:
-    vel_ref  = state(vel, start, body)
-    disp_ref = segment(disp, start, end, body)
-    # uniform motion rules (s=v·t, v=s/t, t=s/v)
+    vel_start = state(vel, start, body)
+    vel_end   = state(vel, end, body)
+    disp_ref  = segment(disp, start, end, body)
+    # uniform motion rules:
+    # disp = vel_start · dt   (and 2 inverses)
+    # vel_end = vel_start     (constant velocity — needed so BFS can derive vel_end)
+    # vel_start = vel_end     (reverse)
 
 def kinematics_1d_const_accel_core_laws(start, end, body):
     return _kinematics_1d_const_accel(start, end, body, vel="vx", acc="ax", disp="dx")
@@ -488,7 +492,7 @@ The number of forces is determined at rule-generation time — `all_physics_rule
 
 ```python
 import re
-_FORCE_IDX = re.compile(r"^f[xy](\d+)\||^F(\d+)\|")
+_FORCE_IDX = re.compile(r"^f[xy](\d+)\||^F(\d+)\||^th_F(\d+)\|")
 
 def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
     all_keys = list(exercise.known.keys()) + [exercise.unknown]
@@ -499,7 +503,7 @@ def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
             continue
         m = _FORCE_IDX.match(key)
         if m:
-            indices.add(int(m.group(1) or m.group(2)))
+            indices.add(int(m.group(1) or m.group(2) or m.group(3)))
     return indices
 ```
 
@@ -515,7 +519,7 @@ v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` 
 
 #### `inclined_plane_laws.py` — NEW file (not in v2)
 
-Physics rules for motion on an inclined surface. All quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. If the body transitions to a flat surface in the next segment, `phi`, `gx`, `gy` are simply absent from that segment's rules.
+Physics rules for motion on an inclined surface. Most quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. Exception: `vs` (velocity along slope) is a **state quantity** (value at a phase checkpoint). If the body transitions to a flat surface in the next segment, `phi`, `gx`, `gy`, `as`, `ds` are simply absent from that segment's rules.
 
 ##### Symbol: `phi`
 
@@ -568,14 +572,17 @@ Family: `inclined_plane.normal_force`.
 
 This rule is new — it does not exist in v2. The existing `weight_y_laws` / `newton_axis_laws` compute `n = m·g` (flat surface assumption). On an inclined plane `n = m·gy ≠ m·g`. These two rule families must never both fire on the same segment — this is handled by tag exclusion: `inclined_plane` tag **excludes** the `dynamics.weight_y` family (which assumes flat surface).
 
-##### `inclined_path_geometry_rules(start, end, body)` — 3 variants
+##### `inclined_path_geometry_rules(start, end, body)` — 6 variants
 
 `ds` is the displacement **along the incline** (segment quantity). `dy` is the standard **vertical** drop (same meaning as everywhere else in the system). `dx` is the standard **horizontal** displacement (unchanged meaning).
 
 ```python
 # dy = ds·sin(phi)        (vertical drop from incline path length)
 # ds = dy / sin(phi)      (incline path length from vertical drop,  guard: phi ≠ 0°)
-# phi = asin(dy / ds)     (incline angle from geometry)
+# phi = asin(dy / ds)     (incline angle from dy/ds geometry)
+# dx = ds·cos(phi)        (horizontal displacement from incline path length)
+# ds = dx / cos(phi)      (incline path length from horizontal displacement, guard: phi ≠ 90°)
+# phi = acos(dx / ds)     (incline angle from dx/ds geometry)
 ```
 
 Family: `inclined_plane.path_geometry`.
@@ -997,7 +1004,13 @@ shared_accel_segs = [
     )
 ]
 if len(shared_accel_segs) >= 2:
-    rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
+    # Link ax for standard segments, as for inclined segments.
+    # Check by inspecting the first shared segment's families.
+    first_families = segment_rule_families.get(shared_accel_segs[0], set())
+    if "inclined_plane.kinematics_const_accel" in first_families:
+        rules += constant_segment_quantity_linking_rules("as", "kinematics.constant_acceleration_link_s", phase_ids, body)
+    else:
+        rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
 ```
 
 **Important**: `constant_acceleration_shared` must only be applied when the statement explicitly states that acceleration is constant across all relevant segments (e.g. "η επιτάχυνση παραμένει σταθερή"). A body that accelerates in one segment and decelerates in another has **different** `ax` values per segment — both segments get `constant_acceleration` individually but neither gets `constant_acceleration_shared`. The tag is not inferred from the physics; it is extracted directly from the statement. This is enforced at the prompt level (see `prompt_builder.py` spec).
@@ -1017,3 +1030,63 @@ If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, 
 ### OD-2: x-axis sign convention for inclined plane — RESOLVED
 
 **Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gx = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `as = gx - f/m`; for upward sliding (e.g. body pushed up), `as` is negative. The convention is stated once in the prompt and applied consistently.
+
+---
+
+## Open Decisions (new)
+
+### OD-3: Newton's 2nd law along the inclined slope — UNRESOLVED
+
+**Problem**: The current spec has no rule that connects `gx`, `f`, (and external slope-direction forces) to `as` via Newton's 2nd law. Without this, the solver cannot derive `as` from forces — it can only derive `as` kinematically (when `vs` and `dt` are both known). All dynamics problems on the inclined plane (e.g. "find acceleration given mass and angle") are unsolvable.
+
+The flat-surface pipeline is:
+```
+fnx = m·ax    (newton_axis_laws)
+fnx = fx1 + fx2 + ...    (collinear_force_sum_rules)
+```
+
+On the inclined plane we need the analogous:
+```
+fns = m·as    (newton along slope)
+fns = gx - f + ...    (net slope force sum)
+```
+
+**Options**:
+
+**(a) New `fns` quantity + two rule families**
+Introduce `fns` (net force along slope, analogous to `fnx`). Add:
+- `inclined_newton_laws`: `as = fns / m`, `fns = m·as`, `m = fns / as`
+- `inclined_slope_force_sum_rules`: `fns = gx - f` (rough, sliding down), `fns = gx + f` (rough, sliding up), `fns = gx` (no friction)
+
+Problem: friction direction (sign) depends on motion direction, which the solver doesn't know at rule-generation time. Must produce both variants and let BFS find the consistent one. Risk of false solutions.
+
+**(b) Direct `as` rules without intermediate `fns`**
+Skip `fns` entirely. Add rules directly:
+- `as = gx / m`  (no friction)
+- `as = (gx - f) / m`  (rough, downward sliding)
+- `as = (gx + f) / m`  (rough, upward sliding)
+With inverses for `gx`, `f`, `m` in each variant.
+
+Simpler, no new quantity. Same friction-direction ambiguity, same BFS strategy.
+
+**(c) Force friction direction via sign of `vs`**
+At rule-generation time, inspect whether `vs_start` is known and positive/negative, then decide which friction sign to use. Non-trivial: rule generation happens before the BFS, so the state isn't known yet.
+
+**Questions to decide**: Which option? How to handle the upward-vs-downward ambiguity for friction sign? Does Greek high-school scope ever have bodies on inclined planes moving upward (e.g. thrown up a slope)?
+
+---
+
+### OD-4: `correction_store.py` module placement — UNRESOLVED
+
+**Problem**: `correction_store.py` is placed in `llm_core/` (defined as "no physics knowledge"), but its `CorrectionExample` schema uses `regime_tags`, `phase_events`, and `phase_counts` — all physics-specific concepts. This violates the module boundary.
+
+**Options**:
+
+**(a) Move to `physics/ingestion/`**
+Honest about its scope. `llm_core` stays fully generic. Downside: if math module is added, it needs its own parallel correction store.
+
+**(b) Keep in `llm_core/` but make it generic**
+The store holds arbitrary `(key, wrong_output, correct_output)` triples. The key is an opaque `frozenset[str]`. Physics builds its own key externally and passes it in. The store knows nothing about what the key means.
+
+**(c) Keep as-is**
+Accept the leakage. `llm_core` is physics-only in practice until a second subject exists.
