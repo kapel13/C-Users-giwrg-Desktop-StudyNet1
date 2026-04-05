@@ -63,7 +63,7 @@ prototype_v3/
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
-│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, normal force, height-displacement
+│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, normal force, path_geometry
 │   │   │   └── policies.py
 │   │   ├── engine/
 │   │   └── ingestion/
@@ -294,14 +294,29 @@ def _kinematics_1d_const_accel(
     disp_ref  = segment(disp, start, end, body)
     # identical rule structure (v=v₀+at, s=v₀t+½at², v²=v₀²+2as, etc.)
 
+def _kinematics_1d_uniform(
+    start: str, end: str, body: int,
+    vel: str, disp: str,
+) -> tuple[RuleVariant, ...]:
+    vel_ref  = state(vel, start, body)
+    disp_ref = segment(disp, start, end, body)
+    # uniform motion rules (s=v·t, v=s/t, t=s/v)
+
 def kinematics_1d_const_accel_core_laws(start, end, body):
     return _kinematics_1d_const_accel(start, end, body, vel="vx", acc="ax", disp="dx")
 
+def kinematics_1d_uniform_core_laws(start, end, body):
+    return _kinematics_1d_uniform(start, end, body, vel="vx", disp="dx")
+
+# in inclined_plane_laws.py:
 def inclined_kinematics_const_accel_laws(start, end, body):
     return _kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")
+
+def inclined_kinematics_uniform_laws(start, end, body):
+    return _kinematics_1d_uniform(start, end, body, vel="vs", disp="ds")
 ```
 
-Same mathematical structure, different QuantityRef names. `inclined_kinematics_const_accel_laws` lives in `inclined_plane_laws.py` and is the kinematic law for motion along the inclined surface. `vs` (state), `as` (segment), `ds` (segment) are inclined-frame quantities — distinct from `vx`/`ax`/`dx` (standard horizontal frame).
+Same mathematical structure, different QuantityRef names. The inclined variants live in `inclined_plane_laws.py` and operate on the inclined-frame kinematic quantities: `vs` (state), `as` (segment), `ds` (segment) — distinct from `vx`/`ax`/`dx` (standard horizontal frame).
 
 The decomposition rules include **all 6 variants** (forward + inverse):
 
@@ -456,7 +471,7 @@ Analogous to `projectile_launch_decomposition_rules`. For force index `i`, gener
 
 Family: `dynamics.force_decomposition`.
 
-Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `_b{body}` suffix).
+Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `|b{body}` suffix).
 
 #### `collinear_force_sum_rules(force_indices, start, end, body)`
 
@@ -519,7 +534,7 @@ def incline_vs(phase: str, body: int) -> QuantityRef: ...                 # vs, 
 def incline_as(start: str, end: str, body: int) -> QuantityRef: ...       # as,  segment
 ```
 
-##### `inclined_gravity_decomposition_rules(start, end, body)` — 6 variants
+##### `inclined_gravity_decomposition_rules(start, end, body)` — 8 variants
 
 ```python
 # Forward:  g, phi → gx     (gx = g·sin(phi))
