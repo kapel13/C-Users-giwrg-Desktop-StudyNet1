@@ -279,6 +279,30 @@ Functions written in v3:
 - `kinematics_1d_uniform_core_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]`
 - etc.
 
+**Parametric refactor for inclined plane reuse:**
+
+Both `kinematics_1d_const_accel_core_laws` and `kinematics_1d_uniform_core_laws` delegate to private parametric helpers that accept quantity name arguments:
+
+```python
+def _kinematics_1d_const_accel(
+    start: str, end: str, body: int,
+    vel: str, acc: str, disp: str,
+) -> tuple[RuleVariant, ...]:
+    vel_start = state(vel, start, body)
+    vel_end   = state(vel, end, body)
+    acc_ref   = segment(acc, start, end, body)
+    disp_ref  = segment(disp, start, end, body)
+    # identical rule structure (v=v₀+at, s=v₀t+½at², v²=v₀²+2as, etc.)
+
+def kinematics_1d_const_accel_core_laws(start, end, body):
+    return _kinematics_1d_const_accel(start, end, body, vel="vx", acc="ax", disp="dx")
+
+def inclined_kinematics_const_accel_laws(start, end, body):
+    return _kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")
+```
+
+Same mathematical structure, different QuantityRef names. `inclined_kinematics_const_accel_laws` lives in `inclined_plane_laws.py` and is the kinematic law for motion along the inclined surface. `vs` (state), `as` (segment), `ds` (segment) are inclined-frame quantities — distinct from `vx`/`ax`/`dx` (standard horizontal frame).
+
 The decomposition rules include **all 6 variants** (forward + inverse):
 
 ```python
@@ -488,8 +512,11 @@ The LLM may receive `θ` or `φ` from the teacher — the canonicalizer maps bot
 
 ```python
 def incline_angle(start: str, end: str, body: int) -> QuantityRef: ...   # phi, segment
-def incline_gx(start: str, end: str, body: int) -> QuantityRef: ...       # gx, segment
-def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy, segment
+def incline_gx(start: str, end: str, body: int) -> QuantityRef: ...       # gx,  segment
+def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy,  segment
+def incline_ds(start: str, end: str, body: int) -> QuantityRef: ...       # ds,  segment
+def incline_vs(phase: str, body: int) -> QuantityRef: ...                 # vs,  state
+def incline_as(start: str, end: str, body: int) -> QuantityRef: ...       # as,  segment
 ```
 
 ##### `inclined_gravity_decomposition_rules(start, end, body)` — 6 variants
@@ -526,17 +553,36 @@ Family: `inclined_plane.normal_force`.
 
 This rule is new — it does not exist in v2. The existing `weight_y_laws` / `newton_axis_laws` compute `n = m·g` (flat surface assumption). On an inclined plane `n = m·gy ≠ m·g`. These two rule families must never both fire on the same segment — this is handled by tag exclusion: `inclined_plane` tag **excludes** the `dynamics.weight_y` family (which assumes flat surface).
 
-##### `inclined_height_displacement_rules(start, end, body)` — 3 variants
+##### `inclined_path_geometry_rules(start, end, body)` — 3 variants
+
+`ds` is the displacement **along the incline** (segment quantity). `dy` is the standard **vertical** drop (same meaning as everywhere else in the system). `dx` is the standard **horizontal** displacement (unchanged meaning).
 
 ```python
-# dy = dx·sin(phi)        (vertical drop from path length along incline)
-# dx = dy / sin(phi)      (path length from vertical drop,  guard: phi ≠ 0°)
-# phi = asin(dy / dx)     (incline angle from geometry)
+# dy = ds·sin(phi)        (vertical drop from incline path length)
+# ds = dy / sin(phi)      (incline path length from vertical drop,  guard: phi ≠ 0°)
+# phi = asin(dy / ds)     (incline angle from geometry)
 ```
 
-Family: `inclined_plane.height_displacement`.
+Family: `inclined_plane.path_geometry`.
 
-`dy` here is the **vertical** displacement (state `y` difference, used by energy conservation). `dx` is the displacement **along the incline** (the kinematic segment displacement). This rule is the bridge between the inclined coordinate system and the standard vertical height used by `energy.gravity_conservation`.
+`dy` and `dx` retain their standard meanings. `ds` is the new quantity that bridges the inclined kinematic frame to the standard axes. `energy.gravity_conservation` uses `y` state quantities (vertical) — the solver derives `dy = y_end - y_start` through structural composition, then reaches `ds` via this rule.
+
+##### `inclined_kinematics_const_accel_laws(start, end, body)`
+
+Delegates to `_kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")` from `core_laws.py`. Produces the same rule variants as `kinematics_1d_const_accel_core_laws` but scoped to `vs`/`as`/`ds`:
+
+- `vs_end = vs_start + as·dt`
+- `ds = vs_start·dt + ½·as·dt²`
+- `vs_end² = vs_start² + 2·as·ds`
+- etc. (full set of solve variants)
+
+Family: `inclined_plane.kinematics_const_accel`.
+
+##### `inclined_kinematics_uniform_laws(start, end, body)`
+
+Delegates to `_kinematics_1d_uniform(start, end, body, vel="vs", disp="ds")`. For uniform motion along the incline (`as = 0`).
+
+Family: `inclined_plane.kinematics_uniform`.
 
 ##### Integration with `all_physics_rules()`
 
@@ -545,17 +591,19 @@ When `inclined_plane` is in the segment's rule families, `all_physics_rules` cal
 ```python
 rules += inclined_gravity_decomposition_rules(start, end, body)
 rules += inclined_normal_force_rules(start, end, body)
-rules += inclined_height_displacement_rules(start, end, body)
+rules += inclined_path_geometry_rules(start, end, body)
+rules += inclined_kinematics_const_accel_laws(start, end, body)   # if const_accel in families
+rules += inclined_kinematics_uniform_laws(start, end, body)        # if uniform_velocity in families
 ```
 
-The segment also carries `constant_acceleration` or `uniform_velocity` tags which activate the existing kinematic rules along x. No kinematic rules are added by `inclined_plane` itself.
+The `inclined_plane` tag excludes the standard horizontal kinematic families so that `vx`/`ax`/`dx` rules do not fire in inclined segments (see `regime_rule_registry.py`).
 
 ##### What does NOT change
 
 - BFS engine: unchanged
 - `ParsedExercise` / `BodyTimeline`: unchanged
 - `encounter_rules.py`: unchanged
-- Events (`events.py`): no new events. Inclined plane boundaries are plain phase checkpoints. Exception: a body leaving an incline and becoming a projectile uses the existing `HORIZ_LAUNCH` event at the exit phase — this is a future compound scenario, not part of the basic inclined plane spec.
+- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the exit phase, linking rules `vx_exit = vs_exit·cos(phi)`, `vy_exit = ∓vs_exit·sin(phi)` will be added as a future event or structural rule.
 
 ---
 
@@ -591,10 +639,17 @@ Kept from v2 with one removal and one addition:
     includes=frozenset({
         "inclined_plane.gravity_decomposition",
         "inclined_plane.normal_force",
-        "inclined_plane.height_displacement",
+        "inclined_plane.path_geometry",
+        "inclined_plane.kinematics_const_accel",
+        "inclined_plane.kinematics_uniform",
     }),
     excludes=frozenset({
-        "dynamics.weight_y",   # flat-surface normal force (n=m·g) must not fire on inclined segments
+        "dynamics.weight_y",          # flat-surface n=m·g must not fire on inclined segments
+        "kinematics.velocity_x",      # horizontal vx/ax/dx laws must not fire — inclined uses vs/as/ds
+        "kinematics.displacement_x",
+        "kinematics.v_squared_x",
+        "kinematics.avg_velocity_x",
+        "kinematics.uniform_dx",
     }),
 ),
 ```
@@ -672,8 +727,8 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - **Static bodies always get 2 phases.** A body in force equilibrium (even with no motion, no time) must be modelled with 2 phases and a segment regime. The first phase is the initial state, the second is the analysis state. Example: a 5kg block resting on a surface → `phases=["rest_0", "rest_1"]`, `segment_regimes=[{from_phase: "rest_0", to_phase: "rest_1", tags: ["contact", "no_friction"]}]`. The `dt` quantity is irrelevant and will never be requested. Single-phase bodies are reserved exclusively for reference/anchor bodies (positional origin only, no force analysis).
 - **Inclined plane identification.** Greek terms: `"κεκλιμένο επίπεδο"`, `"κεκλιμένη επιφάνεια"` → tag `inclined_plane` on the segment. Combined with `rough_surface` if friction is present, `no_friction` if smooth, plus `constant_acceleration` or `uniform_velocity` depending on the motion.
 - **Inclined plane angle is `phi`, always a segment quantity.** The angle of the inclined surface (γωνία κλίσης / γωνία κεκλιμένου) is output as `phi` regardless of the symbol used in the statement (`θ`, `φ`, `α`). It is a segment given: `phi|start|end|b1`. Never output it as `th` (which is reserved for the projectile velocity angle) and never as a body_constant (since `phi` can change if the body transitions to a different surface).
-- **Inclined plane coordinate system: x along the incline, y perpendicular.** The x-axis points up the incline (positive direction). Displacement `dx` is along the incline. Displacement `dy` (vertical height difference) is a separate quantity connected to `dx` via the structural rule `dy = dx·sin(phi)`. Do NOT output `dx` as a vertical displacement. Do NOT conflate `dy` (vertical) with `dx` (along incline).
-- **Height on inclined plane.** If the statement gives a height `h`, output it as `y` state quantity at the relevant phase (vertical height, standard axes). The solver derives the path length `dx` from `dy` and `phi` via `inclined_plane.height_displacement`. Do NOT manually compute `dx = h/sin(phi)` in the extraction.
+- **Inclined plane coordinate system: positive direction = down the incline.** The inclined frame uses `vs` (velocity along slope), `as` (acceleration along slope), `ds` (displacement along slope) — NOT `vx`/`ax`/`dx` which remain reserved for the standard horizontal frame. `dy` and `dx` retain their standard meanings (vertical and horizontal respectively). `ds` is the new quantity: path length along the inclined surface. Convention: positive `ds` and `vs` point **down the incline** — a body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises.
+- **Height on inclined plane.** If the statement gives a height `h`, output it as `y` state quantity at the relevant phase (vertical height, standard axes). The solver derives `ds` from `dy` and `phi` via `inclined_plane.path_geometry`. Do NOT manually compute `ds = h/sin(phi)` in the extraction.
 - **`constant_acceleration_shared` only with explicit statement evidence.** Apply this tag to a segment only when the statement explicitly says the acceleration does not change across multiple segments (e.g. "η επιτάχυνση παραμένει σταθερή σε όλη τη διαδρομή"). A body that accelerates in one segment and decelerates in another has different `ax` per segment — use `constant_acceleration` on each individually. Never infer `constant_acceleration_shared` from kinematics alone.
 
 #### `scoped_quantity_builder.py` — v3 changes
@@ -910,7 +965,7 @@ The distinction is enforced at the prompt level, not the validator (see `prompt_
 
 Two categories:
 
-- **Consecutive-only**: kinematic rules (`kinematics_1d_const_accel_core_laws`, `kinematics_1d_uniform_core_laws`, `projectile_vertical_motion_laws`, `projectile_horizontal_motion_laws`). Generated only for `(phase_ids[i], phase_ids[i+1])` pairs. Reason: these laws hold between adjacent states; applying them across a regime change is physically wrong.
+- **Consecutive-only**: kinematic rules (`kinematics_1d_const_accel_core_laws`, `kinematics_1d_uniform_core_laws`, `inclined_kinematics_const_accel_laws`, `inclined_kinematics_uniform_laws`, `projectile_vertical_motion_laws`, `projectile_horizontal_motion_laws`). Generated only for `(phase_ids[i], phase_ids[i+1])` pairs. Reason: these laws hold between adjacent states; applying them across a regime change is physically wrong.
 
 - **All-pairs spanning**: `projectile_gravity_energy_laws` and `structural_segment_composition_rules`. Generated for all `(phase_ids[i], phase_ids[j])` pairs where `j > i`. Reason: energy conservation and structural displacement composition are valid across multiple segments. A student may legitimately apply energy conservation from launch directly to impact without going through apex.
 
@@ -940,29 +995,10 @@ If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, 
 
 ## Open Decisions
 
-### OD-1: `dy` naming in inclined plane — OPEN
+### OD-1: `dy` naming in inclined plane — RESOLVED
 
-The architecture uses `dy` in two conflicting senses:
+`dy` retains its standard meaning throughout the system: **vertical displacement** (segment quantity, standard axes). There is no conflict: the inclined frame introduces `ds` (displacement along slope) as the kinematic displacement quantity, and `dy` is the geometric bridge to the vertical axis. The "perpendicular y" of the inclined frame is never a named quantity in this system — a body on the surface has zero perpendicular displacement by definition, so no rule ever produces or consumes it.
 
-- In the **inclined coordinate system** (x along incline, y perpendicular): `dy` = perpendicular displacement = 0 for a body staying on the surface.
-- In `inclined_height_displacement_rules`: `dy` = **vertical** drop, used to bridge to `energy.gravity_conservation`.
+### OD-2: x-axis sign convention for inclined plane — RESOLVED
 
-These two `dy` cannot be the same QuantityRef. Options:
-
-- **A**: Use `dy_v` (or `h`) for vertical drop and keep `dy` for the inclined-frame perpendicular displacement.
-- **B**: Since `dy` in the inclined frame is always 0 (and therefore never an interesting quantity), reuse `dy` to mean vertical drop in the inclined plane context — document the convention explicitly.
-- **C**: Introduce a dedicated `h` quantity (vertical height difference) separate from all `dy` conventions.
-
-Decision needed before implementing `inclined_plane_laws.py`.
-
-### OD-2: x-axis sign convention for inclined plane — OPEN
-
-The prompt currently says "The x-axis points up the incline (positive direction)". This means a body sliding **down** has negative `dx` and negative `ax` — which is physically correct but counterintuitive for students who expect positive values for a downward slide.
-
-Greek textbooks typically define positive x as the direction of motion. Options:
-
-- **A**: x positive = up the incline (standard physics convention, signs are always correct).
-- **B**: x positive = direction of motion (student-friendly, but requires the LLM to know the direction of motion before assigning the axis — fragile).
-- **C**: No fixed convention — the LLM chooses based on the exercise, and the sign of `ax`, `dx` in `known` reflects the choice.
-
-Decision needed before writing prompt examples for inclined plane.
+**Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gx = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `as = gx - f/m`; for upward sliding (e.g. body pushed up), `as` is negative. The convention is stated once in the prompt and applied consistently.
