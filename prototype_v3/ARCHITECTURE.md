@@ -258,11 +258,9 @@ def parse_structured(
 ) -> BaseModel: ...
 ```
 
-**`correction_store.py`** — stores and retrieves LLM correction examples. Lookup key is a 3-tuple of (all regime tags, sorted per-body phase counts, all phase event names). Returns correction pairs `(raw_text, corrected_json)`.
+**`correction_store.py`** — generic correction lookup store. Holds `(key: frozenset[str], wrong: str, correct: str)` triples. The key is an opaque `frozenset[str]` — the store does not know or care what the key represents. Returns correction pairs for exact key match; no subject-specific logic here.
 
-Why regime tags drive the key: two exercises with the same regime tags share the same physical vocabulary and are likely to share the same LLM error patterns. v2 used `scenario_id` as key, which prevented reuse across structurally similar exercises. Phase counts and events are added to the key to further distinguish exercises with the same tags but different structure.
-
-Caveat: exercises with similar but not identical keys may receive inapplicable corrections. The fallback (tags-only) trades precision for recall.
+Physics-specific key construction (`regime_tags + phase_counts + phase_events → frozenset[str]`) and the `CorrectionExample` dataclass live in `physics/ingestion/correction_store.py`, which wraps this generic store. See OD-4 for the full resolution.
 
 ### `subject_modules/physics/domain/`
 
@@ -761,8 +759,8 @@ Kept from v2 with one removal and one addition:
 | Rough incline, accelerating | `inclined_plane`, `rough_surface`, `constant_acceleration` |
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
-- `TAG_RULE_EFFECTS` — extended with `inclined_plane` (see above)
-- `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`
+- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up` (see above)
+- `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
@@ -871,9 +869,9 @@ Parses the raw OpenAI API response into a `ParsedExercise`. With structured outp
 
 #### `correction_store.py`
 
-Stores and retrieves LLM correction examples. `scenario_id` is never used.
+Physics-specific wrapper over `llm_core/correction_store.py`. `scenario_id` is never used. See OD-4 for the module-placement decision.
 
-`CorrectionExample` schema:
+`CorrectionExample` schema (physics layer only):
 ```python
 @dataclass(frozen=True)
 class CorrectionExample:
@@ -886,16 +884,9 @@ class CorrectionExample:
     phase_events: tuple[str, ...]         # all event names across all body timelines, sorted
 ```
 
-Lookup key (built from `ParsedExercise`):
-```python
-(
-    frozenset(tag for t in exercise.body_timelines for seg in t.segment_regimes for tag in seg.tags),
-    tuple(sorted(len(t.phases) for t in exercise.body_timelines)),
-    frozenset(ev for t in exercise.body_timelines for ev in t.phase_events.values()),
-)
-```
+`build_lookup_key(exercise: ParsedExercise) -> frozenset[str]` — encodes regime tags, sorted phase counts, and phase event names into an opaque `frozenset[str]` for the generic store.
 
-Fallback: if no exact match exists, retry with the first element only (`frozenset(all_tags)`).
+`query(exercise: ParsedExercise) -> list[CorrectionExample]` — calls `build_lookup_key`, queries the generic store. Fallback: if no exact match, retries with tags-only key (`frozenset(all_tags)`).
 
 #### `ingest_exercise_statement` use case — orchestration
 
@@ -1106,64 +1097,59 @@ If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, 
 
 ### OD-2: x-axis sign convention for inclined plane — RESOLVED
 
-**Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gx = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `as = gx - f/m`; for upward sliding (e.g. body pushed up), `as` is negative. The convention is stated once in the prompt and applied consistently.
+**Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gs = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `as = gs - f/m`; for upward sliding (e.g. body pushed up), `as` is negative. The convention is stated once in the prompt and applied consistently.
 
 ---
 
 ## Open Decisions (new)
 
-### OD-3: Newton's 2nd law along the inclined slope — UNRESOLVED
+### OD-3: Newton's 2nd law along the inclined slope — RESOLVED
 
-**Problem**: The current spec has no rule that connects `gx`, `f`, (and external slope-direction forces) to `as` via Newton's 2nd law. Without this, the solver cannot derive `as` from forces — it can only derive `as` kinematically (when `vs` and `dt` are both known). All dynamics problems on the inclined plane (e.g. "find acceleration given mass and angle") are unsolvable.
+**Decision**: Option (a) — introduce `fns` and `fnn` as dedicated net-force quantities, mirroring the flat-surface `fnx`/`fny` system. Friction direction is encoded via motion-direction tags (`sliding_down`, `sliding_up`) extracted by the LLM, not inferred at solve time.
 
-The flat-surface pipeline is:
+**What was introduced:**
+
+- `fns` (segment quantity) — net force along the slope. Analogous to `fnx`. Used in `inclined_plane.newton_slope` and `inclined_plane.slope_force_sum`.
+- `fnn` (segment quantity) — net force perpendicular to slope. Analogous to `fny`. Used in `inclined_plane.perp_force_sum`, `inclined_plane.perp_equilibrium`, and `inclined_plane.newton_perp`.
+- `fs_friction` (segment quantity, signed) — friction's slope-axis component. Sign determined by motion-direction tag:
+  - `sliding_down` tag → `fs_friction = -f` (friction acts up the slope, opposing downward motion)
+  - `sliding_up` tag → `fs_friction = +f` (friction acts down the slope, opposing upward motion)
+
+**Rule families added:**
+
 ```
-fnx = m·ax    (newton_axis_laws)
-fnx = fx1 + fx2 + ...    (collinear_force_sum_rules)
+inclined_plane.newton_slope:      fns = m·as  (+ inverses)
+inclined_plane.slope_force_sum:   fns = gs + fs_friction + fs1 + ...  (dynamic, not hardcoded)
+inclined_plane.fs_friction_down:  fs_friction = -f  (+ inverse)       [gated by sliding_down tag]
+inclined_plane.fs_friction_up:    fs_friction = +f  (+ inverse)       [gated by sliding_up tag]
+inclined_plane.perp_force_sum:    fnn = gn - n + fnn_ext1 + ...       (replaces n = m·gn shortcut)
+inclined_plane.perp_equilibrium:  fnn = 0                             (body stays on surface)
+inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 ```
 
-On the inclined plane we need the analogous:
-```
-fns = m·as    (newton along slope)
-fns = gx - f + ...    (net slope force sum)
-```
+**Friction ambiguity resolved** by LLM extraction: the LLM reads the problem statement and outputs `sliding_down` or `sliding_up` as a regime tag on the segment. These are mutually exclusive. When neither is present (e.g. `no_friction` segment), `fs_friction` is absent from `slope_force_sum` and irrelevant.
 
-**Options**:
+**Normal force derivation**: `n = m·gn` shortcut removed. The solver now derives `n` naturally from `fnn = 0` (perp equilibrium) + `fnn = gn - n + external_perp` (perp force sum). This generalises correctly when external vertical forces are present.
 
-**(a) New `fns` quantity + two rule families**
-Introduce `fns` (net force along slope, analogous to `fnx`). Add:
-- `inclined_newton_laws`: `as = fns / m`, `fns = m·as`, `m = fns / as`
-- `inclined_slope_force_sum_rules`: `fns = gx - f` (rough, sliding down), `fns = gx + f` (rough, sliding up), `fns = gx` (no friction)
+**Flat surface analogue noted as known limitation**: `weight_y_laws` on flat surfaces still hardcodes `n = m·g`, which has the same structural flaw (breaks when external vertical forces act). Flagged but not fixed in this version.
 
-Problem: friction direction (sign) depends on motion direction, which the solver doesn't know at rule-generation time. Must produce both variants and let BFS find the consistent one. Risk of false solutions.
-
-**(b) Direct `as` rules without intermediate `fns`**
-Skip `fns` entirely. Add rules directly:
-- `as = gx / m`  (no friction)
-- `as = (gx - f) / m`  (rough, downward sliding)
-- `as = (gx + f) / m`  (rough, upward sliding)
-With inverses for `gx`, `f`, `m` in each variant.
-
-Simpler, no new quantity. Same friction-direction ambiguity, same BFS strategy.
-
-**(c) Force friction direction via sign of `vs`**
-At rule-generation time, inspect whether `vs_start` is known and positive/negative, then decide which friction sign to use. Non-trivial: rule generation happens before the BFS, so the state isn't known yet.
-
-**Questions to decide**: Which option? How to handle the upward-vs-downward ambiguity for friction sign? Does Greek high-school scope ever have bodies on inclined planes moving upward (e.g. thrown up a slope)?
+**`sliding_down` and `sliding_up` added to `KNOWN_REGIME_TAGS` and `TAG_RULE_EFFECTS`** (see `regime_rule_registry.py` section).
 
 ---
 
-### OD-4: `correction_store.py` module placement — UNRESOLVED
+### OD-4: `correction_store.py` module placement — RESOLVED
 
-**Problem**: `correction_store.py` is placed in `llm_core/` (defined as "no physics knowledge"), but its `CorrectionExample` schema uses `regime_tags`, `phase_events`, and `phase_counts` — all physics-specific concepts. This violates the module boundary.
+**Decision**: Option (b) — split into a generic store in `llm_core/` and a physics-specific wrapper in `physics/ingestion/`.
 
-**Options**:
+**`llm_core/correction_store.py`** (generic, no physics knowledge):
+- Holds `(key: frozenset[str], wrong: str, correct: str)` triples.
+- The key is an opaque `frozenset[str]`. The store does not interpret it.
+- Exposes `lookup(key: frozenset[str]) -> list[tuple[str, str]]` and `store(key, wrong, correct)`.
+- No concept of exercises, regimes, phases, or events.
 
-**(a) Move to `physics/ingestion/`**
-Honest about its scope. `llm_core` stays fully generic. Downside: if math module is added, it needs its own parallel correction store.
+**`physics/ingestion/correction_store.py`** (physics-specific wrapper):
+- Defines `CorrectionExample` dataclass: `regime_tags`, `phase_events`, `phase_counts`, `statement`, `wrong_output`, `correct_output`, `correction_reason`.
+- Defines `build_lookup_key(exercise: ParsedExercise) -> frozenset[str]` — builds the opaque key from regime tags + sorted phase counts + phase event names.
+- Wraps the generic store: `query(exercise: ParsedExercise) -> list[CorrectionExample]` calls `build_lookup_key`, then delegates to the generic store. Falls back to tags-only key if no exact match.
 
-**(b) Keep in `llm_core/` but make it generic**
-The store holds arbitrary `(key, wrong_output, correct_output)` triples. The key is an opaque `frozenset[str]`. Physics builds its own key externally and passes it in. The store knows nothing about what the key means.
-
-**(c) Keep as-is**
-Accept the leakage. `llm_core` is physics-only in practice until a second subject exists.
+**Rationale**: `llm_core` stays fully generic and reusable for a future math module. Physics-specific key construction and `CorrectionExample` schema live entirely in the physics layer. The generic store is a pure key→value lookup with no subject awareness.
