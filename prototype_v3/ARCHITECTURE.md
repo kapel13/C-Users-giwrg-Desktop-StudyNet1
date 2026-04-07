@@ -63,7 +63,7 @@ prototype_v3/
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
-│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, normal force, path_geometry
+│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, slope+perp force system, path_geometry
 │   │   │   └── policies.py
 │   │   ├── engine/
 │   │   └── ingestion/
@@ -567,6 +567,8 @@ The old `inclined_normal_force_rules` shortcut (`n = m·gn`) is replaced by a pr
 
 **`inclined_plane.perp_force_sum`** — sums all perpendicular components (analogous to `inclined_plane.slope_force_sum`):
 
+Positive direction for the perpendicular axis = **into the surface** (same orientation as `gn`). Under this convention `gn > 0` (gravity pushes body into surface) and `n < 0` (normal force pushes body away from surface), giving:
+
 ```python
 # fnn = gn - n + fnn_ext1 + fnn_ext2 + ...
 # (dynamic sum; number of external perp components determined at rule-generation time)
@@ -756,7 +758,8 @@ Kept from v2 with one removal and one addition:
 | Scenario | Tags on segment |
 |---|---|
 | Smooth incline, accelerating | `inclined_plane`, `no_friction`, `constant_acceleration` |
-| Rough incline, accelerating | `inclined_plane`, `rough_surface`, `constant_acceleration` |
+| Rough incline, accelerating down | `inclined_plane`, `rough_surface`, `constant_acceleration`, `sliding_down` |
+| Rough incline, accelerating up  | `inclined_plane`, `rough_surface`, `constant_acceleration`, `sliding_up` |
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
 - `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up` (see above)
@@ -824,6 +827,7 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - **Static bodies always get 2 phases.** A body in force equilibrium (even with no motion, no time) must be modelled with 2 phases and a segment regime. The first phase is the initial state, the second is the analysis state. Example: a 5kg block resting on a surface → `phases=["rest_0", "rest_1"]`, `segment_regimes=[{from_phase: "rest_0", to_phase: "rest_1", tags: ["contact", "no_friction"]}]`. The `dt` quantity is irrelevant and will never be requested. Single-phase bodies are reserved exclusively for reference/anchor bodies (positional origin only, no force analysis).
 - **Inclined plane identification.** Greek terms: `"κεκλιμένο επίπεδο"`, `"κεκλιμένη επιφάνεια"` → tag `inclined_plane` on the segment. Combined with `rough_surface` if friction is present, `no_friction` if smooth, plus `constant_acceleration` or `uniform_velocity` depending on the motion.
 - **Inclined plane angle is `phi`, always a segment quantity.** The angle of the inclined surface (γωνία κλίσης / γωνία κεκλιμένου) is output as `phi` regardless of the symbol used in the statement (`θ`, `φ`, `α`). It is a segment given: `phi|start|end|b1`. Never output it as `th` (which is reserved for the projectile velocity angle) and never as a body_constant (since `phi` can change if the body transitions to a different surface).
+- **Inclined plane motion direction tags.** For rough inclined segments, also output `sliding_down` if the body moves down the slope, or `sliding_up` if it moves up. These tags determine the sign of friction in the force sum — without one of them, friction has no effect on `as`. For smooth (`no_friction`) segments, omit both. Examples: "σώμα αφήνεται από ηρεμία σε κεκλιμένο" → `sliding_down`; "σώμα εκτοξεύεται ανηφορικά" → `sliding_up`.
 - **Inclined plane coordinate system: positive direction = down the incline.** The inclined frame uses `vs` (velocity along slope), `as` (acceleration along slope), `ds` (displacement along slope) — NOT `vx`/`ax`/`dx` which remain reserved for the standard horizontal frame. `dy` and `dx` retain their standard meanings (vertical and horizontal respectively). `ds` is the new quantity: path length along the inclined surface. Convention: positive `ds` and `vs` point **down the incline** — a body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises.
 - **Height on inclined plane.** If the statement gives a height `h`, output it as `y` state quantity at the relevant phase (vertical height, standard axes). The solver derives `ds` from `dy` and `phi` via `inclined_plane.path_geometry`. Do NOT manually compute `ds = h/sin(phi)` in the extraction.
 - **`constant_acceleration_shared` only with explicit statement evidence.** Apply this tag to a segment only when the statement explicitly says the acceleration does not change across multiple segments (e.g. "η επιτάχυνση παραμένει σταθερή σε όλη τη διαδρομή"). A body that accelerates in one segment and decelerates in another has different `ax` per segment — use `constant_acceleration` on each individually. Never infer `constant_acceleration_shared` from kinematics alone.
@@ -1097,7 +1101,7 @@ If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, 
 
 ### OD-2: x-axis sign convention for inclined plane — RESOLVED
 
-**Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gs = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `as = gs - f/m`; for upward sliding (e.g. body pushed up), `as` is negative. The convention is stated once in the prompt and applied consistently.
+**Positive = down the incline** (fixed convention). A body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises (sliding down = positive motion). `gs = g·sin(phi)` is always positive. Friction opposes motion: for downward sliding, `fs_friction = -f` → `fns = gs - f` → `as = fns/m > 0`; for upward sliding, `fs_friction = +f` → `fns = gs + f` → `as = fns/m > 0` (deceleration in the upward direction). The convention is stated once in the prompt and applied consistently.
 
 ---
 
@@ -1153,3 +1157,42 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 - Wraps the generic store: `query(exercise: ParsedExercise) -> list[CorrectionExample]` calls `build_lookup_key`, then delegates to the generic store. Falls back to tags-only key if no exact match.
 
 **Rationale**: `llm_core` stays fully generic and reusable for a future math module. Physics-specific key construction and `CorrectionExample` schema live entirely in the physics layer. The generic store is a pure key→value lookup with no subject awareness.
+
+---
+
+### OD-5: Inclined kinematics gating — UNRESOLVED
+
+**Problem**: `inclined_plane.kinematics_const_accel` and `inclined_plane.kinematics_uniform` are both in `inclined_plane` TAG includes, so they are **always both active** for any inclined segment regardless of whether the motion is accelerating or uniform. The integration block comments `# if const_accel in families` / `# if uniform_velocity in families` are misleading — the check always passes.
+
+This means for a `uniform_velocity` inclined segment, the const_accel kinematic rules also fire (producing rules like `vs_end = vs_start + as·dt`). In practice these don't break because `as = 0` makes them consistent with uniform motion, but they add noise and are semantically wrong.
+
+**Options**:
+
+**(a) Move kinematics families out of `inclined_plane` includes; gate via `constant_acceleration`/`uniform_velocity` tags**
+`constant_acceleration` tag includes `inclined_plane.kinematics_const_accel` (natural gating: `as`/`ds` don't exist on flat segments so the rule won't fire there).
+`uniform_velocity` tag includes `inclined_plane.kinematics_uniform`.
+`inclined_plane` includes neither.
+
+**(b) Keep in `inclined_plane` includes; accept the overlap**
+Both families always fire. On uniform segments, const_accel rules produce valid (if redundant) results because `as = 0`. Simple, no changes to tag structure.
+
+---
+
+### OD-6: External force decomposition to slope frame — UNRESOLVED
+
+**Problem**: `inclined_plane.slope_force_sum` references `fs1`, `fs2`, ... (external slope-direction force components) and `inclined_plane.perp_force_sum` references `fnn_ext1`, ... (external perp components). But there are no rules that decompose an external force `F1`/`th_F1` into its slope-frame components `fs1`/`fnn_ext1`. `force_decomposition_rules` only gives horizontal/vertical components `fx1`/`fy1`.
+
+In Greek high school physics, external forces on inclined planes are typically applied along the slope (parallel to surface). In this case the LLM can output `fs1` directly as a segment given and there is no gap.
+
+**Problem arises when**: a force is applied at an arbitrary angle (e.g. horizontal push on a body on an incline). Then `fx1`, `fy1` are known but `fs1`/`fnn_ext1` need to be derived.
+
+**Options**:
+
+**(a) Add `inclined_frame_force_decomposition_rules(i, phi, start, end, body)`**
+New rule family: given `fx1`, `fy1`, `phi` → derive `fs1 = fx1·cos(phi) + fy1·sin(phi)` and `fnn_ext1 = -fx1·sin(phi) + fy1·cos(phi)`. Plus inverses.
+
+**(b) Scope to Greek high school: only forces along the slope or perpendicular to slope appear**
+No decomposition rules needed. LLM always outputs slope-direction forces as `fs1` directly. Horizontal/arbitrary angle forces are out of scope for now.
+
+**(c) Rely on existing `fx1`/`fy1` + geometry rules**
+Don't add new decomposition rules. If needed, the solver can chain through `fx1`/`fy1` + `dx`/`dy` geometry. Accept the gap for now.
