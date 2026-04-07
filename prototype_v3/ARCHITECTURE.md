@@ -519,7 +519,7 @@ v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` 
 
 #### `inclined_plane_laws.py` — NEW file (not in v2)
 
-Physics rules for motion on an inclined surface. Most quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. Exception: `vs` (velocity along slope) is a **state quantity** (value at a phase checkpoint). If the body transitions to a flat surface in the next segment, `phi`, `gx`, `gy`, `as`, `ds` are simply absent from that segment's rules.
+Physics rules for motion on an inclined surface. Most quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. Exception: `vs` (velocity along slope) is a **state quantity** (value at a phase checkpoint). If the body transitions to a flat surface in the next segment, `phi`, `gs`, `gn`, `as`, `ds` are simply absent from that segment's rules.
 
 ##### Symbol: `phi`
 
@@ -530,47 +530,103 @@ The LLM may receive `θ` or `φ` from the teacher — the canonicalizer maps bot
 ##### New quantities in `quantities.py`
 
 ```python
-def incline_angle(start: str, end: str, body: int) -> QuantityRef: ...   # phi, segment
-def incline_gx(start: str, end: str, body: int) -> QuantityRef: ...       # gx,  segment
-def incline_gy(start: str, end: str, body: int) -> QuantityRef: ...       # gy,  segment
-def incline_ds(start: str, end: str, body: int) -> QuantityRef: ...       # ds,  segment
-def incline_vs(phase: str, body: int) -> QuantityRef: ...                 # vs,  state
-def incline_as(start: str, end: str, body: int) -> QuantityRef: ...       # as,  segment
+def incline_angle(start: str, end: str, body: int) -> QuantityRef: ...        # phi,         segment
+def incline_gs(start: str, end: str, body: int) -> QuantityRef: ...           # gs,          segment  (gravity along slope)
+def incline_gn(start: str, end: str, body: int) -> QuantityRef: ...           # gn,          segment  (gravity perpendicular to slope)
+def incline_ds(start: str, end: str, body: int) -> QuantityRef: ...           # ds,          segment
+def incline_vs(phase: str, body: int) -> QuantityRef: ...                     # vs,          state
+def incline_as(start: str, end: str, body: int) -> QuantityRef: ...           # as,          segment
+def incline_fns(start: str, end: str, body: int) -> QuantityRef: ...          # fns,         segment  (net slope force)
+def incline_fnn(start: str, end: str, body: int) -> QuantityRef: ...          # fnn,         segment  (net perpendicular force)
+def incline_fs_friction(start: str, end: str, body: int) -> QuantityRef: ...  # fs_friction, segment  (friction's slope component, signed)
 ```
 
 ##### `inclined_gravity_decomposition_rules(start, end, body)` — 8 variants
 
 ```python
-# Forward:  g, phi → gx     (gx = g·sin(phi))
-# Forward:  g, phi → gy     (gy = g·cos(phi))
-# Inverse:  gx, phi → g     (g = gx / sin(phi),   guard: phi ≠ 0°)
-# Inverse:  gy, phi → g     (g = gy / cos(phi),   guard: phi ≠ 90°)
-# Inverse:  gx, g → phi     (phi = asin(gx / g))
-# Inverse:  gy, g → phi     (phi = acos(gy / g))
-# Cross:    gx, gy → phi    (phi = atan(gx / gy),  guard: gy ≠ 0)
-# Cross:    gx, gy → g      (g = sqrt(gx² + gy²))
+# Forward:  g, phi → gs     (gs = g·sin(phi),     gravity component along slope)
+# Forward:  g, phi → gn     (gn = g·cos(phi),     gravity component perpendicular to slope)
+# Inverse:  gs, phi → g     (g = gs / sin(phi),   guard: phi ≠ 0°)
+# Inverse:  gn, phi → g     (g = gn / cos(phi),   guard: phi ≠ 90°)
+# Inverse:  gs, g → phi     (phi = asin(gs / g))
+# Inverse:  gn, g → phi     (phi = acos(gn / g))
+# Cross:    gs, gn → phi    (phi = atan(gs / gn),  guard: gn ≠ 0)
+# Cross:    gs, gn → g      (g = sqrt(gs² + gn²))
 ```
 
 Family: `inclined_plane.gravity_decomposition`.
 
-These rules unlock the inclined coordinate system. Once `gx` and `gy` are derived:
-- `inclined_normal_force_rules` uses `gy` to produce `n = m·gy`
+These rules unlock the inclined coordinate system. Once `gs` and `gn` are derived:
+- `inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` use `gn` to derive `n` naturally
 - `friction_scalar_laws` (existing) uses `n` to produce `f = μ·n`
-- `newton_axis_laws` (existing) uses `fnx`, `fny`, `m` — unchanged, operates on net forces along the inclined axes
+- `inclined_plane.newton_slope` + `inclined_plane.slope_force_sum` use `gs`, `fs_friction` to derive `as`
 
-`newton_axis_laws` and `weight_magnitude_laws` do **not** take `gx`/`gy` as inputs. They are unaware of the inclined frame. The inclined-frame physics is fully expressed through the new rule families in this file.
+`newton_axis_laws` and `weight_magnitude_laws` do **not** take `gs`/`gn` as inputs. They are unaware of the inclined frame. The inclined-frame physics is fully expressed through the new rule families in this file.
 
-##### `inclined_normal_force_rules(start, end, body)` — 3 variants
+##### Perpendicular axis: `inclined_plane.perp_force_sum`, `inclined_plane.perp_equilibrium`, `inclined_plane.newton_perp`
+
+The old `inclined_normal_force_rules` shortcut (`n = m·gn`) is replaced by a proper perpendicular-axis treatment, analogous to the slope axis. This is necessary because the shortcut breaks when external vertical forces act on the body (e.g. a rope pulling at an angle).
+
+**`inclined_plane.perp_force_sum`** — sums all perpendicular components (analogous to `inclined_plane.slope_force_sum`):
 
 ```python
-# n = m·gy    (normal force from perpendicular equilibrium)
-# gy = n / m  (inverse)
-# m = n / gy  (mass from normal force and gy,  guard: gy ≠ 0)
+# fnn = gn - n + fnn_ext1 + fnn_ext2 + ...
+# (dynamic sum; number of external perp components determined at rule-generation time)
+# + all solve-for-one-unknown variants
 ```
 
-Family: `inclined_plane.normal_force`.
+The count of external perpendicular force terms is determined the same way as force indices in `collinear_force_sum_rules` — by inspecting `exercise.known` / `exercise.unknown` for `fnn_ext*` entries scoped to the body.
 
-This rule is new — it does not exist in v2. The existing `weight_y_laws` / `newton_axis_laws` compute `n = m·g` (flat surface assumption). On an inclined plane `n = m·gy ≠ m·g`. These two rule families must never both fire on the same segment — this is handled by tag exclusion: `inclined_plane` tag **excludes** the `dynamics.weight_y` family (which assumes flat surface).
+**`inclined_plane.perp_equilibrium`** — zero-argument rule, always active when `inclined_plane` tag is present (body stays on surface):
+
+```python
+# fnn = 0
+```
+
+From `fnn = 0` + `perp_force_sum` the solver derives `n = gn + external_perp_components` naturally. No need for a hardcoded `n = m·gn` shortcut.
+
+**`inclined_plane.newton_perp`** — Newton's 2nd law in the perpendicular direction:
+
+```python
+# fnn = m·an_perp   (+ inverses: an_perp = fnn / m,  m = fnn / an_perp)
+```
+
+For basic exercises `an_perp = 0`, so `perp_equilibrium` (`fnn = 0`) already handles it. `newton_perp` is included for completeness and future scenarios where the body leaves the surface.
+
+**Known limitation (flat surface analogue):** The `weight_y_laws` family on flat surfaces hardcodes `n = m·g`, which is the same kind of shortcut — it breaks when external vertical forces are present (e.g. a rope pulling upward). This is a known architectural issue; flagged here but not resolved in this version. The fix would mirror the perp_force_sum approach: introduce `fny_sum = m·ay` + a flat-surface `fny_equilibrium` (`ay = 0`) to derive `n` from the vertical force balance. For now, `weight_y_laws` remains as-is.
+
+##### Slope axis: `inclined_plane.newton_slope`, `inclined_plane.slope_force_sum`, and friction sign rules
+
+**`inclined_plane.newton_slope`** — Newton's 2nd law along the slope (always active with `inclined_plane`):
+
+```python
+# fns = m·as   (+ inverses: as = fns / m,  m = fns / as)
+```
+
+**`inclined_plane.slope_force_sum`** — net slope force sum (dynamic, analogous to `collinear_force_sum_rules`):
+
+```python
+# fns = gs + fs_friction + fs1 + fs2 + ...
+# (number of external slope force terms determined at rule-generation time by inspecting known/unknown)
+# + all solve-for-one-unknown variants
+```
+
+`gs` is always included (gravity always acts along the slope). `fs_friction` is the signed friction component (see below). Additional indexed slope forces `fs1`, `fs2`, ... are included when present in the exercise quantities.
+
+**Friction sign rules** — gated by motion-direction tags:
+
+- Tag `sliding_down` → rule family `inclined_plane.fs_friction_down`:
+  ```python
+  # fs_friction = -f   (friction opposes downward motion: acts up the slope, negative)
+  # f = -fs_friction   (inverse,  guard: fs_friction ≤ 0)
+  ```
+- Tag `sliding_up` → rule family `inclined_plane.fs_friction_up`:
+  ```python
+  # fs_friction = +f   (friction opposes upward motion: acts down the slope, positive)
+  # f = fs_friction    (inverse,  guard: fs_friction ≥ 0)
+  ```
+
+The LLM extracts the motion direction from the problem statement and outputs `sliding_down` or `sliding_up` as a tag on the relevant segment. These are mutually exclusive regime tags. When neither is present (e.g. `no_friction` segment), `fs_friction` is absent from the slope_force_sum and the solver does not need it.
 
 ##### `inclined_path_geometry_rules(start, end, body)` — 6 variants
 
@@ -612,9 +668,14 @@ When `inclined_plane` is in the segment's rule families, `all_physics_rules` cal
 
 ```python
 rules += inclined_gravity_decomposition_rules(start, end, body)
-rules += inclined_normal_force_rules(start, end, body)
+# inclined_normal_force_rules removed — n is now derived via perp_force_sum + perp_equilibrium
+rules += inclined_perp_force_sum_rules(start, end, body)           # fnn = gn - n + fnn_ext*
+rules += inclined_perp_equilibrium_rules(start, end, body)         # fnn = 0
+rules += inclined_newton_perp_rules(start, end, body)              # fnn = m·an_perp
+rules += inclined_newton_slope_rules(start, end, body)             # fns = m·as
+rules += inclined_slope_force_sum_rules(start, end, body)          # fns = gs + fs_friction + fs*
 rules += inclined_path_geometry_rules(start, end, body)
-rules += inclined_kinematics_const_accel_laws(start, end, body)   # if const_accel in families
+rules += inclined_kinematics_const_accel_laws(start, end, body)    # if const_accel in families
 rules += inclined_kinematics_uniform_laws(start, end, body)        # if uniform_velocity in families
 ```
 
@@ -660,8 +721,13 @@ Kept from v2 with one removal and one addition:
 "inclined_plane": TagRuleEffect(
     includes=frozenset({
         "inclined_plane.gravity_decomposition",
-        "inclined_plane.normal_force",
+        # inclined_plane.normal_force removed — replaced by perp_force_sum + perp_equilibrium
         "inclined_plane.path_geometry",
+        "inclined_plane.perp_force_sum",
+        "inclined_plane.perp_equilibrium",
+        "inclined_plane.newton_perp",
+        "inclined_plane.newton_slope",
+        # inclined_plane.slope_force_sum is NOT listed here — gated dynamically like collinear_force_sum_rules
         "inclined_plane.kinematics_const_accel",
         "inclined_plane.kinematics_uniform",
     }),
@@ -673,6 +739,17 @@ Kept from v2 with one removal and one addition:
         "kinematics.avg_velocity_x",
         "kinematics.uniform_dx",
     }),
+),
+```
+
+**New tags: `sliding_down` and `sliding_up`**
+
+```python
+"sliding_down": TagRuleEffect(
+    includes=frozenset({"inclined_plane.fs_friction_down"}),
+),
+"sliding_up": TagRuleEffect(
+    includes=frozenset({"inclined_plane.fs_friction_up"}),
 ),
 ```
 
