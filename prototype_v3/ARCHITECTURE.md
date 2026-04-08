@@ -628,7 +628,30 @@ For basic exercises `an_perp = 0`, so `perp_equilibrium` (`fnn = 0`) already han
 
 The LLM extracts the motion direction from the problem statement and outputs `sliding_down` or `sliding_up` as a tag on the relevant segment. These are mutually exclusive regime tags. When neither is present (e.g. `no_friction` segment), `fs_friction` is absent from the slope_force_sum and the solver does not need it.
 
-##### `inclined_path_geometry_rules(start, end, body)` — 6 variants
+##### `inclined_frame_force_decomposition_rules(i, start, end, body)` — 4 variants
+
+When an external force is given as horizontal/vertical components `fxi`/`fyi` (already produced by `force_decomposition_rules`), this function decomposes them into the slope frame. Required when the problem gives a force at an arbitrary angle (e.g. horizontal push on an inclined body).
+
+New quantities in `quantities.py`:
+```python
+def incline_fs(i: int, start: str, end: str, body: int) -> QuantityRef: ...    # fsi,      segment (slope component of external force i)
+def incline_fnn_ext(i: int, start: str, end: str, body: int) -> QuantityRef: ...  # fnn_exti, segment (perp component of external force i)
+```
+
+Rules (rotation of force vector by incline angle `phi`):
+```python
+# fsi      = fxi·cos(phi) + fyi·sin(phi)   (slope component; consistent with gs = g·sin(phi))
+# fnn_exti = fxi·sin(phi) - fyi·cos(phi)   (perp component;  consistent with gn = g·cos(phi))
+# + 2 inverses per equation (solve for fxi or fyi given the slope-frame component and phi)
+```
+
+Family: `inclined_plane.slope_force_decomposition`.
+
+**Gating**: called from `all_physics_rules()` for each external force index present, analogous to `force_decomposition_rules`. Not in TAG includes — dynamically gated by presence of `fxi`/`fyi` quantities scoped to the body. On flat surfaces, `phi` is never in the state so these rules can't fire.
+
+**Chain**: `F1`, `th_F1` → `force_decomposition_rules` → `fx1`, `fy1` → `inclined_frame_force_decomposition_rules` → `fs1`, `fnn_ext1` → `slope_force_sum` / `perp_force_sum`.
+
+
 
 `ds` is the displacement **along the incline** (segment quantity). `dy` is the standard **vertical** drop (same meaning as everywhere else in the system). `dx` is the standard **horizontal** displacement (unchanged meaning).
 
@@ -674,6 +697,8 @@ rules += inclined_perp_equilibrium_rules(start, end, body)         # fnn = 0
 rules += inclined_newton_perp_rules(start, end, body)              # fnn = m·an_perp
 rules += inclined_newton_slope_rules(start, end, body)             # fns = m·as
 rules += inclined_slope_force_sum_rules(start, end, body)          # fns = gs + fs_friction + fs*
+for i in _extract_force_indices(exercise, body):
+    rules += inclined_frame_force_decomposition_rules(i, start, end, body)  # fxi,fyi,phi → fsi,fnn_exti
 rules += inclined_path_geometry_rules(start, end, body)
 rules += inclined_kinematics_const_accel_laws(start, end, body)    # if inclined_plane.kinematics_const_accel in families (gated by constant_acceleration tag)
 rules += inclined_kinematics_uniform_laws(start, end, body)        # if inclined_plane.kinematics_uniform in families (gated by uniform_velocity tag)
@@ -1193,21 +1218,10 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 
 ---
 
-### OD-6: External force decomposition to slope frame — UNRESOLVED
+### OD-6: External force decomposition to slope frame — RESOLVED
 
-**Problem**: `inclined_plane.slope_force_sum` references `fs1`, `fs2`, ... (external slope-direction force components) and `inclined_plane.perp_force_sum` references `fnn_ext1`, ... (external perp components). But there are no rules that decompose an external force `F1`/`th_F1` into its slope-frame components `fs1`/`fnn_ext1`. `force_decomposition_rules` only gives horizontal/vertical components `fx1`/`fy1`.
+**Decision**: Option (a) — add `inclined_frame_force_decomposition_rules(i, start, end, body)`.
 
-In Greek high school physics, external forces on inclined planes are typically applied along the slope (parallel to surface). In this case the LLM can output `fs1` directly as a segment given and there is no gap.
+Greek high school does include exercises with horizontal forces on inclined bodies. The rules are added, gated dynamically by force index presence (same as `force_decomposition_rules`). See `inclined_plane_laws.py` spec for full detail.
 
-**Problem arises when**: a force is applied at an arbitrary angle (e.g. horizontal push on a body on an incline). Then `fx1`, `fy1` are known but `fs1`/`fnn_ext1` need to be derived.
-
-**Options**:
-
-**(a) Add `inclined_frame_force_decomposition_rules(i, phi, start, end, body)`**
-New rule family: given `fx1`, `fy1`, `phi` → derive `fs1 = fx1·cos(phi) + fy1·sin(phi)` and `fnn_ext1 = -fx1·sin(phi) + fy1·cos(phi)`. Plus inverses.
-
-**(b) Scope to Greek high school: only forces along the slope or perpendicular to slope appear**
-No decomposition rules needed. LLM always outputs slope-direction forces as `fs1` directly. Horizontal/arbitrary angle forces are out of scope for now.
-
-**(c) Rely on existing `fx1`/`fy1` + geometry rules**
-Don't add new decomposition rules. If needed, the solver can chain through `fx1`/`fy1` + `dx`/`dy` geometry. Accept the gap for now.
+**Chain**: `F1`, `th_F1` → `force_decomposition_rules` → `fx1`, `fy1` → `inclined_frame_force_decomposition_rules` → `fs1`, `fnn_ext1` → enter `slope_force_sum` / `perp_force_sum`.
