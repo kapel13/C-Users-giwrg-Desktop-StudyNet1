@@ -608,12 +608,22 @@ For basic exercises `an_perp = 0`, so `perp_equilibrium` (`fnn = 0`) already han
 **`inclined_plane.slope_force_sum`** — net slope force sum (dynamic, analogous to `collinear_force_sum_rules`):
 
 ```python
-# fns = gs + fs_friction + fs1 + fs2 + ...
-# (number of external slope force terms determined at rule-generation time by inspecting known/unknown)
-# + all solve-for-one-unknown variants
+# no_friction segment:   fns = gs + fs1 + fs2 + ...
+# with friction segment: fns = gs + fs_friction + fs1 + fs2 + ...
+# (+ all solve-for-one-unknown variants in both cases)
 ```
 
-`gs` is always included (gravity always acts along the slope). `fs_friction` is the signed friction component (see below). Additional indexed slope forces `fs1`, `fs2`, ... are included when present in the exercise quantities.
+`gs` is always included (gravity always acts along the slope). `fs_friction` is included **only when friction is active** — i.e. when `sliding_down` or `sliding_up` is in the segment's rule families (detected at rule-generation time, not at BFS time). Additional indexed slope forces `fs1`, `fs2`, ... are included when their parent force index appears in `_extract_force_indices`.
+
+The function signature reflects this: `inclined_slope_force_sum_rules(start, end, body, has_friction: bool)`. The caller passes `has_friction` based on tag presence:
+
+```python
+has_friction = (
+    "inclined_plane.fs_friction_down" in families or
+    "inclined_plane.fs_friction_up" in families
+)
+rules += inclined_slope_force_sum_rules(start, end, body, has_friction=has_friction)
+```
 
 **Friction sign rules** — gated by motion-direction tags:
 
@@ -630,7 +640,7 @@ For basic exercises `an_perp = 0`, so `perp_equilibrium` (`fnn = 0`) already han
 
 The LLM extracts the motion direction from the problem statement and outputs `sliding_down` or `sliding_up` as a tag on the relevant segment. These are mutually exclusive regime tags. When neither is present (e.g. `no_friction` segment), `fs_friction` is absent from the slope_force_sum and the solver does not need it.
 
-##### `inclined_frame_force_decomposition_rules(i, start, end, body)` — 4 variants
+##### `inclined_frame_force_decomposition_rules(i, start, end, body)` — 6 variants
 
 When an external force is given as horizontal/vertical components `fxi`/`fyi` (already produced by `force_decomposition_rules`), this function decomposes them into the slope frame. Required when the problem gives a force at an arbitrary angle (e.g. horizontal push on an inclined body).
 
@@ -653,7 +663,7 @@ Family: `inclined_plane.slope_force_decomposition`.
 
 **Chain**: `F1`, `th_F1` → `force_decomposition_rules` → `fx1`, `fy1` → `inclined_frame_force_decomposition_rules` → `fs1`, `fn1` → `slope_force_sum` / `perp_force_sum`.
 
-
+##### `inclined_path_geometry_rules(start, end, body)` — 6 variants
 
 `ds` is the displacement **along the incline** (segment quantity). `dy` is the standard **vertical** drop (same meaning as everywhere else in the system). `dx` is the standard **horizontal** displacement (unchanged meaning).
 
@@ -698,7 +708,11 @@ rules += inclined_perp_force_sum_rules(start, end, body)           # fnn = gn - 
 rules += inclined_perp_equilibrium_rules(start, end, body)         # fnn = 0
 rules += inclined_newton_perp_rules(start, end, body)              # fnn = m·an_perp
 rules += inclined_newton_slope_rules(start, end, body)             # fns = m·as
-rules += inclined_slope_force_sum_rules(start, end, body)          # fns = gs + fs_friction + fs*
+has_friction = (
+    "inclined_plane.fs_friction_down" in families or
+    "inclined_plane.fs_friction_up" in families
+)
+rules += inclined_slope_force_sum_rules(start, end, body, has_friction=has_friction)  # fns = gs [+ fs_friction] + fs*
 for i in _extract_force_indices(exercise, body):
     rules += inclined_frame_force_decomposition_rules(i, start, end, body)  # fxi,fyi,phi → fsi,fni
 rules += inclined_path_geometry_rules(start, end, body)
