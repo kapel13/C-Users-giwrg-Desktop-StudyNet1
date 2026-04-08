@@ -715,7 +715,7 @@ The `inclined_plane` tag excludes the standard horizontal kinematic families so 
 - BFS engine: unchanged
 - `ParsedExercise` / `BodyTimeline`: unchanged
 - `encounter_rules.py`: unchanged
-- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the exit phase, linking rules `vx_exit = vs_exit·cos(phi)`, `vy_exit = -vs_exit·sin(phi)` (body exits moving downward) or `vy_exit = +vs_exit·sin(phi)` (body exits moving upward) will be added as a future event or structural rule. The sign is fixed per scenario by the LLM-extracted direction tag — it is not ambiguous at runtime.
+- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the shared exit phase checkpoint, rules converting slope-frame velocity to Cartesian will be needed — e.g. `vx|exit|b1 = vs|exit|b1·cos(phi|...|b1)` and `vy|exit|b1 = ±vs|exit|b1·sin(phi|...|b1)`. These are standard rules on the existing `vs`/`vx`/`vy` state quantities at the exit phase — no new quantity names. The sign of `vy` depends on direction of travel (down-slope exit → negative `vy`). Implementation: new rule family in `inclined_plane_laws.py`, gated by a future `inclined_to_projectile` tag.
 
 ---
 
