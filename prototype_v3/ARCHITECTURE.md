@@ -73,6 +73,7 @@ prototype_v3/
 │   │       │   ├── regime_rule_registry.py
 │   │       │   ├── scoped_quantity_builder.py
 │   │       │   └── mappers.py
+│   │       ├── correction_store.py    ← physics wrapper: CorrectionExample, build_lookup_key(), query()
 │   │       └── application/
 │   │           └── use_cases/
 │   └── math/                      ← placeholder
@@ -125,7 +126,8 @@ The canonicalizer maps teacher-facing symbols to core quantity names. Key rules:
 - Indexed force symbols (`fx1`, `fx2`, `F1`, `th_F1`, ...) are accepted dynamically — any symbol matching `fx\d+`, `fy\d+`, `F\d+`, `th_F\d+` is valid.
 - The singular unindexed `fx` does not exist — always `fx1`.
 - `t` → `dt` (teacher "t" means segment duration).
-- `theta` / `θ` → `th`.
+- `theta` / `θ` → `th` (projectile velocity angle).
+- `φ` / `phi` → `phi` (inclined surface angle). Distinct from `th` — never overlap.
 
 ### RuleVariant — `shared_kernel/domain/rule_variant.py`
 
