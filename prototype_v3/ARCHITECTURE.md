@@ -715,7 +715,7 @@ The `inclined_plane` tag excludes the standard horizontal kinematic families so 
 - BFS engine: unchanged
 - `ParsedExercise` / `BodyTimeline`: unchanged
 - `encounter_rules.py`: unchanged
-- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the shared exit phase checkpoint, rules converting slope-frame velocity to Cartesian will be needed — e.g. `vx|exit|b1 = vs|exit|b1·cos(phi|...|b1)` and `vy|exit|b1 = ±vs|exit|b1·sin(phi|...|b1)`. These are standard rules on the existing `vs`/`vx`/`vy` state quantities at the exit phase — no new quantity names. The sign of `vy` depends on direction of travel (down-slope exit → negative `vy`). Implementation: new rule family in `inclined_plane_laws.py`, gated by a future `inclined_to_projectile` tag.
+- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the shared transition phase checkpoint (whatever name the LLM assigns — e.g. `"B"`, `"bottom"`, `"end"`), rules converting slope-frame velocity to Cartesian will be needed — e.g. `vx|<phase>|b1 = vs|<phase>|b1·cos(phi|...|b1)` and `vy|<phase>|b1 = ±vs|<phase>|b1·sin(phi|...|b1)`. `<phase>` is the LLM-extracted phase name — not a reserved keyword; the system treats it identically to any other phase. These rules operate on the standard `vs`/`vx`/`vy` state quantities — no new quantity names needed. Sign of `vy` depends on direction of travel (down-slope → negative `vy`). Implementation: new rule family in `inclined_plane_laws.py`, gated by a future `inclined_to_projectile` tag.
 
 ---
 
