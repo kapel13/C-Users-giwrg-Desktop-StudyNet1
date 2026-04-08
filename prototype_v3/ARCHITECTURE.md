@@ -439,6 +439,8 @@ No per-scenario functions. No legacy fallback paths.
 
 #### `dynamics_laws.py` — force decomposition and summation
 
+> **Scope note**: This section documents the v3 additions and changes only. Existing rule functions carried over from v2 (`weight_magnitude_laws`, `newton_axis_laws`, `friction_scalar_laws`, `weight_y_laws`, etc.) are not re-documented here — their specs live in `v2/dynamics_laws.py`. References to these functions below assume the v2 definitions remain in force.
+
 #### Symbol convention for forces
 
 Forces are always indexed, even when only one exists:
@@ -700,8 +702,10 @@ rules += inclined_slope_force_sum_rules(start, end, body)          # fns = gs + 
 for i in _extract_force_indices(exercise, body):
     rules += inclined_frame_force_decomposition_rules(i, start, end, body)  # fxi,fyi,phi → fsi,fni
 rules += inclined_path_geometry_rules(start, end, body)
-rules += inclined_kinematics_const_accel_laws(start, end, body)    # if inclined_plane.kinematics_const_accel in families (gated by constant_acceleration tag)
-rules += inclined_kinematics_uniform_laws(start, end, body)        # if inclined_plane.kinematics_uniform in families (gated by uniform_velocity tag)
+if "inclined_plane.kinematics_const_accel" in families:
+    rules += inclined_kinematics_const_accel_laws(start, end, body)  # gated by constant_acceleration tag
+if "inclined_plane.kinematics_uniform" in families:
+    rules += inclined_kinematics_uniform_laws(start, end, body)      # gated by uniform_velocity tag
 ```
 
 The `inclined_plane` tag excludes the standard horizontal kinematic families so that `vx`/`ax`/`dx` rules do not fire in inclined segments (see `regime_rule_registry.py`).
@@ -711,7 +715,7 @@ The `inclined_plane` tag excludes the standard horizontal kinematic families so 
 - BFS engine: unchanged
 - `ParsedExercise` / `BodyTimeline`: unchanged
 - `encounter_rules.py`: unchanged
-- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the exit phase, linking rules `vx_exit = vs_exit·cos(phi)`, `vy_exit = ∓vs_exit·sin(phi)` will be added as a future event or structural rule.
+- Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the exit phase, linking rules `vx_exit = vs_exit·cos(phi)`, `vy_exit = -vs_exit·sin(phi)` (body exits moving downward) or `vy_exit = +vs_exit·sin(phi)` (body exits moving upward) will be added as a future event or structural rule. The sign is fixed per scenario by the LLM-extracted direction tag — it is not ambiguous at runtime.
 
 ---
 
@@ -738,7 +742,9 @@ Bidirectionality is necessary because the BFS does not know which body's quantit
 
 #### `regime_rule_registry.py`
 
-Kept from v2 with one removal and one addition:
+Kept from v2 with one removal and one addition.
+
+> **Scope note**: This document only specifies the v3 additions and modifications to `TAG_RULE_EFFECTS`. Existing tags (`rough_surface`, `no_friction`, `contact`, `free_flight`, `projectile_launch`, `constant_acceleration`, `uniform_velocity`, etc.) retain their v2 `includes`/`excludes` sets except where explicitly extended below. Their full definitions live in `v2/regime_rule_registry.py`.
 
 **New tag: `inclined_plane`**
 
@@ -1130,6 +1136,8 @@ if len(shared_accel_segs) >= 2:
     else:
         rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
 ```
+
+`constant_segment_quantity_linking_rules(qty_name, family_name, phase_ids, body)` generates equality rules that equate the same quantity across all relevant segments. For each pair of shared-acceleration segments it emits `qty[seg_i] = qty[seg_j]` (and the reverse) as `RuleVariant`s tagged under `family_name`. This is the cross-segment counterpart of the per-segment quantity rules — it forces the BFS to treat `ax` (or `as`) as a single shared value rather than independent unknowns.
 
 **Important**: `constant_acceleration_shared` must only be applied when the statement explicitly states that acceleration is constant across all relevant segments (e.g. "η επιτάχυνση παραμένει σταθερή"). A body that accelerates in one segment and decelerates in another has **different** `ax` values per segment — both segments get `constant_acceleration` individually but neither gets `constant_acceleration_shared`. The tag is not inferred from the physics; it is extracted directly from the statement. This is enforced at the prompt level (see `prompt_builder.py` spec).
 
