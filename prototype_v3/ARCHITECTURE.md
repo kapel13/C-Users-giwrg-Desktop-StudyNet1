@@ -63,7 +63,7 @@ prototype_v3/
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
-│   │   │   ├── inclined_plane_laws.py ← NEW: gravity decomp, slope+perp force system, path_geometry
+│   │   │   ├── inclined_plane_laws.py ← NEW: existing laws (Newton, kinematics) expressed in slope frame (vs/as/ds)
 │   │   │   └── policies.py
 │   │   ├── engine/
 │   │   └── ingestion/
@@ -521,7 +521,9 @@ v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` 
 
 #### `inclined_plane_laws.py` — NEW file (not in v2)
 
-Physics rules for motion on an inclined surface. Most quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. Exception: `vs` (velocity along slope) is a **state quantity** (value at a phase checkpoint). If the body transitions to a flat surface in the next segment, `phi`, `gs`, `gn`, `as`, `ds` are simply absent from that segment's rules.
+Re-expression of existing laws (Newton's 2nd, kinematics, force decomposition) in the slope coordinate frame. No new fundamental physics — the same `RuleVariant` structure as `dynamics_laws.py` and `core_laws.py`, but scoped to slope-frame quantities (`vs`/`as`/`ds`) instead of the standard horizontal frame (`vx`/`ax`/`dx`). As more inclined-plane topics are added (energy on slope, circular motion on slope, etc.) they extend this file — not `dynamics_laws.py` or `core_laws.py` — because they share the same frame specialization.
+
+Most quantities are **segment quantities** — they belong to the specific segment where the body is on the incline. Exception: `vs` (velocity along slope) is a **state quantity** (value at a phase checkpoint). If the body transitions to a flat surface in the next segment, `phi`, `gs`, `gn`, `as`, `ds` are simply absent from that segment's rules.
 
 ##### Symbol: `phi`
 
