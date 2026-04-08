@@ -675,8 +675,8 @@ rules += inclined_newton_perp_rules(start, end, body)              # fnn = m·an
 rules += inclined_newton_slope_rules(start, end, body)             # fns = m·as
 rules += inclined_slope_force_sum_rules(start, end, body)          # fns = gs + fs_friction + fs*
 rules += inclined_path_geometry_rules(start, end, body)
-rules += inclined_kinematics_const_accel_laws(start, end, body)    # if const_accel in families
-rules += inclined_kinematics_uniform_laws(start, end, body)        # if uniform_velocity in families
+rules += inclined_kinematics_const_accel_laws(start, end, body)    # if inclined_plane.kinematics_const_accel in families (gated by constant_acceleration tag)
+rules += inclined_kinematics_uniform_laws(start, end, body)        # if inclined_plane.kinematics_uniform in families (gated by uniform_velocity tag)
 ```
 
 The `inclined_plane` tag excludes the standard horizontal kinematic families so that `vx`/`ax`/`dx` rules do not fire in inclined segments (see `regime_rule_registry.py`).
@@ -728,8 +728,8 @@ Kept from v2 with one removal and one addition:
         "inclined_plane.newton_perp",
         "inclined_plane.newton_slope",
         # inclined_plane.slope_force_sum is NOT listed here — gated dynamically like collinear_force_sum_rules
-        "inclined_plane.kinematics_const_accel",
-        "inclined_plane.kinematics_uniform",
+        # inclined_plane.kinematics_const_accel and inclined_plane.kinematics_uniform are NOT here —
+        # gated by constant_acceleration / uniform_velocity tags respectively (see below)
     }),
     excludes=frozenset({
         "dynamics.weight_y",          # flat-surface n=m·g must not fire on inclined segments
@@ -752,6 +752,27 @@ Kept from v2 with one removal and one addition:
     includes=frozenset({"inclined_plane.fs_friction_up"}),
 ),
 ```
+
+**Extended existing tags for inclined plane kinematics:**
+
+```python
+"constant_acceleration": TagRuleEffect(
+    includes=frozenset({
+        ...,  # existing flat-surface families (unchanged)
+        "inclined_plane.kinematics_const_accel",   # ← NEW: fires when segment is inclined + accelerating
+    }),
+),
+"uniform_velocity": TagRuleEffect(
+    includes=frozenset({
+        ...,  # existing flat-surface families (unchanged)
+        "inclined_plane.kinematics_uniform",        # ← NEW: fires when segment is inclined + uniform
+    }),
+),
+```
+
+On flat segments `vs`/`as`/`ds` never enter the state, so the inclined kinematic rules never fire — natural gating, no exclusion needed.
+
+**`constant_acceleration` as safe default**: for exercises that don't explicitly state motion type, the LLM outputs `constant_acceleration`. If the force analysis gives `as = 0`, the const_accel rules produce `vs_end = vs_start + 0·dt = vs_start` — numerically identical to uniform motion. No dynamic rule switching needed.
 
 `inclined_plane` is always combined with kinematic tags from the same segment (`constant_acceleration`, `uniform_velocity`, etc.) and optionally with `rough_surface` or `no_friction`. The tag combinations are not hardcoded — the LLM outputs whichever tags describe the physical regime of each segment independently. Examples:
 
@@ -1160,21 +1181,15 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 
 ---
 
-### OD-5: Inclined kinematics gating — UNRESOLVED
+### OD-5: Inclined kinematics gating — RESOLVED
 
-**Problem**: `inclined_plane.kinematics_const_accel` and `inclined_plane.kinematics_uniform` are both in `inclined_plane` TAG includes, so they are **always both active** for any inclined segment regardless of whether the motion is accelerating or uniform. The integration block comments `# if const_accel in families` / `# if uniform_velocity in families` are misleading — the check always passes.
+**Decision**: Option (a) — inclined kinematics gated by `constant_acceleration` / `uniform_velocity` tags, not by `inclined_plane`.
 
-This means for a `uniform_velocity` inclined segment, the const_accel kinematic rules also fire (producing rules like `vs_end = vs_start + as·dt`). In practice these don't break because `as = 0` makes them consistent with uniform motion, but they add noise and are semantically wrong.
+- `constant_acceleration` tag includes `inclined_plane.kinematics_const_accel`. On flat segments `as`/`ds` are absent so the rule never fires — natural gating.
+- `uniform_velocity` tag includes `inclined_plane.kinematics_uniform`. Same natural gating.
+- `inclined_plane` tag includes neither kinematic family directly.
 
-**Options**:
-
-**(a) Move kinematics families out of `inclined_plane` includes; gate via `constant_acceleration`/`uniform_velocity` tags**
-`constant_acceleration` tag includes `inclined_plane.kinematics_const_accel` (natural gating: `as`/`ds` don't exist on flat segments so the rule won't fire there).
-`uniform_velocity` tag includes `inclined_plane.kinematics_uniform`.
-`inclined_plane` includes neither.
-
-**(b) Keep in `inclined_plane` includes; accept the overlap**
-Both families always fire. On uniform segments, const_accel rules produce valid (if redundant) results because `as = 0`. Simple, no changes to tag structure.
+**For exercises that don't state motion type**: LLM outputs `constant_acceleration` (safe default). If force analysis gives `as = 0`, const_accel rules produce `vs_end = vs_start + 0·dt = vs_start` — numerically identical to uniform. No dynamic rule switching needed; the superset handles both cases.
 
 ---
 
