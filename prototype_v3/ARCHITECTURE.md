@@ -543,6 +543,7 @@ def incline_as(start: str, end: str, body: int) -> QuantityRef: ...           # 
 def incline_fns(start: str, end: str, body: int) -> QuantityRef: ...          # fns,         segment  (net slope force)
 def incline_fnn(start: str, end: str, body: int) -> QuantityRef: ...          # fnn,         segment  (net perpendicular force)
 def incline_fs_friction(start: str, end: str, body: int) -> QuantityRef: ...  # fs_friction, segment  (friction's slope component, signed)
+def incline_an_perp(start: str, end: str, body: int) -> QuantityRef: ...      # an_perp,     segment  (acceleration perpendicular to slope; 0 for body on surface)
 ```
 
 ##### `inclined_gravity_decomposition_rules(start, end, body)` — 8 variants
@@ -1195,7 +1196,7 @@ If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, 
 
 ```
 inclined_plane.newton_slope:      fns = m·as  (+ inverses)
-inclined_plane.slope_force_sum:   fns = gs + fs_friction + fs1 + ...  (dynamic, not hardcoded)
+inclined_plane.slope_force_sum:   fns = gs [+ fs_friction] + fs1 + ...  (fs_friction included only when sliding_down or sliding_up tag present)
 inclined_plane.fs_friction_down:  fs_friction = -f  (+ inverse)       [gated by sliding_down tag]
 inclined_plane.fs_friction_up:    fs_friction = +f  (+ inverse)       [gated by sliding_up tag]
 inclined_plane.perp_force_sum:    fnn = gn - n + fn1 + ...             (replaces n = m·gn shortcut)
