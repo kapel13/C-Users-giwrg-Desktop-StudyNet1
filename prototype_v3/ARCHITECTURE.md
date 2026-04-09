@@ -1252,3 +1252,253 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 Greek high school does include exercises with horizontal forces on inclined bodies. The rules are added, gated dynamically by force index presence (same as `force_decomposition_rules`). See `inclined_plane_laws.py` spec for full detail.
 
 **Chain**: `F1`, `th_F1` → `force_decomposition_rules` → `fx1`, `fy1` → `inclined_frame_force_decomposition_rules` → `fs1`, `fn1` → enter `slope_force_sum` / `perp_force_sum`.
+
+---
+
+## Open Questions (Review Findings)
+
+The following open questions were identified during a systematic review comparing v2's implementation against v3's architecture spec. They must be resolved before implementation begins.
+
+### RQ-1: `QuantityRef.render()` separator — `_` vs `|`
+
+The ARCHITECTURE.md states that `render()` uses `|` as separator (e.g. `vx|launch_0|b1`, `dx|launch_0|impact_2|b1`). The v2 implementation uses `_` as separator (e.g. `vx_p0_b1`).
+
+With v2's `p0`/`p1` phase names, `_` was unambiguous. With v3's semantic phase names like `contact_start_1`, `_` creates **parsing ambiguity**: `vx_contact_start_1_b1` — is the phase `contact_start_1` or `contact`?
+
+**Sub-questions:**
+
+(a) Confirm `|` as the v3 separator. This is a breaking change from v2.
+
+(b) Is `QuantityRef.from_render(s: str) -> QuantityRef` needed? The `known` and `unknown` fields of `ParsedExercise` use render strings as keys. To build the initial `SolverState`, these must be parsed back into `QuantityRef` objects. Where does this inverse parsing live — as a classmethod on `QuantityRef`, or as a standalone function in a builder module?
+
+(c) Format spec: `name|phase|end_phase|b{body}` for segments, `name|phase|b{body}` for state, `name|b{body}` for body constants, `name` for globals. The `b` prefix on the body field disambiguates it from phase names. Is this the intended format?
+
+---
+
+### RQ-2: BFS engine input contract
+
+The v2 BFS (`discover_paths`) accepts an `ExerciseDefinition` object and uses:
+- `exercise.initial_state()` → `State`
+- `exercise.goal` → `QuantityRef`
+- `exercise.active_rule_families` → `set[str]` (used to filter rules inside the BFS loop)
+
+In v3, `ExerciseDefinition` is replaced by `ParsedExercise`. The BFS engine lives in `shared_kernel` and must not import physics.
+
+**Sub-questions:**
+
+(a) Should the v3 BFS accept raw primitives instead of an exercise object?
+```python
+def discover_paths(
+    initial_state: SolverState,
+    goal: QuantityRef,
+    rules: tuple[RuleVariant, ...],
+    config: DiscoveryConfig | None = None,
+) -> PathTree:
+```
+This makes it fully subject-agnostic. The caller (`generate_path_tree` use case) handles the conversion from `ParsedExercise` → primitives.
+
+(b) Is the `active_rule_families` filter inside the BFS removed? In v3, rules are pre-filtered per-segment by `all_rules_for_exercise()`, so the BFS receives only applicable rules. The v2 filter is redundant in v3.
+
+---
+
+### RQ-3: `ParsedExercise` → `SolverState` conversion
+
+`ParsedExercise.known` is `dict[str, float]` where keys are `QuantityRef.render()` strings. To run the BFS, these must become a `SolverState(quantities={QuantityRef: float})`.
+
+**Sub-questions:**
+
+(a) Where does this conversion live? Options:
+- A method on `ParsedExercise` (couples physics to shared_kernel)
+- A standalone function in `physics/engine/` or `physics/domain/`
+- Inside the `generate_path_tree` use case
+
+(b) This conversion depends on `QuantityRef.from_render()` (see RQ-1b). Both must be resolved together.
+
+---
+
+### RQ-4: `weight_y_laws` flat-surface normal force shortcut
+
+The inclined plane correctly derives `n` from `fnn = 0` (perp equilibrium) + `fnn = gn - n + external_perp` (perp force sum). But on flat surfaces, `weight_y_laws` still hardcodes `n = m·g`, which breaks when external vertical forces are present (e.g. a rope pulling upward, a hand pushing down).
+
+**Sub-questions:**
+
+(a) Fix now or leave as known limitation?
+
+(b) If fix: mirror the inclined approach for flat surfaces. Introduce:
+- `fny_sum` = net vertical force = `w - n + fy1 + fy2 + ...` (w = m·g downward, n upward)
+- `fny_equilibrium`: `fny_sum = 0` (when `ay = 0`, body stays on surface)
+- `dynamics.newton_y` already exists: `fny = m·ay`
+- The solver derives `n` naturally from equilibrium + force sum, identical to the inclined approach.
+
+(c) Impact on existing flat-surface exercises without external forces: zero — `fny_sum = w - n + 0 = 0` → `n = w = m·g`, same result via longer path. The BFS will find both the direct path and the equilibrium path.
+
+---
+
+### RQ-5: Energy laws specification
+
+v2 has `projectile_gravity_energy_laws` in `core_laws.py`:
+```
+½·m·vm_start² + m·g·y_start = ½·m·vm_end² + m·g·y_end
+```
+
+The v3 ARCHITECTURE.md does not mention energy laws explicitly.
+
+**Sub-questions:**
+
+(a) Are energy laws carried over to v3 as-is? They use `y` (vertical position, state quantity) and `vm` (speed magnitude, state quantity) — both are standard-frame quantities that work correctly on inclined planes without modification (vertical height is `y`, not `ds`).
+
+(b) Do they need a dedicated file (`energy_laws.py`) or stay in `core_laws.py`?
+
+(c) Which regime tags gate them? In v2, `free_flight` includes `energy.gravity_conservation`. Should `constant_acceleration` and `inclined_plane` also include it? (Energy conservation applies whenever only gravity does work — the tag gating must reflect this.)
+
+(d) Work-energy theorem and kinetic energy rules — needed for v3 scope, or deferred?
+
+---
+
+### RQ-6: Student-facing module status labels
+
+`student_input_parser/` and `submission_evaluation/` file docstrings say "STATUS: Unchanged from prototype_v2. Import fixes only." This is misleading — these modules **cannot** work with v3's semantic phase names, new quantities, dynamic force indexing, and multi-body timelines without significant redesign.
+
+**Sub-questions:**
+
+(a) Change docstrings to "STATUS: Deferred — requires v3-specific redesign. Placeholder only." to avoid false expectations during implementation.
+
+(b) These modules are explicitly out of scope for Phase 1 (teacher side). Confirm no architecture work is needed on them until the teacher side is implemented and validated.
+
+---
+
+### RQ-7: `generate_path_tree` use case orchestration
+
+This is the central entry point: `ParsedExercise` → `PathTree`. No spec exists for the v3 version.
+
+**Sub-questions:**
+
+(a) Proposed flow:
+1. `all_rules_for_exercise(exercise)` → `tuple[RuleVariant, ...]`
+2. Parse `exercise.known` → `SolverState` (depends on RQ-3)
+3. Parse `exercise.unknown` → `QuantityRef` goal (depends on RQ-1b)
+4. `discover_paths(initial_state, goal, rules, config)` → `PathTree`
+
+(b) Where do event constraints enter? They are generated inside `all_rules_for_exercise()` via `infer_event_constraints()`, so they are included in the rules tuple before the BFS. Confirm this is the intended flow.
+
+(c) Does this use case also handle the `InteractionSpec` → `RelationSpec` mapping (via `mappers.py`)? Or is that done earlier in the ingestion pipeline? In the current spec, `ParsedExercise.relations` is "populated by mapper, not by LLM" — but when exactly?
+
+---
+
+### RQ-8: Bootstrap / Settings spec
+
+v2 has `BootstrapSettings(debug, max_depth, max_paths)` and a minimal `build_container()`.
+
+**Sub-questions:**
+
+(a) v3 needs at minimum: `max_depth`, `max_paths`, `max_queue_size`, `llm_model`, `openai_api_key` source, `debug`. Confirm the settings list.
+
+(b) Does `container.py` use a simple dict-based DI like v2, or something more structured?
+
+(c) Where does the OpenAI API key come from? Environment variable? `.env` file? Both?
+
+---
+
+### RQ-9: `_extract_force_indices()` placement and edge cases
+
+The function is described in the `dynamics_laws.py` section but called from `all_physics_rules()` in `skill_rules.py`.
+
+**Sub-questions:**
+
+(a) Which file owns this function? `skill_rules.py` (since it's the caller and inspects the exercise), or `dynamics_laws.py` (since it's force-related)?
+
+(b) What happens when a force index appears only in `unknown` but not in `known`? E.g., the exercise asks for `fx1` but neither `F1` nor `th_F1` are given. The decomposition rules need `F1`+`th_F1` to produce `fx1`. If the solver can derive `F1` and `th_F1` from other paths (e.g. via Newton's law and geometry), the rules should still be generated. Confirm: force indices are extracted from **both** `known` and `unknown` (as the current spec implies).
+
+---
+
+### RQ-10: `infer_event_constraints()` spec
+
+Referenced in `skill_rules.py` but not independently documented.
+
+**Sub-questions:**
+
+(a) Is it simply:
+```python
+def infer_event_constraints(phase_events: dict[str, str], body: int, phases: list[str]) -> tuple[RuleVariant, ...]:
+    rules = []
+    for phase_id, event_name in phase_events.items():
+        event = PhysicsEvent(event_name)
+        rules.extend(event_constraints(event, phase_id, body, phases))
+    return tuple(rules)
+```
+
+(b) Are there cases where event names from the LLM don't map to `PhysicsEvent` enum values? What's the error handling — skip unknown events, raise, or warn?
+
+---
+
+### RQ-11: Test strategy and fixtures
+
+No test spec exists.
+
+**Sub-questions:**
+
+(a) Which concrete exercises serve as acceptance criteria? Proposed minimum set:
+1. Flat 1D const-accel (e.g. find final velocity given v0, a, t)
+2. Projectile same-level (e.g. find total flight time)
+3. Free fall from height (e.g. find fall time)
+4. Inclined plane with friction (e.g. find acceleration on slope)
+5. Two-body encounter (e.g. find meeting time)
+
+(b) LLM mocking strategy: record real LLM responses as JSON fixtures, replay in tests. Or use `ParsedExercise` objects directly (bypassing LLM entirely for solver tests)?
+
+(c) Path count validation: for known exercises, hand-compute expected number of distinct paths and assert the BFS finds them all.
+
+---
+
+### RQ-12: `DiscoveryConfig` placement
+
+v2 has `DiscoveryConfig(max_depth, max_paths, max_queue_size)` as a frozen dataclass inside `discovery_engine.py`.
+
+**Sub-questions:**
+
+(a) Keep it in `discovery_engine.py` (co-located with the BFS)?
+(b) Or move to `shared_kernel/domain/` (since the BFS is subject-agnostic and config is a pure value object)?
+(c) Or derive from `BootstrapSettings` at runtime?
+
+---
+
+### RQ-13: Dead code in v2 `skill_rules.py`
+
+Lines 428–454 of v2's `skill_rules.py` are unreachable — they come after `return tuple(local_rules)` on line 427 inside `all_physics_rules()`. This is a second implementation of the same function that was left behind after a refactor.
+
+**Action**: Do not port this dead code to v3. Note here for implementor awareness only.
+
+---
+
+### RQ-14: `scenario.py` SCENARIOS dict — update or keep as legacy?
+
+`ScenarioDef` is documented as "organizational only — not part of the solve pipeline." But:
+
+(a) Do the SCENARIOS dict entries need updating for v3? (New scenarios like inclined plane, semantic phase names instead of PhaseIndex, removed `allowed_rule_families` field.)
+
+(b) `PhaseIndex` class is removed in v3 (phases are plain strings). This affects `ScenarioDef.phases` type — from `tuple[PhaseIndex, ...]` to `tuple[str, ...]`.
+
+(c) Are SCENARIOS used anywhere in the teacher-side pipeline, or only in teacher UI/curriculum tools? If only UI, this can be deferred entirely.
+
+---
+
+### RQ-15: Correction examples injection point in two-step LLM calling
+
+The spec says correction examples are "injected between steps" of the two-step LLM calling. But it doesn't specify the mechanics.
+
+**Sub-questions:**
+
+(a) Are correction examples injected as additional **user messages** in the second (structured extraction) call? E.g.:
+```
+messages = [
+    system_prompt,
+    user_message(problem_statement),
+    assistant_message(cot_output_from_step1),
+    user_message("Previous corrections for similar problems:\n" + formatted_corrections),
+    user_message("Now extract the structured ParsedExercise."),
+]
+```
+
+(b) Or are they part of the system prompt for step 2?
+
+(c) How many corrections are injected? All matching? Top-N by relevance?
