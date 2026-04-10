@@ -453,9 +453,10 @@ Forces are always indexed, even when only one exists:
 | `th_F1`, `th_F2`, ... | angle of force i from horizontal (degrees) | segment |
 | `fx1`, `fx2`, ... | horizontal component of force i (signed) | segment |
 | `fy1`, `fy2`, ... | vertical component of force i (signed) | segment |
-| `fnx` | net horizontal force (sum of all fxi) | segment |
-| `fny` | net vertical force (sum of all fyi) | segment |
-| `f` | friction force magnitude | segment |
+| `fnx` | net horizontal force on body (full balance: Σ signed fxi, plus `fx_friction` on rough segments) | segment |
+| `fny` | net vertical force on body (full balance: n - w + Σ signed fyi) | segment |
+| `f` | friction force magnitude (positive) | segment |
+| `fx_friction` | friction's x-axis component (signed; sign from motion-direction tag) | segment |
 | `n` | normal force | segment |
 | `w` | weight magnitude | segment |
 | `mu` | coefficient of friction | body_constant |
@@ -479,18 +480,33 @@ Family: `dynamics.force_decomposition`.
 
 Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `|b{body}` suffix).
 
-#### `collinear_force_sum_rules(force_indices, start, end, body)`
+#### `collinear_force_sum_rules(force_indices, start, end, body, has_friction)`
 
-Generates the net force sum for a given set of force indices:
+Generates the net horizontal-force sum for a given set of external force indices:
 
 ```python
-# fnx = fx1 + fx2 + ...    (Newton sum on x-axis)
-# fny = fy1 + fy2 + ...    (Newton sum on y-axis)
+# no_friction segment:    fnx = fx1 + fx2 + ...
+# with friction segment:  fnx = fx_friction + fx1 + fx2 + ...
+# + all solve-for-one-unknown variants
 ```
 
-Each direction produces variants in both directions (solve for fnx given fxi, or solve for one fxi given fnx and all others). Family: `dynamics.collinear_force_sum`.
+The y-axis counterpart is **not** produced here — vertical force balance on a flat surface is handled by `flat_fy_force_sum_rules` in the "Flat-surface y-axis force balance" section below, which includes the weight term and the normal force. `collinear_force_sum_rules` is now x-axis only.
 
-The number of forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `|b{body}` suffix in the QuantityRef render string:
+Family: `dynamics.collinear_force_sum`.
+
+The `has_friction` parameter decides whether the signed term `fx_friction` enters the sum. `fx_friction` is itself tied to the friction magnitude `f` via the motion-direction rule families `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` (see "Flat-surface x-axis friction" below). The caller sets `has_friction` based on tag presence:
+
+```python
+has_friction = (
+    "flat.fx_friction_moving_right" in families or
+    "flat.fx_friction_moving_left" in families
+)
+rules += collinear_force_sum_rules(force_indices, start, end, body, has_friction=has_friction)
+```
+
+When `has_friction=False` the sum is purely over external force components. When `force_indices` is empty and `has_friction=True`, the sum degenerates to `fnx = fx_friction` — still emitted so the solver can close the loop.
+
+The number of external forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `|b{body}` suffix in the QuantityRef render string:
 
 ```python
 import re
@@ -515,11 +531,11 @@ If no force indices are found for the body, `collinear_force_sum_rules` is not c
 
 #### v2 reference
 
-v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces.
+v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces, and the friction contribution enters through a signed `fx_friction` term gated by motion-direction tags (see below).
 
 #### Flat-surface y-axis force balance — NEW (replaces v2 `horizontal_rough_surface_constraints`)
 
-v2 derived `n` on horizontal surfaces via the shortcut `n = w` (family `rough_surface.constraint_normal_horizontal` in `checkpoint_constraints.py:163-194`). This breaks the moment an external vertical force component acts on the body (e.g. applied force at angle via `force_decomposition_rules` producing a nonzero `fyi`). v3 removes the shortcut and replaces it with a proper y-axis force-balance treatment, mirroring the inclined-plane perpendicular-axis pattern (`inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` + `inclined_plane.newton_perp`).
+v2 derived `n` on horizontal surfaces via the shortcut `n = w` (family `rough_surface.constraint_normal_horizontal` in `checkpoint_constraints.py:163-194`). This breaks the moment an external vertical force component acts on the body (e.g. applied force at angle via `force_decomposition_rules` producing a nonzero `fyi`). v3 removes the shortcut and replaces it with a proper y-axis force-balance treatment, mirroring the inclined-plane perpendicular-axis pattern (`inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` + `inclined_plane.newton_perp`; see OD-3 for the inclined-plane resolution).
 
 **Sign convention** (identical to `wy` and to the inclined perp axis): +y is up in the world frame. Weight contributes `-w` (downward). Normal contributes `+n` (upward). External force components `fyi` are produced signed by `force_decomposition_rules` as `fyi = Fi·sin(th_Fi)`.
 
@@ -528,26 +544,26 @@ v2 derived `n` on horizontal surfaces via the shortcut `n = w` (family `rough_su
 Generates the net vertical-force sum for a given set of external force indices:
 
 ```python
-# fny_sum = n - w + fy1 + fy2 + ...
+# fny = n - w + fy1 + fy2 + ...
 # + all solve-for-one-unknown variants (same 6-variant-style pattern as
 #   collinear_force_sum_rules and inclined_plane.perp_force_sum)
 ```
 
 Family: `flat.fy_force_sum`.
 
-The number of external force terms is determined at rule-generation time — `all_physics_rules()` inspects the per-body force indices returned by `_extract_force_indices(exercise, body)` (the same helper used for `collinear_force_sum_rules`). The terms included are `fyi` for each index `i` **whose parent force is not already accounted for** as friction (friction's vertical component on a horizontal surface is zero by definition, so it is not added here).
+The number of external force terms is determined at rule-generation time — `all_physics_rules()` inspects the per-body force indices returned by `_extract_force_indices(exercise, body)` (the same helper used for `collinear_force_sum_rules`). The terms included are `fyi` for each index `i`. Friction's vertical component on a horizontal surface is zero by definition, so it does not appear as an `fyi` term (and is instead handled on the x-axis via `fx_friction`, see below).
 
-If `force_indices` is empty the rule degenerates to `fny_sum = n - w` (trivial two-term balance), which is still emitted so that `flat_fy_equilibrium` can close the loop and derive `n`.
+If `force_indices` is empty the rule degenerates to `fny = n - w` (trivial two-term balance), which is still emitted so that `flat_fy_equilibrium` can close the loop and derive `n`.
 
 ##### `flat_fy_equilibrium_rules(start, end, body)` — zero-argument rule
 
 ```python
-# fny_sum = 0
+# fny = 0
 ```
 
 Family: `flat.fy_equilibrium`. Always active when the segment has the `contact` tag **and** does **not** have `inclined_plane` (the inclined perp-axis handles that case instead) **and** does **not** have `vertical_motion` (reserved for future scenarios where the body lifts off the surface — see `flat.newton_y` below). Under these conditions the body rests on a horizontal surface with `ay = 0`, so the net vertical force is zero.
 
-From `fny_sum = 0` combined with `flat_fy_force_sum_rules`, the BFS derives:
+From `fny = 0` combined with `flat_fy_force_sum_rules`, the BFS derives:
 
 ```
 n = w - (fy1 + fy2 + ...)
@@ -558,7 +574,7 @@ which generalises correctly whether external vertical forces are present or not.
 ##### `flat_newton_y_rules(start, end, body)` — optional, deferred
 
 ```python
-# fny_sum = m·ay   (+ inverses: ay = fny_sum / m,  m = fny_sum / ay)
+# fny = m·ay   (+ inverses: ay = fny / m,  m = fny / ay)
 ```
 
 Family: `flat.newton_y`. Gated by a future `vertical_motion` tag. Included here for design completeness; implementation can wait until an exercise in scope actually needs vertical acceleration on a flat surface (e.g. body momentarily lifting off, elevator problems). Not required for v3.0 acceptance exercises.
@@ -574,33 +590,74 @@ Family: `flat.newton_y`. Gated by a future `vertical_motion` tag. Included here 
 **After (v3)** — same exercise:
 ```
 1. weight_magnitude_laws:     w = m·g
-2. flat_fy_force_sum_rules:   fny_sum = n - w              [rule available]
-3. flat_fy_equilibrium_rules: fny_sum = 0
-4. inverse of flat_fy_force_sum_rules:  n = w + fny_sum = w  [same result via longer path]
+2. flat_fy_force_sum_rules:   fny = n - w                   [rule available]
+3. flat_fy_equilibrium_rules: fny = 0
+4. inverse of flat_fy_force_sum_rules:  n = w + fny = w     [same result via longer path]
 5. dynamics.friction:         f = μ·n
 ```
 
 **After (v3)** — rough surface with applied force F at angle θ above horizontal:
 ```
 1. weight_magnitude_laws:         w = m·g
-2. force_decomposition_rules(1):  fy1 = F1·sin(th_F1)      [signed, positive when upward]
-3. flat_fy_force_sum_rules:       fny_sum = n - w + fy1    [includes all external fy]
-4. flat_fy_equilibrium_rules:     fny_sum = 0
+2. force_decomposition_rules(1):  fy1 = F1·sin(th_F1)       [signed, positive when upward]
+3. flat_fy_force_sum_rules:       fny = n - w + fy1         [includes all external fy]
+4. flat_fy_equilibrium_rules:     fny = 0
 5. inverse of flat_fy_force_sum_rules:  n = w - fy1         [correct: smaller n]
-6. dynamics.friction:             f = μ·n = μ·(w - fy1)    [correct: smaller friction]
+6. dynamics.friction:             f = μ·n = μ·(w - fy1)     [correct: smaller friction]
 ```
 
 v2 would give `n = w` at step 1 and `f = μ·w`, overestimating friction — physically wrong.
+
+##### Flat-surface x-axis friction — NEW
+
+`f` (from `friction_scalar_laws`) is a positive magnitude. To enter `collinear_force_sum_rules` correctly it needs a signed x-axis component `fx_friction`. The sign depends on the body's direction of motion in the world frame:
+
+- Body moving in +x direction → friction acts in −x → `fx_friction = −f`
+- Body moving in −x direction → friction acts in +x → `fx_friction = +f`
+
+This mirrors the inclined-plane `fs_friction` + `sliding_down` / `sliding_up` pattern exactly (see OD-3 and `inclined_plane_laws.py`). The direction is extracted by the LLM from the problem statement as a regime tag — `moving_right` or `moving_left` — and is **not** inferred at solve time.
+
+**Why world-frame, not per-body-local.** On a flat surface the quantities `vx`, `ax`, `fnx`, `dx` are world-frame: they are shared across bodies so that cross-body `same_x` relations in encounter exercises remain sound (two bodies moving in opposite directions cannot each define their own "positive = direction of motion"). Therefore the sign of friction must come from the body's motion direction rather than a per-body axis reorientation. The inclined-plane case works differently because `vs`/`as`/`ds` are already per-body-local slope-frame quantities — there the convention is fixed per OD-2.
+
+##### `flat_fx_friction_moving_right_rules(start, end, body)` — gated by `moving_right` tag
+
+```python
+# fx_friction = -f   (friction opposes rightward motion)
+# f = -fx_friction   (inverse,  guard: fx_friction ≤ 0)
+```
+
+Family: `flat.fx_friction_moving_right`.
+
+##### `flat_fx_friction_moving_left_rules(start, end, body)` — gated by `moving_left` tag
+
+```python
+# fx_friction = +f   (friction opposes leftward motion)
+# f = fx_friction    (inverse,  guard: fx_friction ≥ 0)
+```
+
+Family: `flat.fx_friction_moving_left`.
+
+**New quantity** in `quantities.py`:
+
+```python
+def flat_fx_friction(start: str, end: str, body: int) -> QuantityRef: ...   # fx_friction, segment (signed)
+```
+
+**Mutually exclusive tags**: `moving_right` and `moving_left` cannot both appear on the same segment. The LLM emits exactly one per segment that also carries `rough_surface`. On `no_friction` segments neither tag is emitted, `fx_friction` is absent from `collinear_force_sum_rules`, and the x-axis sum reduces to `fnx = fx1 + fx2 + ...` (external forces only).
+
+**Integration with `collinear_force_sum_rules`**: the caller in `all_physics_rules()` inspects the segment's rule families and passes `has_friction=True` when either `flat.fx_friction_moving_right` or `flat.fx_friction_moving_left` is present. `collinear_force_sum_rules` then adds `fx_friction` to its term list. See the `collinear_force_sum_rules` spec above for the exact caller snippet.
 
 ##### What is removed from the v2 port
 
 When porting v2's `checkpoint_constraints.py` to v3, the following constructs are dropped entirely:
 
 - `horizontal_rough_surface_constraints` (the entire function and all its variants)
-- Family `rough_surface.constraint_normal_horizontal` (`n = w`, `w = n`)
-- Family `rough_surface.constraint_horizontal_net_force` (`fnx = fx - f` and permutations) — redundant with `collinear_force_sum_rules`, which generates the x-axis sum dynamically including friction as a negative-signed term
+- Family `rough_surface.constraint_normal_horizontal` (`n = w`, `w = n`) — replaced by `flat.fy_force_sum` + `flat.fy_equilibrium` on the `contact` tag
+- Family `rough_surface.constraint_horizontal_net_force` (`fnx = fx - f` and permutations) — replaced by `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` (gated by motion-direction tags), feeding into the extended `collinear_force_sum_rules` as a signed `fx_friction` term
 
-The `rough_surface` regime tag itself is kept and continues to activate `dynamics.friction` (`f = μ·n`). See `regime_rule_registry.py` section for the updated tag effects.
+The v2 shortcut assumed friction was always subtracted — it happened to be correct only for bodies moving in +x, and silently gave wrong answers for bodies moving in −x. v3 makes the sign explicit and extracted by the LLM, with no hidden default.
+
+The `rough_surface` regime tag itself is kept and continues to activate `dynamics.friction` (`f = μ·n`). See `regime_rule_registry.py` section for the updated tag effects and the new `moving_right` / `moving_left` tags.
 
 ---
 
@@ -916,7 +973,7 @@ On flat segments `vs`/`as`/`ds` never enter the state, so the inclined kinematic
     includes=frozenset({
         ...,  # existing v2 families (unchanged)
         "flat.fy_force_sum",     # ← NEW: net vertical force sum on flat surface
-        "flat.fy_equilibrium",   # ← NEW: fny_sum = 0 when body rests on horizontal surface
+        "flat.fy_equilibrium",   # ← NEW: fny = 0 when body rests on horizontal surface
         # flat.newton_y is NOT listed here — gated by future `vertical_motion` tag
     }),
 ),
@@ -932,13 +989,29 @@ The two new families implement the flat-surface analogue of `inclined_plane.perp
 "rough_surface": TagRuleEffect(
     includes=frozenset({
         "dynamics.friction",   # f = μ·n (carried over from v2, unchanged)
-        # rough_surface.constraint_normal_horizontal   — REMOVED (v2 shortcut: n = w)
-        # rough_surface.constraint_horizontal_net_force — REMOVED (redundant with collinear_force_sum_rules)
+        # rough_surface.constraint_normal_horizontal   — REMOVED (v2 shortcut: n = w;
+        #   replaced by flat.fy_force_sum + flat.fy_equilibrium on `contact` tag)
+        # rough_surface.constraint_horizontal_net_force — REMOVED (v2 shortcut: fnx = fx - f;
+        #   replaced by flat.fx_friction_moving_right / flat.fx_friction_moving_left,
+        #   fed into the extended collinear_force_sum_rules as a signed fx_friction term)
     }),
 ),
 ```
 
-The `rough_surface` tag in v3 means exactly one thing: "friction is active on this segment, so `f = μ·n` applies". The v2 shortcut family `rough_surface.constraint_normal_horizontal` (hardcoded `n = w`) and the redundant family `rough_surface.constraint_horizontal_net_force` (hardcoded `fnx = fx - f`) are both dropped. The x-axis net-force sum is generated dynamically by `collinear_force_sum_rules` with friction included as one of its signed terms; the `n` value is derived from the new `flat.fy_force_sum` + `flat.fy_equilibrium` pair on the `contact` tag.
+The `rough_surface` tag in v3 means exactly one thing: "friction is active on this segment, so `f = μ·n` applies". The v2 shortcut families `rough_surface.constraint_normal_horizontal` (hardcoded `n = w`) and `rough_surface.constraint_horizontal_net_force` (hardcoded `fnx = fx − f`) are both dropped. The x-axis net-force sum is generated dynamically by `collinear_force_sum_rules`, with the friction contribution entering through the signed `fx_friction` term gated by the motion-direction tags below. The `n` value is derived from the `flat.fy_force_sum` + `flat.fy_equilibrium` pair on the `contact` tag.
+
+**New tags: `moving_right` and `moving_left`** — flat-surface motion-direction tags, analogous to the inclined plane's `sliding_down` / `sliding_up`:
+
+```python
+"moving_right": TagRuleEffect(
+    includes=frozenset({"flat.fx_friction_moving_right"}),
+),
+"moving_left": TagRuleEffect(
+    includes=frozenset({"flat.fx_friction_moving_left"}),
+),
+```
+
+These two tags are **mutually exclusive per segment** and only meaningful together with `rough_surface`. The LLM emits exactly one on every rough flat segment where friction is active, based on the body's direction of motion in the world frame. On `no_friction` segments neither tag is emitted. They pull in the signed-friction rule families `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` defined in `dynamics_laws.py` (see "Flat-surface x-axis friction" in that section for the rule specs). The motivation and the reason this cannot collapse into a single "positive = direction of motion" convention is explained there (world-frame axes are shared across bodies for cross-body encounters; per-body reorientation would break `same_x` relations).
 
 **Reserved future tag: `vertical_motion`** — not implemented in v3.0, but the name is reserved. When added, it will enable `flat.newton_y` and disable `flat.fy_equilibrium` on the same segment (body lifting off the surface has `ay ≠ 0`).
 
@@ -953,8 +1026,8 @@ The `rough_surface` tag in v3 means exactly one thing: "friction is active on th
 | Rough incline, accelerating up  | `inclined_plane`, `rough_surface`, `constant_acceleration`, `sliding_up` |
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
-- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up` (see above)
-- `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`
+- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium` (see above)
+- `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`, `"moving_right"`, `"moving_left"`
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
@@ -1454,30 +1527,49 @@ Depends on `QuantityRef.from_render()` (resolved in RQ-1).
 
 The actual shortcut lives in v2's `checkpoint_constraints.py:163-222` in the function `horizontal_rough_surface_constraints`, under two families:
 - `rough_surface.constraint_normal_horizontal` — hardcodes `n = w` (and the inverse `w = n`).
-- `rough_surface.constraint_horizontal_net_force` — hardcodes `fnx = fx - f` (and permutations).
+- `rough_surface.constraint_horizontal_net_force` — hardcodes `fnx = fx − f` (and permutations).
 
-Both break or are redundant:
+Both are physically wrong in the general case:
 - `n = w` is wrong whenever an external vertical force acts on the body (rope pulling upward, hand pushing down at angle, body stacked on top).
-- `fnx = fx - f` duplicates what `collinear_force_sum_rules` already does dynamically in v3 (with friction as one of the indexed terms).
+- `fnx = fx − f` assumes friction is always subtracted, which silently bakes in the convention "body moves in +x direction". A body moving in −x direction has friction acting in +x, so the correct expression is `fnx = fx + f`. v2 had no way to distinguish the two and gave wrong answers for the second case.
 
-**Resolution**: Both families are removed from v3. The replacement mirrors the inclined-plane perpendicular-axis pattern:
+**Resolution**: Both families are removed from v3. The replacement mirrors the inclined-plane slope/perp-axis pattern exactly (see OD-3 — same design, different frame):
 
-- `flat.fy_force_sum`: `fny_sum = n - w + fy1 + fy2 + ...` (signed y-components, +y up; dynamic over external force indices)
-- `flat.fy_equilibrium`: `fny_sum = 0` (zero-argument rule, active when body rests on horizontal surface and has no vertical acceleration)
-- `flat.newton_y` (optional): `fny_sum = m·ay` for future scenarios with vertical motion off the surface
+**Vertical axis** — replaces `n = w` shortcut. Analogous to `inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` + `inclined_plane.newton_perp`:
+
+- `flat.fy_force_sum`: `fny = n − w + fy1 + fy2 + ...` (signed y-components, +y up; dynamic over external force indices)
+- `flat.fy_equilibrium`: `fny = 0` (zero-argument rule, active when body rests on horizontal surface and has no vertical acceleration)
+- `flat.newton_y` (optional): `fny = m·ay` for future scenarios with vertical motion off the surface
 
 The solver derives `n` naturally from equilibrium + force sum, with correct physics in all cases.
 
-**Sign convention**: external vertical force components `fyi` are **signed** (produced by `force_decomposition_rules` as `fyi = Fi·sin(th_Fi)`), consistent with `wy` and with the inclined perp-axis convention.
+**Horizontal axis** — replaces `fnx = fx − f` shortcut. Analogous to `inclined_plane.slope_force_sum` + `inclined_plane.fs_friction_down` / `inclined_plane.fs_friction_up`:
 
-**Impact on simple exercises** (horizontal push on rough floor, no vertical external forces): zero numerical change. The BFS finds `n = w` through a 3-step path (`weight_magnitude → flat_fy_force_sum → flat_fy_equilibrium → solve for n`) instead of the 1-step shortcut. Same answer, few extra node expansions.
+- A new signed segment quantity `fx_friction` is introduced (friction's x-axis component).
+- Two new rule families, gated by new regime tags extracted by the LLM:
+  - `flat.fx_friction_moving_right` (tag: `moving_right`) → `fx_friction = −f`
+  - `flat.fx_friction_moving_left`  (tag: `moving_left`)  → `fx_friction = +f`
+- `collinear_force_sum_rules` is extended to take a `has_friction` parameter. When true, it adds `fx_friction` as an additional signed term to its x-axis sum: `fnx = fx_friction + fx1 + fx2 + ...`
 
-**Impact on exercises with vertical external forces** (applied force at angle on rough surface — already supported via `force_decomposition_rules`): solver now gives the physically correct `n = w - Σ fyi`, not `n = w`.
+The direction of motion is no longer hidden — it is explicitly extracted by the LLM and emitted as a tag, exactly as `sliding_down` / `sliding_up` are extracted for inclined segments. The two tags are mutually exclusive per segment and only meaningful together with `rough_surface`.
+
+**Sign convention**:
+- Vertical: external `fyi` components are **signed** (produced by `force_decomposition_rules` as `fyi = Fi·sin(th_Fi)`), consistent with `wy` and with the inclined perp-axis convention.
+- Horizontal: `fx_friction` is **signed**, set by the motion-direction tag. `fnx` and `fxi` are world-frame as in v2 (they have to be — they are shared across bodies for cross-body `same_x` relations in encounter exercises).
+
+**Why the x-axis cannot just flip its own sign convention per body.** On an inclined surface, the slope-frame quantities (`vs`, `as`, `ds`) are **per-body-local** — each body has its own slope, so "positive = down the slope" (OD-2) is a body-local choice that does not conflict with anything. On a flat surface, `vx`, `ax`, `fnx`, `dx` are **world-frame** — they are shared across all bodies so that `same_x` relations work for two bodies moving in opposite directions (the canonical encounter exercise). Therefore the friction sign cannot be absorbed into the frame; it has to come from the body's motion direction, which is what `moving_right` / `moving_left` encode.
+
+**Impact on simple exercises** (horizontal push on rough floor, body moving right, no vertical external forces): zero numerical change. The BFS finds `n = w` through `weight_magnitude → flat_fy_force_sum → flat_fy_equilibrium → solve for n` and the x-axis balance through `friction_scalar → flat_fx_friction_moving_right → collinear_force_sum_rules`. Same answer, a few extra node expansions.
+
+**Impact on exercises with vertical external forces** (applied force at angle on rough surface — already supported via `force_decomposition_rules`): solver now gives the physically correct `n = w − Σ fyi`, not `n = w`.
+
+**Impact on exercises where the body moves in −x**: solver now gives the physically correct `fnx = fx1 + fx2 + ... + f` (friction contribution has the opposite sign), whereas v2's `fnx = fx − f` would have given a wrong answer.
 
 **Implementation details**:
-- See `dynamics_laws.py` section for `flat_fy_force_sum_rules`, `flat_fy_equilibrium_rules`, `flat_newton_y_rules` specs.
-- See `regime_rule_registry.py` section for the `contact` tag extension and the `rough_surface` tag slim-down.
+- See `dynamics_laws.py` sections "Flat-surface y-axis force balance" and "Flat-surface x-axis friction" for the rule specs (`flat_fy_force_sum_rules`, `flat_fy_equilibrium_rules`, `flat_newton_y_rules`, `flat_fx_friction_moving_right_rules`, `flat_fx_friction_moving_left_rules`), and the extended `collinear_force_sum_rules(force_indices, start, end, body, has_friction)` signature.
+- See `regime_rule_registry.py` section for the `contact` tag extension, the `rough_surface` tag slim-down, and the new `moving_right` / `moving_left` tag definitions.
 - `horizontal_rough_surface_constraints` is **not ported** to v3 (already deleted along with all of `checkpoint_constraints.py`).
+- **Cross-reference**: the design is identical to OD-3 (inclined plane Newton's 2nd law). Both resolutions are the same pattern applied in different frames — a net-force quantity (`fnx`/`fny` on flat, `fns`/`fnn` on slope) built by a dynamic force-sum rule, closed by an equilibrium rule, with friction entering as a signed term gated by a motion-direction tag.
 
 ---
 
@@ -1626,3 +1718,23 @@ messages = [
 (b) Or are they part of the system prompt for step 2?
 
 (c) How many corrections are injected? All matching? Top-N by relevance?
+
+---
+
+## Post-RQ-4 Scan Findings (OPEN)
+
+After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx_friction` + `moving_right` / `moving_left` tags), a second pass through the whole document was done to check for downstream consistency. Clean-cut findings were folded into the resolved sections above. The items below require further decisions and are tracked as open — they depend on an unresolved RQ or on a design choice the user has not yet been asked.
+
+### PS-1: Interaction between RQ-4 / OD-3 sign conventions and RQ-5 energy laws — OPEN
+
+**Dependency**: blocked on RQ-5 (energy laws specification).
+
+When RQ-5 is resolved, the resolution must be cross-checked against the following RQ-4 / OD-3 consequences to ensure the energy laws stay consistent with the new force-balance model:
+
+1. **Energy laws on an inclined segment use `y` (vertical state quantity), not `ds` (slope segment displacement).** v2's `projectile_gravity_energy_laws` already uses `y`. `ds` reaches `y` only through `inclined_path_geometry_rules` (`dy = ds·sin(phi)`) + structural composition from `y_start`/`y_end`. This chain must be verified to close when RQ-5 is finalised — in particular, the solver must be able to reach `y_start` and `y_end` from the set of quantities that an inclined-plane problem typically gives (`phi`, `ds`, starting phase `y`). If it cannot, energy conservation is unreachable on pure inclined problems and RQ-5 must specify an additional bridge (e.g. a rule family that goes directly from `ds`, `phi` to `Δy`, or an explicit `y` given at launch and impact in the exercise statement).
+
+2. **`moving_right` / `moving_left` must not gate any energy-law family.** Energy conservation is direction-agnostic; friction's work on a body is `−f·|displacement|` regardless of which way the body moves. If RQ-5 introduces a work-energy theorem rule family, the friction work term must be built from the unsigned quantities `f` and `|dx|` (or the inclined analogue `f` and `|ds|`), never from `fx_friction` or `fs_friction`. Revisit the spec text of RQ-5 when it is drafted to verify this distinction is preserved.
+
+3. **The `free_flight` tag currently includes `energy.gravity_conservation` in v2.** If RQ-5 keeps that mapping, the `inclined_plane` tag's exclude list in `regime_rule_registry.py` should be re-checked: gravity energy conservation is valid on an inclined surface (it uses world-frame `y`, not slope-frame `ds`), so it must **not** be excluded by `inclined_plane`. The current exclude list does not touch `energy.*` families, so this is consistent — but it will need re-checking if RQ-5 renames the family or pulls it in from a different tag.
+
+**No change to the document is needed until RQ-5 is resolved.** This entry exists so the cross-check does not get forgotten.
