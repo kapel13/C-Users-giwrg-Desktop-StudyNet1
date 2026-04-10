@@ -517,6 +517,91 @@ If no force indices are found for the body, `collinear_force_sum_rules` is not c
 
 v2 had `collinear_applied_force_sum_constraints` in `checkpoint_constraints.py` which hardcoded up to 2 forces and used unindexed `fx`. v3 generates the sum rule dynamically for any number of indexed forces.
 
+#### Flat-surface y-axis force balance — NEW (replaces v2 `horizontal_rough_surface_constraints`)
+
+v2 derived `n` on horizontal surfaces via the shortcut `n = w` (family `rough_surface.constraint_normal_horizontal` in `checkpoint_constraints.py:163-194`). This breaks the moment an external vertical force component acts on the body (e.g. applied force at angle via `force_decomposition_rules` producing a nonzero `fyi`). v3 removes the shortcut and replaces it with a proper y-axis force-balance treatment, mirroring the inclined-plane perpendicular-axis pattern (`inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` + `inclined_plane.newton_perp`).
+
+**Sign convention** (identical to `wy` and to the inclined perp axis): +y is up in the world frame. Weight contributes `-w` (downward). Normal contributes `+n` (upward). External force components `fyi` are produced signed by `force_decomposition_rules` as `fyi = Fi·sin(th_Fi)`.
+
+##### `flat_fy_force_sum_rules(force_indices, start, end, body)` — dynamic sum
+
+Generates the net vertical-force sum for a given set of external force indices:
+
+```python
+# fny_sum = n - w + fy1 + fy2 + ...
+# + all solve-for-one-unknown variants (same 6-variant-style pattern as
+#   collinear_force_sum_rules and inclined_plane.perp_force_sum)
+```
+
+Family: `flat.fy_force_sum`.
+
+The number of external force terms is determined at rule-generation time — `all_physics_rules()` inspects the per-body force indices returned by `_extract_force_indices(exercise, body)` (the same helper used for `collinear_force_sum_rules`). The terms included are `fyi` for each index `i` **whose parent force is not already accounted for** as friction (friction's vertical component on a horizontal surface is zero by definition, so it is not added here).
+
+If `force_indices` is empty the rule degenerates to `fny_sum = n - w` (trivial two-term balance), which is still emitted so that `flat_fy_equilibrium` can close the loop and derive `n`.
+
+##### `flat_fy_equilibrium_rules(start, end, body)` — zero-argument rule
+
+```python
+# fny_sum = 0
+```
+
+Family: `flat.fy_equilibrium`. Always active when the segment has the `contact` tag **and** does **not** have `inclined_plane` (the inclined perp-axis handles that case instead) **and** does **not** have `vertical_motion` (reserved for future scenarios where the body lifts off the surface — see `flat.newton_y` below). Under these conditions the body rests on a horizontal surface with `ay = 0`, so the net vertical force is zero.
+
+From `fny_sum = 0` combined with `flat_fy_force_sum_rules`, the BFS derives:
+
+```
+n = w - (fy1 + fy2 + ...)
+```
+
+which generalises correctly whether external vertical forces are present or not.
+
+##### `flat_newton_y_rules(start, end, body)` — optional, deferred
+
+```python
+# fny_sum = m·ay   (+ inverses: ay = fny_sum / m,  m = fny_sum / ay)
+```
+
+Family: `flat.newton_y`. Gated by a future `vertical_motion` tag. Included here for design completeness; implementation can wait until an exercise in scope actually needs vertical acceleration on a flat surface (e.g. body momentarily lifting off, elevator problems). Not required for v3.0 acceptance exercises.
+
+##### BFS path comparison
+
+**Before (v2)** — rough horizontal surface, horizontal push only:
+```
+1. rough_surface.constraint_normal_horizontal:  n = w      [1-step shortcut]
+2. dynamics.friction:                           f = μ·n
+```
+
+**After (v3)** — same exercise:
+```
+1. weight_magnitude_laws:     w = m·g
+2. flat_fy_force_sum_rules:   fny_sum = n - w              [rule available]
+3. flat_fy_equilibrium_rules: fny_sum = 0
+4. inverse of flat_fy_force_sum_rules:  n = w + fny_sum = w  [same result via longer path]
+5. dynamics.friction:         f = μ·n
+```
+
+**After (v3)** — rough surface with applied force F at angle θ above horizontal:
+```
+1. weight_magnitude_laws:         w = m·g
+2. force_decomposition_rules(1):  fy1 = F1·sin(th_F1)      [signed, positive when upward]
+3. flat_fy_force_sum_rules:       fny_sum = n - w + fy1    [includes all external fy]
+4. flat_fy_equilibrium_rules:     fny_sum = 0
+5. inverse of flat_fy_force_sum_rules:  n = w - fy1         [correct: smaller n]
+6. dynamics.friction:             f = μ·n = μ·(w - fy1)    [correct: smaller friction]
+```
+
+v2 would give `n = w` at step 1 and `f = μ·w`, overestimating friction — physically wrong.
+
+##### What is removed from the v2 port
+
+When porting v2's `checkpoint_constraints.py` to v3, the following constructs are dropped entirely:
+
+- `horizontal_rough_surface_constraints` (the entire function and all its variants)
+- Family `rough_surface.constraint_normal_horizontal` (`n = w`, `w = n`)
+- Family `rough_surface.constraint_horizontal_net_force` (`fnx = fx - f` and permutations) — redundant with `collinear_force_sum_rules`, which generates the x-axis sum dynamically including friction as a negative-signed term
+
+The `rough_surface` regime tag itself is kept and continues to activate `dynamics.friction` (`f = μ·n`). See `regime_rule_registry.py` section for the updated tag effects.
+
 ---
 
 #### `inclined_plane_laws.py` — NEW file (not in v2)
@@ -600,7 +685,7 @@ From `fnn = 0` + `perp_force_sum` the solver derives `n = gn + external_perp_com
 
 For basic exercises `an_perp = 0`, so `perp_equilibrium` (`fnn = 0`) already handles it. `newton_perp` is included for completeness and future scenarios where the body leaves the surface.
 
-**Known limitation (flat surface analogue):** The `weight_y_laws` family on flat surfaces hardcodes `n = m·g`, which is the same kind of shortcut — it breaks when external vertical forces are present (e.g. a rope pulling upward). This is a known architectural issue; flagged here but not resolved in this version. The fix would mirror the perp_force_sum approach: introduce `fny_sum = m·ay` + a flat-surface `fny_equilibrium` (`ay = 0`) to derive `n` from the vertical force balance. For now, `weight_y_laws` remains as-is.
+**Flat surface analogue — resolved, same pattern:** The perp-axis approach above has a direct flat-surface counterpart, defined in `dynamics_laws.py` as `flat_fy_force_sum_rules` + `flat_fy_equilibrium_rules` + `flat_newton_y_rules`. These replace v2's `horizontal_rough_surface_constraints` hardcode (`n = w`) which lived in `checkpoint_constraints.py`, not `weight_y_laws`. `weight_y_laws` itself is carried over from v2 unchanged — it correctly produces `wy = -m·g` and is not the source of any shortcut. See RQ-4 (resolved) for full discussion.
 
 ##### Slope axis: `inclined_plane.newton_slope`, `inclined_plane.slope_force_sum`, and friction sign rules
 
@@ -782,7 +867,9 @@ Kept from v2 with one removal and one addition.
         # gated by constant_acceleration / uniform_velocity tags respectively (see below)
     }),
     excludes=frozenset({
-        "dynamics.weight_y",          # flat-surface n=m·g must not fire on inclined segments
+        "dynamics.weight_y",          # wy = -m·g is world-frame; inclined uses gs/gn instead, no need to pollute state
+        "flat.fy_force_sum",          # replaced by inclined_plane.perp_force_sum (slope-frame)
+        "flat.fy_equilibrium",        # replaced by inclined_plane.perp_equilibrium
         "kinematics.velocity_x",      # horizontal vx/ax/dx laws must not fire — inclined uses vs/as/ds
         "kinematics.displacement_x",
         "kinematics.v_squared_x",
@@ -821,6 +908,39 @@ Kept from v2 with one removal and one addition.
 ```
 
 On flat segments `vs`/`as`/`ds` never enter the state, so the inclined kinematic rules never fire — natural gating, no exclusion needed.
+
+**Extended `contact` tag for flat-surface y-axis force balance:**
+
+```python
+"contact": TagRuleEffect(
+    includes=frozenset({
+        ...,  # existing v2 families (unchanged)
+        "flat.fy_force_sum",     # ← NEW: net vertical force sum on flat surface
+        "flat.fy_equilibrium",   # ← NEW: fny_sum = 0 when body rests on horizontal surface
+        # flat.newton_y is NOT listed here — gated by future `vertical_motion` tag
+    }),
+),
+```
+
+The two new families implement the flat-surface analogue of `inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium`. They derive `n` from the vertical force balance instead of the v2 shortcut `n = w`. See `dynamics_laws.py` section "Flat-surface y-axis force balance" for the rule specs and RQ-4 for the motivation.
+
+**Override rule** (enforced in `skill_rules.all_physics_rules`): when a segment has both `contact` and `inclined_plane`, the two `flat.*` families are **not** added to that segment's rule pool — the inclined-plane perp-axis families handle the perpendicular force balance instead. The flat and inclined approaches are mutually exclusive per segment.
+
+**Slimmed `rough_surface` tag** (drops v2 shortcut families):
+
+```python
+"rough_surface": TagRuleEffect(
+    includes=frozenset({
+        "dynamics.friction",   # f = μ·n (carried over from v2, unchanged)
+        # rough_surface.constraint_normal_horizontal   — REMOVED (v2 shortcut: n = w)
+        # rough_surface.constraint_horizontal_net_force — REMOVED (redundant with collinear_force_sum_rules)
+    }),
+),
+```
+
+The `rough_surface` tag in v3 means exactly one thing: "friction is active on this segment, so `f = μ·n` applies". The v2 shortcut family `rough_surface.constraint_normal_horizontal` (hardcoded `n = w`) and the redundant family `rough_surface.constraint_horizontal_net_force` (hardcoded `fnx = fx - f`) are both dropped. The x-axis net-force sum is generated dynamically by `collinear_force_sum_rules` with friction included as one of its signed terms; the `n` value is derived from the new `flat.fy_force_sum` + `flat.fy_equilibrium` pair on the `contact` tag.
+
+**Reserved future tag: `vertical_motion`** — not implemented in v3.0, but the name is reserved. When added, it will enable `flat.newton_y` and disable `flat.fy_equilibrium` on the same segment (body lifting off the surface has `ay ≠ 0`).
 
 **`constant_acceleration` as safe default**: for exercises that don't explicitly state motion type, the LLM outputs `constant_acceleration`. If the force analysis gives `as = 0`, the const_accel rules produce `vs_end = vs_start + 0·dt = vs_start` — numerically identical to uniform motion. No dynamic rule switching needed.
 
@@ -1208,7 +1328,7 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 
 **Normal force derivation**: `n = m·gn` shortcut removed. The solver now derives `n` naturally from `fnn = 0` (perp equilibrium) + `fnn = gn - n + external_perp` (perp force sum). This generalises correctly when external vertical forces are present.
 
-**Flat surface analogue noted as known limitation**: `weight_y_laws` on flat surfaces still hardcodes `n = m·g`, which has the same structural flaw (breaks when external vertical forces act). Flagged but not fixed in this version.
+**Flat surface analogue — resolved in parallel**: The same perp-axis pattern is applied to flat surfaces via `flat.fy_force_sum` + `flat.fy_equilibrium` + `flat.newton_y` families (`dynamics_laws.py`). These replace the v2 shortcut `n = w` which lived in `checkpoint_constraints.py:horizontal_rough_surface_constraints` — not `weight_y_laws`, which is physically correct and carried over unchanged. See RQ-4 for the full resolution.
 
 **`sliding_down` and `sliding_up` added to `KNOWN_REGIME_TAGS` and `TAG_RULE_EFFECTS`** (see `regime_rule_registry.py` section).
 
@@ -1328,21 +1448,36 @@ Depends on `QuantityRef.from_render()` (resolved in RQ-1).
 
 ---
 
-### RQ-4: `weight_y_laws` flat-surface normal force shortcut
+### RQ-4: Flat-surface normal force shortcut — RESOLVED
 
-The inclined plane correctly derives `n` from `fnn = 0` (perp equilibrium) + `fnn = gn - n + external_perp` (perp force sum). But on flat surfaces, `weight_y_laws` still hardcodes `n = m·g`, which breaks when external vertical forces are present (e.g. a rope pulling upward, a hand pushing down).
+**Attribution correction**: The shortcut is **not** in `weight_y_laws`. v2's `weight_y_laws` (`dynamics_laws.py:84-113`) correctly produces `wy = -m·g` — this is physically sound (weight's y-component is always `-mg` with +y up). Similarly `weight_magnitude_laws` (`w = m·g`) and `friction_scalar_laws` (`f = μ·n` + inverses) are all correct.
 
-**Sub-questions:**
+The actual shortcut lives in v2's `checkpoint_constraints.py:163-222` in the function `horizontal_rough_surface_constraints`, under two families:
+- `rough_surface.constraint_normal_horizontal` — hardcodes `n = w` (and the inverse `w = n`).
+- `rough_surface.constraint_horizontal_net_force` — hardcodes `fnx = fx - f` (and permutations).
 
-(a) Fix now or leave as known limitation?
+Both break or are redundant:
+- `n = w` is wrong whenever an external vertical force acts on the body (rope pulling upward, hand pushing down at angle, body stacked on top).
+- `fnx = fx - f` duplicates what `collinear_force_sum_rules` already does dynamically in v3 (with friction as one of the indexed terms).
 
-(b) If fix: mirror the inclined approach for flat surfaces. Introduce:
-- `fny_sum` = net vertical force = `w - n + fy1 + fy2 + ...` (w = m·g downward, n upward)
-- `fny_equilibrium`: `fny_sum = 0` (when `ay = 0`, body stays on surface)
-- `dynamics.newton_y` already exists: `fny = m·ay`
-- The solver derives `n` naturally from equilibrium + force sum, identical to the inclined approach.
+**Resolution**: Both families are removed from v3. The replacement mirrors the inclined-plane perpendicular-axis pattern:
 
-(c) Impact on existing flat-surface exercises without external forces: zero — `fny_sum = w - n + 0 = 0` → `n = w = m·g`, same result via longer path. The BFS will find both the direct path and the equilibrium path.
+- `flat.fy_force_sum`: `fny_sum = n - w + fy1 + fy2 + ...` (signed y-components, +y up; dynamic over external force indices)
+- `flat.fy_equilibrium`: `fny_sum = 0` (zero-argument rule, active when body rests on horizontal surface and has no vertical acceleration)
+- `flat.newton_y` (optional): `fny_sum = m·ay` for future scenarios with vertical motion off the surface
+
+The solver derives `n` naturally from equilibrium + force sum, with correct physics in all cases.
+
+**Sign convention**: external vertical force components `fyi` are **signed** (produced by `force_decomposition_rules` as `fyi = Fi·sin(th_Fi)`), consistent with `wy` and with the inclined perp-axis convention.
+
+**Impact on simple exercises** (horizontal push on rough floor, no vertical external forces): zero numerical change. The BFS finds `n = w` through a 3-step path (`weight_magnitude → flat_fy_force_sum → flat_fy_equilibrium → solve for n`) instead of the 1-step shortcut. Same answer, few extra node expansions.
+
+**Impact on exercises with vertical external forces** (applied force at angle on rough surface — already supported via `force_decomposition_rules`): solver now gives the physically correct `n = w - Σ fyi`, not `n = w`.
+
+**Implementation details**:
+- See `dynamics_laws.py` section for `flat_fy_force_sum_rules`, `flat_fy_equilibrium_rules`, `flat_newton_y_rules` specs.
+- See `regime_rule_registry.py` section for the `contact` tag extension and the `rough_surface` tag slim-down.
+- `horizontal_rough_surface_constraints` is **not ported** to v3 (already deleted along with all of `checkpoint_constraints.py`).
 
 ---
 
