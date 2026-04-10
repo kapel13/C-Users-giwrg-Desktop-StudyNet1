@@ -1259,34 +1259,43 @@ Greek high school does include exercises with horizontal forces on inclined bodi
 
 The following open questions were identified during a systematic review comparing v2's implementation against v3's architecture spec. They must be resolved before implementation begins.
 
-### RQ-1: `QuantityRef.render()` separator — `_` vs `|`
+### RQ-1: `QuantityRef.render()` separator and inverse parsing — RESOLVED
 
-The ARCHITECTURE.md states that `render()` uses `|` as separator (e.g. `vx|launch_0|b1`, `dx|launch_0|impact_2|b1`). The v2 implementation uses `_` as separator (e.g. `vx_p0_b1`).
+**Decision**: `|` is the v3 separator (breaking change from v2's `_`). Required because semantic phase names contain `_` (e.g. `contact_start_1`), making `_`-separated render strings ambiguous to parse.
 
-With v2's `p0`/`p1` phase names, `_` was unambiguous. With v3's semantic phase names like `contact_start_1`, `_` creates **parsing ambiguity**: `vx_contact_start_1_b1` — is the phase `contact_start_1` or `contact`?
+**Render format**:
+- Global: `name` (e.g. `g`)
+- Body constant: `name|b{body}` (e.g. `m|b1`)
+- State: `name|phase|b{body}` (e.g. `vx|launch_0|b1`)
+- Segment: `name|phase|end_phase|b{body}` (e.g. `dx|launch_0|impact_2|b1`)
 
-**Sub-questions:**
+The `b` prefix on the body field disambiguates it from phase names.
 
-(a) Confirm `|` as the v3 separator. This is a breaking change from v2.
+**Inverse parsing**: `QuantityRef` gains a classmethod:
 
-(b) Is `QuantityRef.from_render(s: str) -> QuantityRef` needed? The `known` and `unknown` fields of `ParsedExercise` use render strings as keys. To build the initial `SolverState`, these must be parsed back into `QuantityRef` objects. Where does this inverse parsing live — as a classmethod on `QuantityRef`, or as a standalone function in a builder module?
+```python
+@classmethod
+def from_render(cls, s: str) -> "QuantityRef":
+    parts = s.split("|")
+    if len(parts) == 1:                        # global
+        return cls(name=parts[0])
+    if len(parts) == 2 and parts[1].startswith("b"):  # body constant
+        return cls(name=parts[0], body=int(parts[1][1:]))
+    if len(parts) == 3 and parts[2].startswith("b"):  # state
+        return cls(name=parts[0], phase=parts[1], body=int(parts[2][1:]))
+    if len(parts) == 4 and parts[3].startswith("b"):  # segment
+        return cls(name=parts[0], phase=parts[1], end_phase=parts[2], body=int(parts[3][1:]))
+    raise InvariantViolation(f"Cannot parse render string: {s!r}")
+```
 
-(c) Format spec: `name|phase|end_phase|b{body}` for segments, `name|phase|b{body}` for state, `name|b{body}` for body constants, `name` for globals. The `b` prefix on the body field disambiguates it from phase names. Is this the intended format?
+This lives on `QuantityRef` itself (in `shared_kernel/domain/quantity_ref.py`) — it is the inverse of `render()` and has no subject-specific knowledge.
 
 ---
 
-### RQ-2: BFS engine input contract
+### RQ-2: BFS engine input contract — RESOLVED
 
-The v2 BFS (`discover_paths`) accepts an `ExerciseDefinition` object and uses:
-- `exercise.initial_state()` → `State`
-- `exercise.goal` → `QuantityRef`
-- `exercise.active_rule_families` → `set[str]` (used to filter rules inside the BFS loop)
+**Decision**: The v3 BFS accepts raw primitives, not an exercise object:
 
-In v3, `ExerciseDefinition` is replaced by `ParsedExercise`. The BFS engine lives in `shared_kernel` and must not import physics.
-
-**Sub-questions:**
-
-(a) Should the v3 BFS accept raw primitives instead of an exercise object?
 ```python
 def discover_paths(
     initial_state: SolverState,
@@ -1295,24 +1304,27 @@ def discover_paths(
     config: DiscoveryConfig | None = None,
 ) -> PathTree:
 ```
-This makes it fully subject-agnostic. The caller (`generate_path_tree` use case) handles the conversion from `ParsedExercise` → primitives.
 
-(b) Is the `active_rule_families` filter inside the BFS removed? In v3, rules are pre-filtered per-segment by `all_rules_for_exercise()`, so the BFS receives only applicable rules. The v2 filter is redundant in v3.
+This makes it fully subject-agnostic. The caller (`generate_path_tree` use case) handles `ParsedExercise` → primitives conversion.
+
+The `active_rule_families` filter inside the BFS loop is **removed**. In v3, rules are pre-filtered per-segment by `all_rules_for_exercise()` before being passed to the BFS. The BFS runs every rule it receives — no family check needed.
 
 ---
 
-### RQ-3: `ParsedExercise` → `SolverState` conversion
+### RQ-3: `ParsedExercise` → `SolverState` conversion — RESOLVED
 
-`ParsedExercise.known` is `dict[str, float]` where keys are `QuantityRef.render()` strings. To run the BFS, these must become a `SolverState(quantities={QuantityRef: float})`.
+**Decision**: Standalone helper function inside the `generate_path_tree` use case (or a small helper module next to it). Not a method on `ParsedExercise` (that would couple physics to shared_kernel).
 
-**Sub-questions:**
+```python
+def _build_initial_state(exercise: ParsedExercise) -> SolverState:
+    quantities = {
+        QuantityRef.from_render(key): value
+        for key, value in exercise.known.items()
+    }
+    return SolverState(quantities=quantities)
+```
 
-(a) Where does this conversion live? Options:
-- A method on `ParsedExercise` (couples physics to shared_kernel)
-- A standalone function in `physics/engine/` or `physics/domain/`
-- Inside the `generate_path_tree` use case
-
-(b) This conversion depends on `QuantityRef.from_render()` (see RQ-1b). Both must be resolved together.
+Depends on `QuantityRef.from_render()` (resolved in RQ-1).
 
 ---
 
@@ -1355,33 +1367,29 @@ The v3 ARCHITECTURE.md does not mention energy laws explicitly.
 
 ---
 
-### RQ-6: Student-facing module status labels
+### RQ-6: Student-facing module status labels — RESOLVED
 
-`student_input_parser/` and `submission_evaluation/` file docstrings say "STATUS: Unchanged from prototype_v2. Import fixes only." This is misleading — these modules **cannot** work with v3's semantic phase names, new quantities, dynamic force indexing, and multi-body timelines without significant redesign.
+**Decision**: Change all docstrings in `student_input_parser/` and `submission_evaluation/` from `"STATUS: Unchanged from prototype_v2. Import fixes only."` to `"STATUS: Deferred — requires v3-specific redesign. Placeholder only."`.
 
-**Sub-questions:**
-
-(a) Change docstrings to "STATUS: Deferred — requires v3-specific redesign. Placeholder only." to avoid false expectations during implementation.
-
-(b) These modules are explicitly out of scope for Phase 1 (teacher side). Confirm no architecture work is needed on them until the teacher side is implemented and validated.
+These modules cannot work with v3's semantic phase names, new quantities (`vs`, `as`, `ds`, `fns`, `fnn`, `phi`), dynamic force indexing (`fx1` not `fx`), and multi-body timelines. They are explicitly out of scope for Phase 1 (teacher side). No architecture work is needed on them until the teacher side is implemented and validated.
 
 ---
 
-### RQ-7: `generate_path_tree` use case orchestration
+### RQ-7: `generate_path_tree` use case orchestration — RESOLVED
 
-This is the central entry point: `ParsedExercise` → `PathTree`. No spec exists for the v3 version.
+**Decision**: The `generate_path_tree` use case follows this flow:
 
-**Sub-questions:**
+```python
+def generate_path_tree(exercise: ParsedExercise, config: DiscoveryConfig | None = None) -> PathTree:
+    rules = all_rules_for_exercise(exercise)          # includes event constraints
+    initial_state = _build_initial_state(exercise)     # RQ-3
+    goal = QuantityRef.from_render(exercise.unknown)   # RQ-1
+    return discover_paths(initial_state, goal, rules, config)
+```
 
-(a) Proposed flow:
-1. `all_rules_for_exercise(exercise)` → `tuple[RuleVariant, ...]`
-2. Parse `exercise.known` → `SolverState` (depends on RQ-3)
-3. Parse `exercise.unknown` → `QuantityRef` goal (depends on RQ-1b)
-4. `discover_paths(initial_state, goal, rules, config)` → `PathTree`
+**Event constraints**: Generated inside `all_rules_for_exercise()` → `rules_for_body()` → `infer_event_constraints()`. They are part of the rules tuple before the BFS sees them.
 
-(b) Where do event constraints enter? They are generated inside `all_rules_for_exercise()` via `infer_event_constraints()`, so they are included in the rules tuple before the BFS. Confirm this is the intended flow.
-
-(c) Does this use case also handle the `InteractionSpec` → `RelationSpec` mapping (via `mappers.py`)? Or is that done earlier in the ingestion pipeline? In the current spec, `ParsedExercise.relations` is "populated by mapper, not by LLM" — but when exactly?
+**InteractionSpec → RelationSpec mapping**: Done in the ingestion pipeline (`mappers.py`), immediately after LLM extraction and before the `ParsedExercise` reaches the solver. By the time `generate_path_tree` is called, `exercise.relations` is already populated. The solver never sees `InteractionSpec`.
 
 ---
 
@@ -1399,35 +1407,28 @@ v2 has `BootstrapSettings(debug, max_depth, max_paths)` and a minimal `build_con
 
 ---
 
-### RQ-9: `_extract_force_indices()` placement and edge cases
+### RQ-9: `_extract_force_indices()` placement and edge cases — RESOLVED
 
-The function is described in the `dynamics_laws.py` section but called from `all_physics_rules()` in `skill_rules.py`.
+**Decision**: The function lives in `skill_rules.py`. It inspects `ParsedExercise` (a physics-level object) and is called only from `all_physics_rules()` — it belongs with its caller, not in `dynamics_laws.py`.
 
-**Sub-questions:**
-
-(a) Which file owns this function? `skill_rules.py` (since it's the caller and inspects the exercise), or `dynamics_laws.py` (since it's force-related)?
-
-(b) What happens when a force index appears only in `unknown` but not in `known`? E.g., the exercise asks for `fx1` but neither `F1` nor `th_F1` are given. The decomposition rules need `F1`+`th_F1` to produce `fx1`. If the solver can derive `F1` and `th_F1` from other paths (e.g. via Newton's law and geometry), the rules should still be generated. Confirm: force indices are extracted from **both** `known` and `unknown` (as the current spec implies).
+Force indices are extracted from **both** `exercise.known` and `exercise.unknown`. If the exercise asks for `fx1` but `F1`/`th_F1` are not given, the decomposition rules must still be generated — the BFS may derive `F1` and `th_F1` through other paths (Newton's law, geometry, etc.).
 
 ---
 
-### RQ-10: `infer_event_constraints()` spec
+### RQ-10: `infer_event_constraints()` spec — RESOLVED
 
-Referenced in `skill_rules.py` but not independently documented.
+**Decision**: Simple loop, no extra logic:
 
-**Sub-questions:**
-
-(a) Is it simply:
 ```python
 def infer_event_constraints(phase_events: dict[str, str], body: int, phases: list[str]) -> tuple[RuleVariant, ...]:
-    rules = []
+    rules: list[RuleVariant] = []
     for phase_id, event_name in phase_events.items():
-        event = PhysicsEvent(event_name)
+        event = PhysicsEvent(event_name)   # raises ValueError if unknown
         rules.extend(event_constraints(event, phase_id, body, phases))
     return tuple(rules)
 ```
 
-(b) Are there cases where event names from the LLM don't map to `PhysicsEvent` enum values? What's the error handling — skip unknown events, raise, or warn?
+Unknown event names raise `ValueError` (fail fast). An event name that doesn't map to `PhysicsEvent` means the LLM extraction was wrong — silently skipping would produce incorrect solver behavior. The `ParsedExercise.validate_structure()` validator should also check event names against `PhysicsEvent` values, catching this even earlier.
 
 ---
 
@@ -1450,35 +1451,23 @@ No test spec exists.
 
 ---
 
-### RQ-12: `DiscoveryConfig` placement
+### RQ-12: `DiscoveryConfig` placement — RESOLVED
 
-v2 has `DiscoveryConfig(max_depth, max_paths, max_queue_size)` as a frozen dataclass inside `discovery_engine.py`.
-
-**Sub-questions:**
-
-(a) Keep it in `discovery_engine.py` (co-located with the BFS)?
-(b) Or move to `shared_kernel/domain/` (since the BFS is subject-agnostic and config is a pure value object)?
-(c) Or derive from `BootstrapSettings` at runtime?
+**Decision**: Keep `DiscoveryConfig` in `discovery_engine.py`, co-located with the BFS engine (its only consumer). It is an implementation detail of the BFS algorithm, not a domain concept. The `generate_path_tree` use case can construct it from `BootstrapSettings` at call time if needed.
 
 ---
 
-### RQ-13: Dead code in v2 `skill_rules.py`
+### RQ-13: Dead code in v2 `skill_rules.py` — RESOLVED
 
-Lines 428–454 of v2's `skill_rules.py` are unreachable — they come after `return tuple(local_rules)` on line 427 inside `all_physics_rules()`. This is a second implementation of the same function that was left behind after a refactor.
-
-**Action**: Do not port this dead code to v3. Note here for implementor awareness only.
+**Decision**: Do not port. Lines 428–454 of v2's `skill_rules.py` are unreachable (after `return` on line 427). Implementor note only — no architecture impact.
 
 ---
 
-### RQ-14: `scenario.py` SCENARIOS dict — update or keep as legacy?
+### RQ-14: `scenario.py` SCENARIOS dict — RESOLVED
 
-`ScenarioDef` is documented as "organizational only — not part of the solve pipeline." But:
+**Decision**: Deferred. `ScenarioDef` and the `SCENARIOS` dict are organizational only — not used in the teacher-side solve pipeline. They serve teacher UI and curriculum tools.
 
-(a) Do the SCENARIOS dict entries need updating for v3? (New scenarios like inclined plane, semantic phase names instead of PhaseIndex, removed `allowed_rule_families` field.)
-
-(b) `PhaseIndex` class is removed in v3 (phases are plain strings). This affects `ScenarioDef.phases` type — from `tuple[PhaseIndex, ...]` to `tuple[str, ...]`.
-
-(c) Are SCENARIOS used anywhere in the teacher-side pipeline, or only in teacher UI/curriculum tools? If only UI, this can be deferred entirely.
+`PhaseIndex` class is removed in v3; `ScenarioDef.phases` becomes `tuple[str, ...]` (plain strings). The `allowed_rule_families` field is removed (derived at runtime from segment regimes). These changes and new scenario entries (inclined plane, etc.) are applied when teacher UI work begins — not now.
 
 ---
 
