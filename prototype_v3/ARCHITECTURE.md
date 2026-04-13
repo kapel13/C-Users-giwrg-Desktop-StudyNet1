@@ -64,6 +64,7 @@ prototype_v3/
 │   │   │   ├── quantities.py
 │   │   │   ├── derived_shortcuts.py
 │   │   │   ├── inclined_plane_laws.py ← NEW: existing laws (Newton, kinematics) expressed in slope frame (vs/as/ds)
+│   │   │   ├── energy_laws.py       ← NEW: Ek/Ug/Em definitions, conservation, work concept (W_net/W_gravity/W_friction/W_Fi), work-energy theorem
 │   │   │   └── policies.py
 │   │   ├── engine/
 │   │   └── ingestion/
@@ -825,7 +826,7 @@ Family: `inclined_plane.slope_force_decomposition`.
 
 Family: `inclined_plane.path_geometry`.
 
-`dy` and `dx` retain their standard meanings. `ds` is the new quantity that bridges the inclined kinematic frame to the standard axes. `energy.gravity_conservation` uses `y` state quantities (vertical) — the solver derives `dy = y_end - y_start` through structural composition, then reaches `ds` via this rule.
+`dy` and `dx` retain their standard meanings. `ds` is the new quantity that bridges the inclined kinematic frame to the standard axes. The energy families (`energy.gravitational_pe_definition`, `energy.work_gravity`, `energy.mechanical_conservation` — see `energy_laws.py`) use the world-frame vertical state quantity `y`; on an inclined segment the solver derives `dy = y_end − y_start` via structural composition, then reaches `ds` via this geometry rule (or equivalently uses the `W_gravity = m·g·dy` variant directly).
 
 ##### `inclined_kinematics_const_accel_laws(start, end, body)`
 
@@ -877,6 +878,267 @@ The `inclined_plane` tag excludes the standard horizontal kinematic families so 
 - `ParsedExercise` / `BodyTimeline`: unchanged
 - `encounter_rules.py`: unchanged
 - Events (`events.py`): no new events for basic inclined plane. Future compound scenario (inclined → projectile): at the shared transition phase checkpoint (whatever name the LLM assigns — e.g. `"B"`, `"bottom"`, `"end"`), rules converting slope-frame velocity to Cartesian will be needed — e.g. `vx|<phase>|b1 = vs|<phase>|b1·cos(phi|...|b1)` and `vy|<phase>|b1 = ±vs|<phase>|b1·sin(phi|...|b1)`. `<phase>` is the LLM-extracted phase name — not a reserved keyword; the system treats it identically to any other phase. These rules operate on the standard `vs`/`vx`/`vy` state quantities — no new quantity names needed. Sign of `vy` depends on direction of travel (down-slope → negative `vy`). Implementation: new rule family in `inclined_plane_laws.py`, gated by a future `inclined_to_projectile` tag.
+
+---
+
+#### `energy_laws.py` — NEW file (not in v2)
+
+Complete rewrite of v2's single `projectile_gravity_energy_laws` function (which had only 2 variants and no concept of work). The v3 module decomposes mechanical energy into first-class quantities, introduces **work** (έργο) as a concept, and provides the full work-energy theorem alongside mechanical energy conservation.
+
+> **Relation to v2**: v2's `energy.gravity_conservation` family (one rule: `½m·vm² + m·g·y` conserved, 2 variants) is replaced by the family set below. The physics is identical — only the decomposition and the number of reachable paths change. See RQ-5 (resolved) for the migration analysis.
+
+##### Design principle: atomic decomposition, no shortcuts
+
+Every law is decomposed into its smallest physically meaningful rule, so the BFS can chain them in any direction. No monolithic formulas. No hardcoded vx = 0 / dy = 0 cases — the bridge rules (`vm² = vx² + vy²` in `derived_shortcuts.py`, `dy = y_end − y_start` in `structural_laws.py`) are the only way components and magnitudes talk to each other. A free-fall exercise reaches `Ek` from `vy` via `vx = 0 → vm² = vx² + vy² → vm → Ek`, a 5-step chain with full physical transparency. No direct `Ek = ½·m·vy²` shortcut is introduced — it would duplicate the general chain and bake in an assumption (vx = 0) that the BFS is perfectly capable of deriving itself. See RQ-5 for the Option A / Option B discussion that settled this.
+
+##### New quantities
+
+**State quantities** (one value per phase checkpoint):
+
+| Symbol | Meaning |
+|---|---|
+| `Ek` | kinetic energy = ½·m·vm² (≥ 0) |
+| `Ug` | gravitational potential energy = m·g·y (signed; depends on choice of origin for y) |
+| `Em` | mechanical energy = Ek + Ug |
+
+**Segment quantities** (one value per segment):
+
+| Symbol | Meaning |
+|---|---|
+| `W_gravity` | work done by gravity over the segment |
+| `W_friction` | work done by friction over the segment (≤ 0 when friction is present; absent from state when segment has no friction) |
+| `W_F1`, `W_F2`, ... | work done by external force i over the segment (indexed the same way as `F1`, `F2`, …) |
+| `W_net` | total work done on the body over the segment |
+
+Added to `quantities.py`:
+
+```python
+def kinetic_energy(phase: str, body: int) -> QuantityRef: ...             # Ek,          state
+def gravitational_pe(phase: str, body: int) -> QuantityRef: ...           # Ug,          state
+def mechanical_energy(phase: str, body: int) -> QuantityRef: ...          # Em,          state
+def work_gravity(start: str, end: str, body: int) -> QuantityRef: ...     # W_gravity,   segment
+def work_friction(start: str, end: str, body: int) -> QuantityRef: ...    # W_friction,  segment
+def work_external(i: int, start: str, end: str, body: int) -> QuantityRef: ...  # W_Fi,  segment
+def work_net(start: str, end: str, body: int) -> QuantityRef: ...         # W_net,       segment
+```
+
+The LLM canonical-symbol rules (see `prompt_builder.py`) accept Greek-notation aliases commonly used in textbooks (`K` → `Ek`, `U` → `Ug`, `E` → `Em`, Greek `Α` / Greek `W` subscripts → `W_…`). Canonicalization happens in `scoped_quantity_builder.py`.
+
+##### `energy_kinetic_definition_rules(phase, body)` — 3 variants
+
+```python
+# Forward:   m, vm → Ek       (Ek = ½·m·vm²)
+# Inverse:   Ek, m → vm        (vm = √(2·Ek/m),   guards: m > 0,  Ek ≥ 0)
+# Inverse:   Ek, vm → m        (m = 2·Ek/vm²,     guard: vm ≠ 0)
+```
+
+Family: `energy.kinetic_definition`. **Unconditional** — added for every phase of every body by `all_physics_rules()`. The identity `Ek = ½·m·vm²` always holds; no regime tag can disable it.
+
+##### `energy_gravitational_pe_definition_rules(phase, body)` — 4 variants
+
+```python
+# Forward:   m, g, y → Ug     (Ug = m·g·y)
+# Inverse:   Ug, g, y → m     (m = Ug/(g·y),     guards: g·y ≠ 0)
+# Inverse:   Ug, m, y → g     (g = Ug/(m·y),     guards: m·y ≠ 0)
+# Inverse:   Ug, m, g → y     (y = Ug/(m·g),     guards: m·g ≠ 0)
+```
+
+Family: `energy.gravitational_pe_definition`. **Unconditional**. The value of `Ug` depends on the choice of origin for `y`; this choice is part of the problem statement (the LLM extracts `y` values at each phase using the stated reference level).
+
+##### `energy_mechanical_definition_rules(phase, body)` — 3 variants
+
+```python
+# Forward:   Ek, Ug → Em      (Em = Ek + Ug)
+# Inverse:   Em, Ug → Ek      (Ek = Em − Ug)
+# Inverse:   Em, Ek → Ug      (Ug = Em − Ek)
+```
+
+Family: `energy.mechanical_definition`. **Unconditional**.
+
+##### `energy_mechanical_conservation_rules(phase_pairs, body)` — 2 variants per pair
+
+```python
+# Em_start → Em_end            (Em_end = Em_start)
+# Em_end → Em_start            (Em_start = Em_end)
+```
+
+Family: `energy.mechanical_conservation`.
+
+**Spanning scope**: all-pairs within a consecutive chain of conservative segments. A "conservative segment" for a body is one where (a) the segment's rule families include either `no_friction` or `free_flight` (no dissipation) **and** (b) no external forces are present for this body in this segment (no `F*`/`fx*`/`fy*`/`fs*`/`fn*` entries scoped to `|start|end|b{body}`). The second condition is checked via `_segment_force_indices(exercise, body, start, end)` — the segment-scoped counterpart of `_extract_force_indices()` (see `skill_rules.py`).
+
+Why both conditions are required: mechanical energy is conserved only when every force doing work is conservative. Gravity is conservative (and contributes `ΔUg`, already accounted for in `Em`). Friction is dissipative (fails condition a). An applied external force — even one as simple as a constant horizontal push — is generally non-conservative in the sense relevant here: it transfers energy into or out of the mechanical system, violating `Em_start = Em_end`. Such cases are handled by the work-energy theorem instead (below), which remains correct in all cases.
+
+**Chain assembly**: `all_physics_rules()` walks `phase_ids[0..n]`, flags each segment `(phase_ids[i], phase_ids[i+1])` as conservative or not, groups contiguous runs of conservative segments, and for each run emits conservation rules between every pair of phases in the run. If segment 0 is conservative, segment 1 isn't, and segments 2–3 are conservative, two independent runs are produced (no rule spans the gap at segment 1).
+
+This is the **generalisation** of the v2 `energy.gravity_conservation` family, which always applied within `free_flight` segments — v3 extends it to any conservative segment regardless of regime (smooth incline, free fall, projectile), with correct gating when the regime changes.
+
+##### `energy_work_energy_theorem_rules(start, end, body)` — 3 variants
+
+```python
+# W_net, Ek_start → Ek_end     (Ek_end = Ek_start + W_net)
+# W_net, Ek_end → Ek_start     (Ek_start = Ek_end − W_net)
+# Ek_start, Ek_end → W_net     (W_net = Ek_end − Ek_start)
+```
+
+Family: `energy.work_energy_theorem`. **Unconditional per segment**. The theorem `W_net = ΔEk` is a direct consequence of Newton's 2nd law integrated over displacement; it holds regardless of which forces are present. Combined with `energy.work_net_sum` (below), it provides the energy-balance path for any segment.
+
+##### `energy_work_gravity_rules(start, end, body)` — 5 variants
+
+```python
+# Forward:   m, g, y_start, y_end → W_gravity
+#            (W_gravity = m·g·(y_start − y_end))
+# Inverse:   W_gravity, g, y_start, y_end → m     (guards: g ≠ 0, y_start ≠ y_end)
+# Inverse:   W_gravity, m, y_start, y_end → g     (guards: m ≠ 0, y_start ≠ y_end)
+# Inverse:   W_gravity, m, g, y_end → y_start     (guards: m·g ≠ 0)
+# Inverse:   W_gravity, m, g, y_start → y_end     (guards: m·g ≠ 0)
+```
+
+Family: `energy.work_gravity`. **Unconditional per segment**. Expresses work done by gravity as `−ΔUg`. Consistent with `Ug = m·g·y`: `W_gravity = Ug_start − Ug_end` by substitution.
+
+##### Work of friction on a flat surface
+
+Uses the signed segment quantities `fx_friction` (from `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` in `dynamics_laws.py`) and `dx` (signed horizontal displacement). The product is the scalar work of friction — sign cancels correctly in both motion directions:
+
+- `moving_right`: `fx_friction = −f`, `dx > 0` → `W_friction = (−f)(+dx) = −f·|dx|` (dissipative, correct)
+- `moving_left`:  `fx_friction = +f`, `dx < 0` → `W_friction = (+f)(−|dx|) = −f·|dx|` (dissipative, correct)
+
+```python
+# fx_friction, dx → W_friction     (W_friction = fx_friction · dx)
+# W_friction, fx_friction → dx     (guard: fx_friction ≠ 0)
+# W_friction, dx → fx_friction     (guard: dx ≠ 0)
+```
+
+Family: `energy.work_friction_flat`. Tag-gated: included by `moving_right` and `moving_left` (the same tags that include the `flat.fx_friction_*` families — the motion direction drives both the friction-sign rule and the friction-work rule).
+
+##### Work of friction on an inclined surface
+
+Exactly parallel to the flat case, using slope-frame quantities. Uses `fs_friction` (from `inclined_plane.fs_friction_down` / `inclined_plane.fs_friction_up` in `inclined_plane_laws.py`) and `ds` (signed slope displacement, positive = down the slope per OD-2).
+
+- `sliding_down`: `fs_friction = −f`, `ds > 0` → `W_friction = −f·|ds|` (dissipative)
+- `sliding_up`:   `fs_friction = +f`, `ds < 0` → `W_friction = −f·|ds|` (dissipative)
+
+```python
+# fs_friction, ds → W_friction     (W_friction = fs_friction · ds)
+# W_friction, fs_friction → ds     (guard: fs_friction ≠ 0)
+# W_friction, ds → fs_friction     (guard: ds ≠ 0)
+```
+
+Family: `energy.work_friction_inclined`. Tag-gated: included by `sliding_down` and `sliding_up`.
+
+##### Work of an external force — flat segments
+
+On a flat horizontal contact segment, the body is constrained to the surface, so y does not change (`dy = 0` by surface contact). The 2D work integral `W_Fi = fxi·dx + fyi·dy` collapses to the horizontal-component term:
+
+```python
+# fxi, dx → W_Fi                   (W_Fi = fxi · dx)
+# W_Fi, fxi → dx                   (guard: fxi ≠ 0)
+# W_Fi, dx → fxi                   (guard: dx ≠ 0)
+```
+
+Family: `energy.work_external_force_flat`. Per force index `i`, per segment, per body. **Dynamic gating**: called from `all_physics_rules()` for each force index in `_segment_force_indices(exercise, body, start, end)`, when the segment does **not** carry `inclined_plane` (and does not carry the future `vertical_motion` tag). The correctness condition "dy = 0 on flat contact" is a geometric consequence of surface contact, not a shortcut — it is the flat counterpart of `dn = 0` on an inclined surface (already baked into `inclined_plane.perp_equilibrium`).
+
+**Limitation — free flight segments**: `energy.work_external_force_flat` does not fire on `free_flight` segments (no surface contact → `dy ≠ 0`). v3.0 acceptance exercises do not include free-flight problems with external forces (beyond gravity), so no rule family is specified for that case. If such an exercise enters scope later, the correct rule is `W_Fi = fxi·dx + fyi·dy` (full 2D), gated by `free_flight`.
+
+##### Work of an external force — inclined segments
+
+On an inclined segment, the body is constrained to the surface (`dn = 0` by `inclined_plane.perp_equilibrium`). The work integral in the slope frame collapses to the slope-component term:
+
+```python
+# fsi, ds → W_Fi                   (W_Fi = fsi · ds)
+# W_Fi, fsi → ds                   (guard: fsi ≠ 0)
+# W_Fi, ds → fsi                   (guard: ds ≠ 0)
+```
+
+Family: `energy.work_external_force_inclined`. Per force index `i`, per segment, per body. Dynamically gated by force index presence in the segment **and** the segment carrying the `inclined_plane` tag. The slope-frame components `fsi`, `fni` are produced by `inclined_frame_force_decomposition_rules` (see `inclined_plane_laws.py`).
+
+##### `energy_work_net_sum_rules(start, end, body, has_friction, force_indices)` — dynamic sum
+
+The total work on the body is the algebraic sum of the works of all forces acting during the segment:
+
+```python
+# no_friction, no external forces:   W_net = W_gravity
+# no_friction, external forces i,j:  W_net = W_gravity + W_Fi + W_Fj
+# with friction, no external forces: W_net = W_gravity + W_friction
+# with friction, external forces:    W_net = W_gravity + W_friction + W_Fi + W_Fj + ...
+# + all solve-for-one-unknown variants (same 6-variant-style pattern as
+#   collinear_force_sum_rules)
+```
+
+Family: `energy.work_net_sum`. **Unconditional per segment**, but the term list is computed at rule-generation time by inspecting the segment's rule families and force indices. The caller snippet:
+
+```python
+has_friction = (
+    "energy.work_friction_flat" in families or
+    "energy.work_friction_inclined" in families
+)
+seg_force_indices = _segment_force_indices(exercise, body, start, end)
+rules += energy_work_net_sum_rules(start, end, body, has_friction, seg_force_indices)
+```
+
+Note: `W_gravity` is always included because gravity always acts. There is no flag to omit it.
+
+##### Why `free_flight` counts as conservative
+
+`free_flight` means "body is not in contact with any surface, only gravity acts". No friction, no contact forces, no external applied forces (in v3.0 scope). This is by construction a conservative situation — mechanical energy is conserved. Adding `free_flight` alongside `no_friction` in the `energy.mechanical_conservation` inclusion list is therefore not a convenience shortcut; it reflects the physical content of the tag.
+
+##### Integration with `all_physics_rules()`
+
+```python
+# Energy state-quantity definitions — unconditional per phase
+for phase_id in phase_ids:
+    rules += energy_kinetic_definition_rules(phase_id, body)
+    rules += energy_gravitational_pe_definition_rules(phase_id, body)
+    rules += energy_mechanical_definition_rules(phase_id, body)
+
+# Per-segment work rules
+conservative_flags: list[bool] = []
+for i in range(len(phase_ids) - 1):
+    start, end = phase_ids[i], phase_ids[i + 1]
+    families = segment_rule_families[(start, end)]
+    seg_force_indices = _segment_force_indices(exercise, body, start, end)
+
+    # Unconditional per segment
+    rules += energy_work_energy_theorem_rules(start, end, body)
+    rules += energy_work_gravity_rules(start, end, body)
+
+    # Friction work — tag-gated via motion direction families
+    if "energy.work_friction_flat" in families:
+        rules += energy_work_friction_flat_rules(start, end, body)
+    if "energy.work_friction_inclined" in families:
+        rules += energy_work_friction_inclined_rules(start, end, body)
+
+    # External force work — dynamic per force index
+    for force_idx in seg_force_indices:
+        if "inclined_plane" in families:
+            rules += energy_work_external_force_inclined_rules(force_idx, start, end, body)
+        else:
+            rules += energy_work_external_force_flat_rules(force_idx, start, end, body)
+
+    # Net-work sum — dynamic term list
+    has_friction = (
+        "energy.work_friction_flat" in families or
+        "energy.work_friction_inclined" in families
+    )
+    rules += energy_work_net_sum_rules(start, end, body, has_friction, seg_force_indices)
+
+    # Track conservativeness for the spanning conservation rule below
+    has_no_dissipation = "no_friction" in families or "free_flight" in families
+    conservative_flags.append(has_no_dissipation and not seg_force_indices)
+
+# Mechanical conservation — all-pairs within each contiguous conservative run
+for run in _contiguous_true_runs(conservative_flags):
+    # run = [i, i+1, ..., j]  (contiguous segment indices, all conservative)
+    phases_in_run = phase_ids[run[0] : run[-1] + 2]   # all phase ids touched
+    rules += energy_mechanical_conservation_rules(phases_in_run, body)
+```
+
+`_contiguous_true_runs` is a small utility that partitions a boolean list into runs of consecutive `True` indices. No spanning rule crosses a dissipative or externally-forced segment.
+
+##### What does NOT change
+
+- `core_laws.py`, `dynamics_laws.py`, `inclined_plane_laws.py`: unchanged. Energy laws are a new file, not woven into the existing physics modules. Rationale: energy is a cross-cutting derived concept that applies across kinematic regimes (flat, inclined, free flight) — it earns its own file rather than being split.
+- BFS engine: unchanged.
+- `ParsedExercise` / `BodyTimeline`: unchanged. The LLM does not emit energy quantities directly; it emits positions, velocities, forces, masses. Energy quantities appear only as BFS-internal derived quantities — except when the problem statement explicitly asks for `Ek`, `Ug`, or `Em` (in which case the LLM outputs them as canonical symbols and `scoped_quantity_builder.py` validates the scope).
 
 ---
 
@@ -940,10 +1202,16 @@ Kept from v2 with one removal and one addition.
 
 ```python
 "sliding_down": TagRuleEffect(
-    includes=frozenset({"inclined_plane.fs_friction_down"}),
+    includes=frozenset({
+        "inclined_plane.fs_friction_down",
+        "energy.work_friction_inclined",   # ← NEW: W_friction = fs_friction · ds (signed)
+    }),
 ),
 "sliding_up": TagRuleEffect(
-    includes=frozenset({"inclined_plane.fs_friction_up"}),
+    includes=frozenset({
+        "inclined_plane.fs_friction_up",
+        "energy.work_friction_inclined",   # ← NEW: same family, sign cancellation handled by fs_friction sign
+    }),
 ),
 ```
 
@@ -1004,14 +1272,44 @@ The `rough_surface` tag in v3 means exactly one thing: "friction is active on th
 
 ```python
 "moving_right": TagRuleEffect(
-    includes=frozenset({"flat.fx_friction_moving_right"}),
+    includes=frozenset({
+        "flat.fx_friction_moving_right",
+        "energy.work_friction_flat",   # ← NEW: W_friction = fx_friction · dx (signed)
+    }),
 ),
 "moving_left": TagRuleEffect(
-    includes=frozenset({"flat.fx_friction_moving_left"}),
+    includes=frozenset({
+        "flat.fx_friction_moving_left",
+        "energy.work_friction_flat",   # ← NEW: same family, sign cancellation handled by fx_friction sign
+    }),
 ),
 ```
 
 These two tags are **mutually exclusive per segment** and only meaningful together with `rough_surface`. The LLM emits exactly one on every rough flat segment where friction is active, based on the body's direction of motion in the world frame. On `no_friction` segments neither tag is emitted. They pull in the signed-friction rule families `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` defined in `dynamics_laws.py` (see "Flat-surface x-axis friction" in that section for the rule specs). The motivation and the reason this cannot collapse into a single "positive = direction of motion" convention is explained there (world-frame axes are shared across bodies for cross-body encounters; per-body reorientation would break `same_x` relations).
+
+**Extended existing tags for mechanical energy conservation:**
+
+```python
+"no_friction": TagRuleEffect(
+    includes=frozenset({
+        ...,  # existing v2 families (unchanged)
+        "energy.mechanical_conservation",   # ← NEW: Em_start = Em_end (gated per conservative run)
+    }),
+),
+"free_flight": TagRuleEffect(
+    includes=frozenset({
+        ...,  # existing v2 families (unchanged)
+        "energy.mechanical_conservation",   # ← NEW: projectile / free-fall segments are conservative
+    }),
+),
+```
+
+The tag inclusion is necessary but **not sufficient** for the conservation rule to fire on a given pair of phases. `skill_rules.all_physics_rules` applies two additional guards before emitting `energy.mechanical_conservation`:
+
+1. **Segment must carry no external forces**: if `_segment_force_indices(body, start, end)` returns a non-empty set, the segment can have `W_Fi ≠ 0` and `Em` is not preserved. In that case the work-energy theorem (`energy.work_energy_theorem`, always unconditional) is the correct tool, not conservation.
+2. **All-pairs spanning only over contiguous conservative runs**: conservation is emitted for **every** pair `(phases[i], phases[j])` with `i < j` where every segment in between is simultaneously `no_friction` (or `free_flight`) **and** free of external forces. This lets the BFS chain `Em_p0 = Em_p2` directly across an apex when `p0 → p1` and `p1 → p2` are both conservative — essential for projectile energy problems.
+
+See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for the pseudocode of the conservative-run scan that produces the pair list.
 
 **Reserved future tag: `vertical_motion`** — not implemented in v3.0, but the name is reserved. When added, it will enable `flat.newton_y` and disable `flat.fy_equilibrium` on the same segment (body lifting off the surface has `ay ≠ 0`).
 
@@ -1026,7 +1324,7 @@ These two tags are **mutually exclusive per segment** and only meaningful togeth
 | Rough incline, accelerating up  | `inclined_plane`, `rough_surface`, `constant_acceleration`, `sliding_up` |
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
-- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium` (see above)
+- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium`, and the new energy-family entries `energy.mechanical_conservation` (on `no_friction` and `free_flight`), `energy.work_friction_flat` (on `moving_right` / `moving_left`), `energy.work_friction_inclined` (on `sliding_down` / `sliding_up`). The unconditional energy families (`energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`, `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, and the per-force `energy.work_external_force_{flat,inclined}` families) are not tag-gated — they are emitted unconditionally by `skill_rules.all_physics_rules` for every segment / phase pair in the exercise (see `energy_laws.py`)
 - `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`, `"moving_right"`, `"moving_left"`
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
@@ -1325,7 +1623,9 @@ Two categories:
 
 - **Consecutive-only**: kinematic rules (`kinematics_1d_const_accel_core_laws`, `kinematics_1d_uniform_core_laws`, `inclined_kinematics_const_accel_laws`, `inclined_kinematics_uniform_laws`, `projectile_vertical_motion_laws`, `projectile_horizontal_motion_laws`). Generated only for `(phase_ids[i], phase_ids[i+1])` pairs. Reason: these laws hold between adjacent states; applying them across a regime change is physically wrong.
 
-- **All-pairs spanning**: `projectile_gravity_energy_laws` and `structural_segment_composition_rules`. Generated for all `(phase_ids[i], phase_ids[j])` pairs where `j > i`. Reason: energy conservation and structural displacement composition are valid across multiple segments. A student may legitimately apply energy conservation from launch directly to impact without going through apex.
+- **All-pairs spanning**: `energy.mechanical_conservation` and `structural_segment_composition_rules`. `structural_segment_composition_rules` is generated for all `(phase_ids[i], phase_ids[j])` pairs where `j > i` (displacement composition is always valid across multiple segments). `energy.mechanical_conservation` uses a **restricted** all-pairs form: pairs `(phase_ids[i], phase_ids[j])` are emitted only when every intermediate segment `(phase_ids[k], phase_ids[k+1])` for `i ≤ k < j` is a *conservative segment* — i.e. it carries `no_friction` (or `free_flight`) **and** has no external-force indices in `_segment_force_indices`. This lets a student apply energy conservation from launch directly to impact through an apex in a conservative free-flight exercise, but blocks the rule from spanning a rough-surface segment where mechanical energy is actually dissipated. The full scan pseudocode lives in `energy_laws.py` under "`energy.mechanical_conservation`". The other energy families have their own spanning discipline, documented there:
+  - `energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition` — **per-state** (one rule set per phase id, no spanning).
+  - `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_friction_{flat,inclined}`, `energy.work_external_force_{flat,inclined}`, `energy.work_net_sum` — **per-segment** (one rule set per consecutive pair `(phase_ids[i], phase_ids[i+1])`, never spanning).
 
 **Case 3 — `constant_acceleration_shared` linking rule**
 
@@ -1573,24 +1873,33 @@ The direction of motion is no longer hidden — it is explicitly extracted by th
 
 ---
 
-### RQ-5: Energy laws specification
+### RQ-5: Energy laws specification — RESOLVED
 
-v2 has `projectile_gravity_energy_laws` in `core_laws.py`:
-```
-½·m·vm_start² + m·g·y_start = ½·m·vm_end² + m·g·y_end
-```
+**Decision**: rewrite from scratch as a dedicated module `physics/domain/energy_laws.py`. v2's single `projectile_gravity_energy_laws` function (one monolithic family `energy.gravity_conservation` with 2 variants, formula `½·m·vm_start² + m·g·y_start = ½·m·vm_end² + m·g·y_end`) is discarded. v3 decomposes mechanical energy into first-class quantities and introduces **work** (έργο) as a concept. The full specification lives in the `energy_laws.py` section of this document — the summary below records the design decisions and answers the sub-questions.
 
-The v3 ARCHITECTURE.md does not mention energy laws explicitly.
+**Design principle**: atomic decomposition, no shortcuts. The BFS explores energy reasoning by chaining atomic rules — `Ek`, `Ug`, `Em`, `W_gravity`, `W_friction`, `W_Fi`, `W_net` are all first-class state/segment quantities. There is no direct `Ek = ½·m·vy²` shortcut for free-fall; the chain `Ek → vm (via definition) → vy (via the existing vm² = vx² + vy² decomposition)` uses the bridge rules already present in `core_laws.py` (**Option A**).
 
-**Sub-questions:**
+**Sub-questions answered:**
 
-(a) Are energy laws carried over to v3 as-is? They use `y` (vertical position, state quantity) and `vm` (speed magnitude, state quantity) — both are standard-frame quantities that work correctly on inclined planes without modification (vertical height is `y`, not `ds`).
+(a) **Not carried over as-is** — decomposed. `Ek`, `Ug`, `Em` become state quantities; `W_gravity`, `W_friction`, `W_Fi`, `W_net` become segment quantities. The definitions (`Ek = ½·m·vm²`, `Ug = m·g·y`, `Em = Ek + Ug`) are unconditional per-state rule families. Mechanical energy conservation `Em_start = Em_end` is emitted only on conservative segment runs (see point (c)).
 
-(b) Do they need a dedicated file (`energy_laws.py`) or stay in `core_laws.py`?
+(b) **Dedicated file** `physics/domain/energy_laws.py` (new). Separating energy from `core_laws.py` is justified by size (11 rule families, ~250 LoC) and by the unique gating logic (conservative-run scan, work-of-friction signed-quantity handling, dynamic external-force work term list).
 
-(c) Which regime tags gate them? In v2, `free_flight` includes `energy.gravity_conservation`. Should `constant_acceleration` and `inclined_plane` also include it? (Energy conservation applies whenever only gravity does work — the tag gating must reflect this.)
+(c) **Gating** — summary of the resolution (full matrix in `regime_rule_registry.py` section):
+- `energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition` — unconditional per state.
+- `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, `energy.work_external_force_{flat,inclined}` — unconditional per segment. (Work-energy theorem is always valid, even on dissipative segments.)
+- `energy.work_friction_flat` — on `moving_right` / `moving_left` tags (uses signed `fx_friction · dx`).
+- `energy.work_friction_inclined` — on `sliding_down` / `sliding_up` tags (uses signed `fs_friction · ds`).
+- `energy.mechanical_conservation` — on `no_friction` or `free_flight` tags, **with two extra guards enforced in `skill_rules.all_physics_rules`**: (i) the segment(s) involved must carry no external forces (`_segment_force_indices` returns empty), (ii) spanning across multiple segments is allowed only when every intermediate segment is conservative under both conditions simultaneously. `constant_acceleration` does NOT unconditionally include conservation — a rough-surface rough-acceleration segment is explicitly dissipative. `inclined_plane` does NOT include it either; conservation on a smooth incline is picked up via the `no_friction` tag that also appears on that same segment. The `inclined_plane` tag's `excludes` list was verified to not drop any `energy.*` family (it only excludes `flat.*` and `kinematics.*_x` families).
 
-(d) Work-energy theorem and kinetic energy rules — needed for v3 scope, or deferred?
+(d) **Both are in v3 scope**: the full work-energy theorem `W_net = ΔEk` (family `energy.work_energy_theorem`) and the kinetic-energy definition `Ek = ½·m·vm²` (family `energy.kinetic_definition`) are specified. They coexist with mechanical-energy conservation: work-energy always applies, conservation applies only on conservative runs. The BFS has redundant paths (more chains reach the same goal), which is the intended behaviour of the path-discovery solver.
+
+**Cross-checks vs RQ-4 / OD-3** (from PS-1):
+- Work of friction uses existing signed quantities (`fx_friction`, `fs_friction`), so sign cancellation is automatic in both motion directions — no absolute values, no direction-specific formulas. Verified against both `moving_right`/`moving_left` and `sliding_down`/`sliding_up` conventions.
+- Work of gravity uses `dy` (world-frame vertical displacement), which is a state-delta quantity available on every segment regardless of frame. On inclined segments `dy = ds · sin(φ)` is supplied by `inclined_plane.path_geometry`, so `Ug` and `W_gravity` remain reachable from slope-frame solutions.
+- Work of external forces has two families — `energy.work_external_force_flat` (`W_Fi = fxi · dx`, exploits `dy = 0` on flat) and `energy.work_external_force_inclined` (`W_Fi = fsi · ds`, exploits `dn = 0` on inclined). Emitted dynamically per force index, mirroring `collinear_force_sum_rules`.
+
+See `energy_laws.py` section for the full family listing and the conservative-run scan pseudocode.
 
 ---
 
@@ -1725,16 +2034,14 @@ messages = [
 
 After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx_friction` + `moving_right` / `moving_left` tags), a second pass through the whole document was done to check for downstream consistency. Clean-cut findings were folded into the resolved sections above. The items below require further decisions and are tracked as open — they depend on an unresolved RQ or on a design choice the user has not yet been asked.
 
-### PS-1: Interaction between RQ-4 / OD-3 sign conventions and RQ-5 energy laws — OPEN
+### PS-1: Interaction between RQ-4 / OD-3 sign conventions and RQ-5 energy laws — RESOLVED
 
-**Dependency**: blocked on RQ-5 (energy laws specification).
+**Resolution**: RQ-5 is resolved (see the `energy_laws.py` and `regime_rule_registry.py` sections). The three cross-checks originally tracked here have all been verified against the final energy spec:
 
-When RQ-5 is resolved, the resolution must be cross-checked against the following RQ-4 / OD-3 consequences to ensure the energy laws stay consistent with the new force-balance model:
+1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = m·g·dy` that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights.
 
-1. **Energy laws on an inclined segment use `y` (vertical state quantity), not `ds` (slope segment displacement).** v2's `projectile_gravity_energy_laws` already uses `y`. `ds` reaches `y` only through `inclined_path_geometry_rules` (`dy = ds·sin(phi)`) + structural composition from `y_start`/`y_end`. This chain must be verified to close when RQ-5 is finalised — in particular, the solver must be able to reach `y_start` and `y_end` from the set of quantities that an inclined-plane problem typically gives (`phi`, `ds`, starting phase `y`). If it cannot, energy conservation is unreachable on pure inclined problems and RQ-5 must specify an additional bridge (e.g. a rule family that goes directly from `ds`, `phi` to `Δy`, or an explicit `y` given at launch and impact in the exercise statement).
+2. **Friction work uses signed quantities, not unsigned — VERIFIED.** The original concern (that `moving_right`/`moving_left` might incorrectly gate energy families) was re-examined: the signed-quantity approach is actually *more* correct than `−f·|d|`, because `fx_friction` is defined so that `fx_friction · dx` evaluates to the correct (negative) work value automatically — `fx_friction` is negative when moving right (so `dx > 0`), positive when moving left (so `dx < 0`), and the product is negative either way. `f` itself is unsigned (magnitude from `f = μ·n`). `fx_friction` is the signed vector component. This is consistent with the rest of the v3 force-balance model (OD-3) and avoids introducing an absolute-value primitive into the rule language. Same reasoning for `fs_friction · ds` on inclined segments. The families `energy.work_friction_flat` / `energy.work_friction_inclined` are therefore correctly gated by the motion-direction tags — the tag availability is what indicates `fx_friction` / `fs_friction` exists in the state.
 
-2. **`moving_right` / `moving_left` must not gate any energy-law family.** Energy conservation is direction-agnostic; friction's work on a body is `−f·|displacement|` regardless of which way the body moves. If RQ-5 introduces a work-energy theorem rule family, the friction work term must be built from the unsigned quantities `f` and `|dx|` (or the inclined analogue `f` and `|ds|`), never from `fx_friction` or `fs_friction`. Revisit the spec text of RQ-5 when it is drafted to verify this distinction is preserved.
+3. **`inclined_plane` exclude list does not drop any `energy.*` family — VERIFIED.** The exclude set is `{dynamics.weight_y, flat.fy_force_sum, flat.fy_equilibrium, kinematics.velocity_x, kinematics.displacement_x, kinematics.v_squared_x, kinematics.avg_velocity_x, kinematics.uniform_dx}`. No `energy.*` family appears, so every energy family remains available on inclined segments. Mechanical-energy conservation on a smooth incline is correctly enabled via the `no_friction` tag that always co-occurs with `inclined_plane` on frictionless inclined segments.
 
-3. **The `free_flight` tag currently includes `energy.gravity_conservation` in v2.** If RQ-5 keeps that mapping, the `inclined_plane` tag's exclude list in `regime_rule_registry.py` should be re-checked: gravity energy conservation is valid on an inclined surface (it uses world-frame `y`, not slope-frame `ds`), so it must **not** be excluded by `inclined_plane`. The current exclude list does not touch `energy.*` families, so this is consistent — but it will need re-checking if RQ-5 renames the family or pulls it in from a different tag.
-
-**No change to the document is needed until RQ-5 is resolved.** This entry exists so the cross-check does not get forgotten.
+**No further action.** The cross-checks pass; RQ-5 resolution is consistent with RQ-4 / OD-3.
