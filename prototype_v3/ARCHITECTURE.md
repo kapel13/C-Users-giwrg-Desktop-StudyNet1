@@ -873,6 +873,35 @@ Delegates to `_kinematics_1d_uniform(start, end, body, vel="vs", disp="ds")`. Fo
 
 Family: `inclined_plane.kinematics_uniform`.
 
+##### `inclined_velocity_magnitude_rules(phase, body)` — bridge between slope and magnitude
+
+On an inclined surface the body is constrained to the slope, so its total speed `vm` equals the absolute value of its slope-frame signed velocity `vs` — there is no perpendicular component (guaranteed by `inclined_plane.perp_equilibrium`: `an_perp = 0`). This family closes the energy chain on inclined segments: without it, `Ek ← vm` has no way to reach `vs`, and exercises asking for kinetic / mechanical energy on an incline cannot be solved.
+
+Per-phase (state-scoped), 3 variants:
+
+```python
+# Forward (unconditional):
+#   vs → vm       (vm = sqrt(vs²),   equivalently vm = |vs|)
+#
+# Inverse, gated by sliding_down (vs > 0 guaranteed by OD-2 convention):
+#   vm → vs       (vs = +vm)
+#
+# Inverse, gated by sliding_up (vs < 0 guaranteed by OD-2 convention):
+#   vm → vs       (vs = −vm)
+```
+
+Family split into three sub-families for clean tag gating:
+
+- `inclined_plane.velocity_magnitude_definition` — the forward variant only. **Unconditional** per phase (emitted for every phase of every body whose first-adjacent segment carries `inclined_plane`). The formula `vm = sqrt(vs²)` is always valid — it needs no sign information.
+- `inclined_plane.velocity_sign_down` — the `vs = +vm` inverse variant. Tag-gated by `sliding_down` (included in that tag's `TagRuleEffect`).
+- `inclined_plane.velocity_sign_up` — the `vs = −vm` inverse variant. Tag-gated by `sliding_up`.
+
+**Why this split rather than a single 2-variant family**: the inverse direction (`vm → vs`) has two different numeric answers depending on motion direction, and the only way to discriminate between them is the motion-direction tag. Keeping the variants in separate families lets the tag registry gate them directly, consistently with how `flat.fx_friction_moving_right` / `flat.fx_friction_moving_left` and `inclined_plane.fs_friction_down` / `inclined_plane.fs_friction_up` already work.
+
+**Rest case (`vs = 0`)**: the forward variant gives `vm = 0` unconditionally, without needing any motion tag. Covers equilibrium / launch-from-rest phases on inclines (body placed on the slope with `vs_start = 0`).
+
+**Per-phase vs per-segment scope**: `vs` and `vm` are both state quantities — emitted at phase checkpoints. The family is called per phase, not per segment. The segment's motion-direction tag (`sliding_down` or `sliding_up`) gates the inverse variants for the phases bounding that segment. If a body changes direction between two segments (e.g. slides up then down, with `apex` in between), the two runs emit different gated inverses — both are still consistent because the `vs` value at the apex phase is zero, so both inverses agree (vs = ±0 = 0).
+
 ##### Integration with `all_physics_rules()`
 
 When `inclined_plane` is in the segment's rule families, `all_physics_rules` calls:
@@ -896,7 +925,18 @@ if "inclined_plane.kinematics_const_accel" in families:
     rules += inclined_kinematics_const_accel_laws(start, end, body)  # gated by constant_acceleration tag
 if "inclined_plane.kinematics_uniform" in families:
     rules += inclined_kinematics_uniform_laws(start, end, body)      # gated by uniform_velocity tag
+
+# Slope-to-magnitude velocity bridge — per phase, unconditional forward variant
+# plus motion-direction-gated inverses (required so energy families can reach vs via vm).
+for phase_id in (start, end):
+    rules += inclined_velocity_magnitude_definition_rules(phase_id, body)   # vm = sqrt(vs²)
+    if "inclined_plane.velocity_sign_down" in families:
+        rules += inclined_velocity_sign_down_rules(phase_id, body)          # vs = +vm
+    if "inclined_plane.velocity_sign_up" in families:
+        rules += inclined_velocity_sign_up_rules(phase_id, body)            # vs = −vm
 ```
+
+Deduplication for shared phases: `rules_for_body` concatenates per-segment rule lists, so a phase shared between two consecutive inclined segments would generate its magnitude-definition rule twice. `RuleVariant` ids are deterministic (`"inclined_plane.velocity_magnitude_definition::{phase}::b{body}"`), so the BFS cycle-detection already deduplicates on id before running — no runtime impact.
 
 The `inclined_plane` tag excludes the standard horizontal kinematic families so that `vx`/`ax`/`dx` rules do not fire in inclined segments (see `regime_rule_registry.py`).
 
@@ -1209,9 +1249,11 @@ Kept from v2 with one removal and one addition.
         "inclined_plane.perp_equilibrium",
         "inclined_plane.newton_perp",
         "inclined_plane.newton_slope",
+        "inclined_plane.velocity_magnitude_definition",  # ← NEW: vm = sqrt(vs²), unconditional forward
         # inclined_plane.slope_force_sum is NOT listed here — gated dynamically like collinear_force_sum_rules
         # inclined_plane.kinematics_const_accel and inclined_plane.kinematics_uniform are NOT here —
         # gated by constant_acceleration / uniform_velocity tags respectively (see below)
+        # inclined_plane.velocity_sign_down / velocity_sign_up are NOT here — gated by sliding_down / sliding_up
     }),
     excludes=frozenset({
         "dynamics.weight_y",          # wy = -m·g is world-frame; inclined uses gs/gn instead, no need to pollute state
@@ -1232,13 +1274,15 @@ Kept from v2 with one removal and one addition.
 "sliding_down": TagRuleEffect(
     includes=frozenset({
         "inclined_plane.fs_friction_down",
-        "energy.work_friction_inclined",   # ← NEW: W_friction = fs_friction · ds (signed)
+        "energy.work_friction_inclined",      # W_friction = fs_friction · ds (signed)
+        "inclined_plane.velocity_sign_down",  # vs = +vm  inverse of velocity-magnitude bridge
     }),
 ),
 "sliding_up": TagRuleEffect(
     includes=frozenset({
         "inclined_plane.fs_friction_up",
-        "energy.work_friction_inclined",   # ← NEW: same family, sign cancellation handled by fs_friction sign
+        "energy.work_friction_inclined",      # same family, sign cancellation handled by fs_friction sign
+        "inclined_plane.velocity_sign_up",    # vs = −vm  inverse of velocity-magnitude bridge
     }),
 ),
 ```
@@ -1352,7 +1396,7 @@ See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for t
 | Rough incline, accelerating up  | `inclined_plane`, `rough_surface`, `constant_acceleration`, `sliding_up` |
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
-- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium`, and the new energy-family entries `energy.mechanical_conservation` (on `no_friction` and `free_flight`), `energy.work_friction_flat` (on `moving_right` / `moving_left`), `energy.work_friction_inclined` (on `sliding_down` / `sliding_up`). The unconditional energy families (`energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`, `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, and the per-force `energy.work_external_force_{flat,inclined}` families) are not tag-gated — they are emitted unconditionally by `skill_rules.all_physics_rules` for every segment / phase pair in the exercise (see `energy_laws.py`)
+- `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium`, and the new energy-family entries `energy.mechanical_conservation` (on `no_friction` and `free_flight`), `energy.work_friction_flat` (on `moving_right` / `moving_left`), `energy.work_friction_inclined` (on `sliding_down` / `sliding_up`). The `inclined_plane` tag's `includes` also carries `inclined_plane.velocity_magnitude_definition` (forward-only, unconditional bridge `vm = sqrt(vs²)`); the motion-direction-gated inverses `inclined_plane.velocity_sign_down` / `velocity_sign_up` ride on `sliding_down` / `sliding_up` respectively. The unconditional energy families (`energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`, `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, and the per-force `energy.work_external_force_{flat,inclined}` families) are not tag-gated — they are emitted unconditionally by `skill_rules.all_physics_rules` for every segment / phase pair in the exercise (see `energy_laws.py`)
 - `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`, `"moving_right"`, `"moving_left"`
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
@@ -1398,11 +1442,12 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 **Rules that remain in v3 prompt (kept from v2):**
 
-- Greek terminology priority: `λείο/λεία/χωρίς τριβές → no_friction`, `τριβή/τραχύ → rough_surface`
+- Greek terminology priority: `λείο/λεία/χωρίς τριβές → no_friction`, `τριβή/τραχύ → rough_surface`. The `no_friction` tag is NOT just "no friction force" — it is also the signal that the solver may apply mechanical-energy conservation on that segment (provided no external applied forces act on the body). Always emit `no_friction` on smooth contact segments, even if the exercise does not explicitly ask for energy — the BFS may still need it to close an energy path.
 - Force role distinction: `fx1` = applied horizontal force, `f` = friction magnitude, `fnx` = net/resultant. Never rewrite applied force as net force.
 - Do NOT invent extra checkpoints — add a new phase ONLY when regime actually changes (force stops, contact changes, apex/impact/encounter occurs). Do not split a segment just because the solution has two steps.
 - `"Falls from height 30m"` → `y=30` at launch phase, NOT `dy=+30`
 - Downward `dy` is negative (sign convention)
+- **`dx` and `vx` are signed components, NOT magnitudes.** `dx = x_end − x_start` by definition. The LLM must not output `dx` as a "distance travelled" — it must reason from the end position minus the start position at the phases bounding the segment. Example: a body that starts at `x = 10` and moves leftwards, ending at `x = 2`, has `dx = 2 − 10 = −8`, not `+8`. Same discipline for `vx` per phase: a body moving with speed 5 m/s to the left at a phase has `vx = −5`, not `+5`. The canonicalizer never flips signs, and the physics rules (friction work, Newton's 2nd law x-axis, kinematics) depend on the signed value being correct. The LLM's internal reasoning should always be "where is the body at the end phase minus where it was at the start phase", not "how far did it travel".
 - `constant_acceleration_shared` only when statement explicitly says acceleration is constant across ALL segments
 - Mass → `body_constant` scope
 - Prefer weak extraction over hallucinated completeness — omit if not stated
@@ -1912,7 +1957,7 @@ The direction of motion is no longer hidden — it is explicitly extracted by th
 
 **Decision**: rewrite from scratch as a dedicated module `physics/domain/energy_laws.py`. v2's single `projectile_gravity_energy_laws` function (one monolithic family `energy.gravity_conservation` with 2 variants, formula `½·m·vm_start² + m·g·y_start = ½·m·vm_end² + m·g·y_end`) is discarded. v3 decomposes mechanical energy into first-class quantities and introduces **work** (έργο) as a concept. The full specification lives in the `energy_laws.py` section of this document — the summary below records the design decisions and answers the sub-questions.
 
-**Design principle**: atomic decomposition, no shortcuts. The BFS explores energy reasoning by chaining atomic rules — `Ek`, `Ug`, `Em`, `W_gravity`, `W_friction`, `W_Fi`, `W_net` are all first-class state/segment quantities. There is no direct `Ek = ½·m·vy²` shortcut for free-fall; the chain `Ek → vm (via definition) → vy (via the existing vm² = vx² + vy² decomposition)` uses the bridge rules already present in `core_laws.py` (**Option A**).
+**Design principle**: atomic decomposition, no shortcuts. The BFS explores energy reasoning by chaining atomic rules — `Ek`, `Ug`, `Em`, `W_gravity`, `W_friction`, `W_Fi`, `W_net` are all first-class state/segment quantities. There is no direct `Ek = ½·m·vy²` shortcut for free-fall; the chain `Ek → vm (via definition) → vy (via the existing vm² = vx² + vy² decomposition)` uses the bridge rules already present in `core_laws.py` (**Option A**). On inclined segments the symmetric chain `Ek → vm → vs` closes through the bridge family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`) plus the motion-direction-gated inverse families `inclined_plane.velocity_sign_down` (`vs = +vm`) / `inclined_plane.velocity_sign_up` (`vs = −vm`). See `inclined_plane_laws.py` → "velocity_magnitude_rules" subsection. Without this bridge, inclined-plane energy exercises would be unreachable by the BFS.
 
 **Sub-questions answered:**
 
@@ -2073,7 +2118,7 @@ After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx
 
 **Resolution**: RQ-5 is resolved (see the `energy_laws.py` and `regime_rule_registry.py` sections). The three cross-checks originally tracked here have all been verified against the final energy spec:
 
-1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = m·g·dy` that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights.
+1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = m·g·dy` that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights. **Velocity bridge `vm ↔ vs`**: the family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`, unconditional) plus the motion-direction-gated inverses on `sliding_down` / `sliding_up` close the chain `Ek → vm → vs` on inclined segments. Without this bridge inclined-plane energy exercises would be unreachable — the absence was a real bug in the first RQ-5 draft, introduced during the gap-close pass that added it.
 
 2. **Friction work uses signed quantities, not unsigned — VERIFIED.** The original concern (that `moving_right`/`moving_left` might incorrectly gate energy families) was re-examined: the signed-quantity approach is actually *more* correct than `−f·|d|`, because `fx_friction` is defined so that `fx_friction · dx` evaluates to the correct (negative) work value automatically — `fx_friction` is negative when moving right (so `dx > 0`), positive when moving left (so `dx < 0`), and the product is negative either way. `f` itself is unsigned (magnitude from `f = μ·n`). `fx_friction` is the signed vector component. This is consistent with the rest of the v3 force-balance model (OD-3) and avoids introducing an absolute-value primitive into the rule language. Same reasoning for `fs_friction · ds` on inclined segments. The families `energy.work_friction_flat` / `energy.work_friction_inclined` are therefore correctly gated by the motion-direction tags — the tag availability is what indicates `fx_friction` / `fs_friction` exists in the state.
 
