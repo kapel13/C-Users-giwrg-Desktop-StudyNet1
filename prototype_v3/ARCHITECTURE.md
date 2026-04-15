@@ -1775,26 +1775,102 @@ class CorrectionExample:
 
 `query(exercise: ParsedExercise) -> list[CorrectionExample]` — calls `build_lookup_key`, queries the generic store. Fallback: if no exact match, retries with tags-only key (`frozenset(all_tags)`).
 
-#### `ingest_exercise_statement` use case — orchestration
+#### `ingest_statement` use case — orchestration
 
 ```python
-def ingest_exercise_statement(statement: str) -> ParsedExercise:
-    # Step 1: CoT
-    cot_messages = build_cot_prompt(statement)
-    cot_output = openai_adapter.complete(cot_messages)
+def ingest_statement(
+    statement_text: str,
+    extraction_payload: str | None = None,
+    *,
+    container: dict,
+    skip_cot: bool = False,
+) -> TeacherStatementIngestionResult:
+    llm_adapter      = container["llm_adapter"]
+    correction_store = container["correction_store"]
 
-    # Step 2: structured extraction
-    extraction_messages = build_extraction_prompt(statement, cot_output)
-    raw_exercise = openai_adapter.parse_structured(
-        extraction_messages,
-        response_format=ParsedExercise,
+    # Step 1 — CoT (skipped in cached/fixture mode).
+    cot_reasoning = ""
+    if not skip_cot:
+        corrections = correction_store.query_by_text(statement_text)
+        cot_messages = build_cot_prompt(statement_text, corrections=corrections)
+        cot_reasoning = llm_adapter.parse_structured(
+            cot_messages, CotReasoningModel,
+        ).reasoning
+
+    # Step 2 — structured extraction.
+    if extraction_payload is None:
+        extraction_messages = build_extraction_prompt(statement_text, cot_reasoning)
+        raw_exercise = llm_adapter.parse_structured(
+            extraction_messages, StatementExtraction,
+        )
+    else:
+        raw_exercise = StatementExtraction.model_validate_json(extraction_payload)
+
+    # Step 3 — mapper + DTO composition.
+    parsed_exercise = to_parsed_exercise(raw_exercise)
+    snapshot = StatementExtractionSnapshot(
+        scenario=_scenario_hint(raw_exercise),
+        givens=_symbol_hints(raw_exercise.givens),
+        goal=_symbol_hint(raw_exercise.goal),
+        phase_events=tuple(parsed_exercise.bodies[0].timeline.phase_events),
+        regime_segments=tuple(parsed_exercise.bodies[0].timeline.segment_regimes),
+        cot_reasoning=cot_reasoning,
     )
-
-    # Step 3: mapper
-    return to_parsed_exercise(raw_exercise)
+    return TeacherStatementIngestionResult(
+        contract_version="teacher_statement_ingestion.v1",
+        outcome_code="ready",
+        summary="...",
+        statement_text=statement_text,
+        extraction_snapshot=snapshot,
+        path_preparation=PathPreparation(
+            outcome_code="ready",
+            summary="...",
+            parsed_exercise=parsed_exercise,
+        ),
+        raw_extraction_payload=raw_exercise.model_dump_json(),
+        issues=(),
+    )
 ```
 
-The correction_store lookup happens inside `build_extraction_prompt` — it fetches 0-2 relevant examples and injects them into the prompt before the Step 2 call.
+**Correction-store timing (RQ-15 resolution)**: corrections are queried by raw statement text and injected into the **Step 1 (CoT)** prompt only. Step 2 sees only the CoT output plus the statement, never the correction list. Rationale: the CoT is where the LLM interprets the statement — that is where prior misreadings need to be corrected. Once the CoT is committed, Step 2's job is a mechanical translation into the structured schema; correction examples there would only add noise and token cost.
+
+**Cached/fixture mode (`skip_cot=True`)**: when the caller supplies `extraction_payload` (a pre-computed Step 2 JSON), Step 1 is bypassed entirely and `cot_reasoning` stays empty on the snapshot. This is the test-suite hot path — deterministic, zero LLM cost.
+
+#### Application layer — ingestion orchestrators
+
+Two thin use cases wrap `ingest_statement` and the BFS to provide a stable
+application contract for the CLI and any UI:
+
+- **`generate_paths_from_statement(statement_text, extraction_payload, *, container, discovery_config=None)`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_tree(parsed_exercise)` → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
+
+- **`generate_paths_from_live_statement(statement_text, *, container, discovery_config=None)`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature. Any exception during the LLM call returns a well-formed `TeacherStatementPathFlowResult(outcome_code="guarded", ...)` with a single `IngestionIssue(code="llm_provider_failure")`.
+
+**Why two entry points and not one parameterized function**: the "will this call the LLM?" distinction is a first-class concern — it determines cost, latency, and determinism of the call site. Surfacing it in the function name (rather than a `live=True` flag) makes the intent visible at every consumer and makes test mocking trivial.
+
+**DTOs** (`physics/ingestion/application/dto.py`, ~90 lines, 7 frozen dataclasses): `IngestionIssue`, `StatementSymbolHint`, `StatementScenarioHint`, `StatementExtractionSnapshot`, `PathPreparation`, `TeacherStatementIngestionResult`, `TeacherStatementPathFlowResult`. Key v3 changes vs the v2 version:
+
+| v2 concept | v3 status | Reason |
+|---|---|---|
+| `ExerciseCandidate` wrapper (half-ready exercise) | **REMOVED** | v3 uses hard-fail: either a valid `ParsedExercise` lands on `path_preparation.parsed_exercise`, or `issues` contains a `severity="error"` entry. The v2 soft-fail state rarely helped and leaked LLM errors downstream. |
+| `PathPreparation.prepared_context: ExerciseContext` | **REMOVED** | No `ExerciseContext` in v3 (exercises are self-contained). |
+| `PathPreparation.prepared_exercise: ExerciseDefinition` | **RENAMED** → `parsed_exercise: ParsedExercise` | Type change follows the domain model. |
+| `StatementScenarioHint.resolved_scenario_id`, `used_registered_shape`, `regime_segments_used` | **REMOVED** | No scenario registry; regime segments are mandatory on `ParsedExercise`. |
+| `StatementExtractionSnapshot.regime_derived_families: tuple[str, ...]` | **REMOVED** | v2 computed a global family-resolution list — root cause of the per-segment gating bug. v3 resolves per-segment inside `skill_rules` and does not expose the list. |
+| *(new in v3)* `StatementExtractionSnapshot.cot_reasoning: str` | **ADDED** | Carries the Step 1 free-text reasoning for debugging; empty in cached mode. |
+
+Contract version strings (`teacher_statement_ingestion.v1`, `teacher_statement_path_flow.v1`) stay unchanged — the removals above are not wire-breaking, because downstream consumers read `parsed_exercise` directly and never relied on `ExerciseCandidate`.
+
+### `subject_modules/physics/engine/` — numeric and student-side stubs
+
+The `physics/engine/` directory holds three files, only one of which is on the v3 teacher-side hot path.
+
+- **`validators.py`** (direct port, ~12 lines) — `is_finite_number(value)` wraps `math.isfinite`. Called by the BFS discovery engine to reject any `RuleVariant` evaluation whose numeric output is NaN or Inf (typically from division by a still-unknown symbol that bound to zero). Without this guard, the queue accumulates garbage states.
+
+- **`rule_selector.py`** (v2: 1211 lines) — **STUDENT-SIDE, OUT OF SCOPE for v3.0.** Defines `BoundStep` plus static per-scenario binding tables that map student-recognized skill surfaces to canonical variant IDs. Consumed only by `submission_evaluation/` and `student_input_parser/`. The v3.0 teacher build must not import this module; the student-side recognizer will be redesigned from scratch once the teacher side is complete (the v2 approach depends on scenario-registry lookups that no longer exist).
+
+- **`target_resolution.py`** (v2: 134 lines) — **STUDENT-SIDE, OUT OF SCOPE for v3.0.** Defines `FamilyTargetResolution` and `resolve_family_target_alias()` — alias translation for student inputs. Same story as `rule_selector.py`: consumed only by `submission_evaluation/`, cannot be ported as-is, deferred to the future student-side cycle.
+
+Both student-side stubs are kept as placeholders so the v3 directory tree mirrors v2's shape, with their docstrings clearly marking the out-of-scope status. Any teacher-side import of either file is a design bug.
 
 ### `subject_modules/math/`
 
@@ -1948,9 +2024,9 @@ Two categories:
   - `energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition` — **per-state** (one rule set per phase id, no spanning).
   - `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_friction_{flat,inclined}`, `energy.work_external_force_{flat,inclined}`, `energy.work_net_sum` — **per-segment** (one rule set per consecutive pair `(phase_ids[i], phase_ids[i+1])`, never spanning).
 
-**Case 3 — `constant_acceleration_shared` linking rule**
+**Case 3 — `constant_acceleration_shared` linking rule (per-frame grouping)**
 
-The cross-segment `ax` linking rule (`ax_seg1 = ax_seg2 = ... = ax_segN`) is generated when **at least two** of a body's segments carry the `constant_acceleration_shared` tag. If only one segment has the tag, no linking rule is produced (nothing to link). Implementation:
+The cross-segment acceleration linking rule is generated when **at least two** of a body's segments carry the `constant_acceleration_shared` tag **within the same axis frame**. The v2 design took the first shared-accel segment's frame and used it globally for all shared-accel segments, which produced wrong rules when a body transitions between flat and inclined frames mid-exercise. v3 fixes this by grouping shared-accel segments by frame independently and emitting linking rules only within each frame's group. Implementation:
 
 ```python
 shared_accel_segs = [
@@ -1960,19 +2036,41 @@ shared_accel_segs = [
         (phase_ids[i], phase_ids[i+1]), set()
     )
 ]
-if len(shared_accel_segs) >= 2:
-    # Link ax for standard segments, as for inclined segments.
-    # Check by inspecting the first shared segment's families.
-    first_families = segment_rule_families.get(shared_accel_segs[0], set())
-    if "inclined_plane.kinematics_const_accel" in first_families:
-        rules += constant_segment_quantity_linking_rules("as", "kinematics.constant_acceleration_link_s", phase_ids, body)
-    else:
-        rules += constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", phase_ids, body)
+
+# Partition shared-accel segments by frame: inclined (slope-aligned) vs flat (x-axis).
+inclined_shared = [
+    seg for seg in shared_accel_segs
+    if "inclined_plane.kinematics_const_accel" in segment_rule_families.get(seg, set())
+]
+flat_shared = [
+    seg for seg in shared_accel_segs
+    if seg not in inclined_shared
+]
+
+# Emit linking rules only when ≥2 segments share a tag within the same frame.
+# Each frame's group is linked independently — no cross-frame linking is produced.
+if len(flat_shared) >= 2:
+    rules += constant_segment_quantity_linking_rules(
+        "ax", "kinematics.constant_acceleration_link_x",
+        flat_shared, body,
+    )
+if len(inclined_shared) >= 2:
+    rules += constant_segment_quantity_linking_rules(
+        "as", "kinematics.constant_acceleration_link_s",
+        inclined_shared, body,
+    )
 ```
 
-`constant_segment_quantity_linking_rules(qty_name, family_name, phase_ids, body)` generates equality rules that equate the same quantity across all relevant segments. For each pair of shared-acceleration segments it emits `qty[seg_i] = qty[seg_j]` (and the reverse) as `RuleVariant`s tagged under `family_name`. This is the cross-segment counterpart of the per-segment quantity rules — it forces the BFS to treat `ax` (or `as`) as a single shared value rather than independent unknowns.
+`constant_segment_quantity_linking_rules(qty_name, family_name, segments, body)` takes a list of `(start, end)` pairs and emits equality rules `qty[seg_i] = qty[seg_j]` (plus reverses) for every pair within the supplied list. Segments outside the list are never linked.
 
-**Important**: `constant_acceleration_shared` must only be applied when the statement explicitly states that acceleration is constant across all relevant segments (e.g. "η επιτάχυνση παραμένει σταθερή"). A body that accelerates in one segment and decelerates in another has **different** `ax` values per segment — both segments get `constant_acceleration` individually but neither gets `constant_acceleration_shared`. The tag is not inferred from the physics; it is extracted directly from the statement. This is enforced at the prompt level (see `prompt_builder.py` spec).
+**Key properties of this per-frame design:**
+
+1. **No frame confusion.** If segment `(p0, p1)` is flat and `(p1, p2)` is inclined and both carry `constant_acceleration_shared`, each group has only 1 member → **no linking rule is produced**. This is correct: `ax[flat]` and `as[inclined]` are quantities in different axis frames and cannot be equated without a trigonometric conversion (which would require a separate rule involving the incline angle — out of scope for v3.0).
+2. **Single-segment tag is a no-op.** If only segment `(p1, p2)` has the tag, no linking rule is produced (nothing to link to). `constant_acceleration_shared` is relational by definition — it declares that ≥2 segments share the same acceleration.
+3. **Tag independence is preserved.** A body that accelerates in one flat segment and decelerates in another has different `ax` values per segment → both segments get `constant_acceleration` individually, but neither gets `constant_acceleration_shared`. The tag is extracted directly from the statement (e.g. "η επιτάχυνση παραμένει σταθερή"), never inferred from the physics. This is enforced at the prompt level (see `prompt_builder.py` spec).
+4. **Multi-flat, multi-inclined case.** If segments `(p0,p1)` and `(p1,p2)` are both flat+shared and `(p2,p3)` and `(p3,p4)` are both inclined+shared, two independent linking rule sets are emitted: `ax[p0→p1] = ax[p1→p2]` and `as[p2→p3] = as[p3→p4]`. The flat and inclined groups never cross-link.
+
+**Cross-frame shared acceleration (deferred)**: Linking `ax[flat] ↔ as[inclined]` requires trigonometric mediation (`as = ax · cos(phi) + g · sin(phi) · …`) and is not in scope for v3.0. If an exercise genuinely needs this, the LLM must emit the shared acceleration on only one of the two frames (typically the flat pre-incline segment with a separate inclined kinematic rule chain), or a future `cross_frame_acceleration_rules` generator will be added.
 
 **Case 4 — Empty `segment_regimes` with multiple phases**
 
