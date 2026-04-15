@@ -58,6 +58,7 @@ prototype_v3/
 │   │   │   ├── structural_laws.py
 │   │   │   ├── linking_laws.py
 │   │   │   ├── encounter_rules.py
+│   │   │   ├── interaction_rules.py
 │   │   │   ├── events.py          ← PhysicsEvent enum + event_constraints()
 │   │   │   ├── scenario.py        ← ScenarioDef (organizational only)
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
@@ -192,22 +193,39 @@ class InteractionSpec(BaseModel):
                                    # e.g. {1: "launch_0", 2: "start_0"} → produces same_dt RelationSpec
 
 class RelationSpec(BaseModel):
-    """Structural cross-body equality constraint, produced by the mapper from InteractionSpec."""
-    kind: str                      # "same_x" | "same_y" | "same_dt"
+    """Structural cross-body equality constraint, produced by the mapper from InteractionSpec
+    or emitted directly by the LLM (kinematic coupling: same_ax, same_as)."""
+    kind: str                      # "same_x" | "same_y" | "same_dt" | "same_ax" | "same_as"
     body_a: int
     body_b: int
     phase_a: str                   # body_a's phase at the interaction
     phase_b: str                   # body_b's phase at the interaction
-    end_phase_a: str = ""          # for same_dt: body_a's phase at the end of the shared interval
-    end_phase_b: str = ""          # for same_dt: body_b's phase at the end of the shared interval
+    end_phase_a: str = ""          # for same_dt/same_ax/same_as: end of the shared interval
+    end_phase_b: str = ""          # for same_dt/same_ax/same_as: end of the shared interval
+
+class NewtonThirdLawPair(BaseModel):
+    """Cross-body Newton 3rd law pair — declares that two forces are action/reaction
+    of the same underlying interaction. Extracted directly by the LLM from the problem
+    statement; no mapping step. Component-wise `F_a = −F_b` on every axis shared by
+    the two bodies' frames at this segment.
+
+    One pair per interaction, per segment. If the same interaction spans multiple
+    segments (body A in contact with B through phases p0→p1 and p1→p2) the LLM
+    emits one pair per segment."""
+    segment: tuple[str, str]        # (start_phase_id, end_phase_id)
+    body_a: int
+    force_index_a: int              # the F_{ia} of body_a that participates in the pair
+    body_b: int
+    force_index_b: int              # the F_{ib} of body_b that participates in the pair
 
 class ParsedExercise(BaseModel):
     body_timelines: list[BodyTimeline]     # one per body; replaces flat phases/phase_events/segment_regimes
     body_count: int = 1
     known: dict[str, float]        # QuantityRef.render() → value
     unknown: str                   # QuantityRef.render() of the goal
-    interactions: list[InteractionSpec] = []   # LLM-level, mapper converts to relations
-    relations: list[RelationSpec] = []         # populated by mapper, not by LLM
+    interactions: list[InteractionSpec] = []                # LLM-level, mapper converts to relations
+    relations: list[RelationSpec] = []                      # populated by mapper, plus LLM-emitted same_ax/same_as
+    newton_third_law_pairs: list[NewtonThirdLawPair] = []   # cross-body N3 pairs, LLM-extracted
 
     @model_validator(mode="after")
     def validate_structure(self) -> "ParsedExercise":
@@ -218,13 +236,19 @@ class ParsedExercise(BaseModel):
         # 5. All QuantityRef renders in known/unknown must parse cleanly
         # 6. Per interaction: all body_phases keys must be valid body indices ≤ body_count
         # 7. Per interaction: each body_phases[i] must be in body_timelines[i].phases
+        # 8. Per NewtonThirdLawPair: body_a != body_b; both ≤ body_count
+        # 9. Per NewtonThirdLawPair: segment (start, end) must appear as a SegmentRegime
+        #    in BOTH body_a's and body_b's timelines (shared interaction interval)
+        # 10. Per NewtonThirdLawPair: force_index_a must appear in at least one known/unknown
+        #     key of the form f[xy]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a};
+        #     same for force_index_b with body_b
         # Raises ValidationError on any violation.
         ...
 ```
 
 The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx|launch_0|b1"`, `"dx|launch_0|impact_2|b1"`). This is stable and human-readable.
 
-`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`) live in the same file.
+`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`, `NewtonThirdLawPair`) live in the same file.
 
 ---
 
@@ -419,11 +443,19 @@ def all_rules_for_exercise(exercise: ParsedExercise) -> tuple[RuleVariant, ...]:
         rules_for_body(exercise, b)
         for b in range(1, exercise.body_count + 1)
     ))
-    cross_body = encounter_linking_rules(tuple(exercise.relations))
+    cross_body = (
+        encounter_linking_rules(tuple(exercise.relations))
+        + newton_third_law_linking_rules(tuple(exercise.newton_third_law_pairs), exercise)
+        + composite_system_newton_rules(exercise)
+    )
     return per_body + cross_body
 ```
 
-`encounter_linking_rules` is called exactly once at the top level — it produces cross-body constraints that belong to no single body. Calling it inside `rules_for_body` would add the same rules N times (once per body).
+The three cross-body generators are each called exactly once at the top level — they produce constraints that belong to no single body. Calling any of them inside `rules_for_body` would add the same rules N times (once per body).
+
+- `encounter_linking_rules` — positional/temporal equalities (same_x, same_y, same_dt) from `RelationSpec`s with kinds that encode interaction points.
+- `newton_third_law_linking_rules` — component-wise action/reaction equalities (`F_a_x = −F_b_x`, `F_a_y = −F_b_y`) from `NewtonThirdLawPair`s.
+- `composite_system_newton_rules` — the "treat the system as one body" Newton equation, emitted automatically whenever a connected component of bodies is linked by both an N3 pair AND a `same_ax` / `same_as` relation on the same segment. This is what unblocks the BFS on coupled multi-body problems; see `interaction_rules.py` for why.
 
 Each body gets rules derived from its own `BodyTimeline`. Bodies with different regimes (e.g. body 1 in free_flight, body 2 in constant_velocity) open different rule families and have no phase-name overlap.
 
@@ -1229,6 +1261,184 @@ Each direction is a `RuleVariant` with `needs=(ref_source,)`, `produces=ref_targ
 
 Bidirectionality is necessary because the BFS does not know which body's quantity will be resolved first.
 
+---
+
+#### `interaction_rules.py` — Newton 3rd law + composite system Newton
+
+Two generators that together solve the multi-body coupling problem: when bodies interact (contact, rope, etc.), their per-body Newton equations form a coupled system that numerical forward-propagation BFS cannot resolve alone. The generators provide the missing rules.
+
+---
+
+##### Why the BFS deadlocks without these rules
+
+Each body's Newton equation contains the interaction force as an unknown. Neither equation fires first because each needs the other's result. The system is algebraically solvable (3 equations, 3 unknowns once same_ax is added) but the BFS has no symbolic substitution — it only fires a rule when every input is already a known number. This creates a dependency cycle that blocks all three rules simultaneously.
+
+---
+
+##### Generator 1 — `newton_third_law_linking_rules`
+
+```python
+def newton_third_law_linking_rules(
+    pairs: tuple[NewtonThirdLawPair, ...],
+    exercise: ParsedExercise,
+) -> tuple[RuleVariant, ...]:
+```
+
+For each `NewtonThirdLawPair`, determines the axes shared by `body_a` and `body_b` at that segment (from their respective regime tags: flat frame → `("x", "y")`, inclined frame → `("s", "n")`), then emits **two** `RuleVariant`s per axis:
+
+```
+forward:  F_{ia}|seg|a_axis  =  −F_{ib}|seg|b_axis
+          needs=(fb_axis_ref,), produces=fa_axis_ref, compute_fn=lambda *, v: -v
+
+reverse:  F_{ib}|seg|b_axis  =  −F_{ia}|seg|a_axis
+          needs=(fa_axis_ref,), produces=fb_axis_ref, compute_fn=lambda *, v: -v
+```
+
+Family: `cross_body.newton_third_law`. **Always active** when the pair exists — no tag gate.
+
+**Sign**: component-wise negation (`F_a_x = −F_b_x`) naturally encodes equal magnitude / opposite direction in the same world-frame axis. Works for any angle of contact force because the angle information is already embedded in the force components as produced by `force_decomposition_rules`. No angle parameter needed in the pair spec.
+
+**Frame mismatch**: if `body_a` is in flat frame (x,y) and `body_b` is in inclined frame (s,n), `shared_axes` returns `None` and the generator raises `ConfigurationError("cross-frame N3 pair not supported in v3.0")`. This case (body on incline interacting with body on flat floor with different frame) is out of scope for v3.0.
+
+**Role of this rule alone**: given that `F_1_B_x` is derived first (Newton on body B after `a` is known), the N3 rule immediately produces `F_2_A_x` without requiring body A's Newton equation to fire again. This also provides cross-check paths: the BFS will find `F_2_A_mag = F_1_B_mag` as a second path confirming the result.
+
+---
+
+##### Generator 2 — `composite_system_newton_rules`
+
+```python
+def composite_system_newton_rules(
+    exercise: ParsedExercise,
+) -> tuple[RuleVariant, ...]:
+```
+
+**What it does**: automatically finds groups of bodies that move together (same acceleration, connected by N3 pairs) and emits a single "treat-the-system-as-one-body" Newton rule for each group. This is the primary mechanism that unblocks the BFS deadlock.
+
+**Algorithm**:
+
+```python
+for segment in all_segments_in_exercise(exercise):
+    # Step 1: build undirected graph
+    # nodes  = bodies that are active (have a timeline segment matching this segment)
+    # edges  = (body_a, body_b) exist when:
+    #   (i)  NewtonThirdLawPair(body_a, body_b, segment=segment) present  AND
+    #   (ii) RelationSpec(kind=same_ax OR same_as, body_a, body_b, covering segment) present
+
+    # Step 2: find connected components
+    for component in connected_components(graph):
+        if len(component) < 2:
+            continue
+
+        # Step 3: verify shared frame (all bodies same regime at this segment)
+        axes = shared_axes_of_component(component, segment, exercise)
+        if axes is None:   # mixed flat/incline → skip with warning
+            continue
+
+        # Step 4: partition forces
+        # internal = forces that appear in an N3 pair whose BOTH sides are within component
+        # external = all other forces of all bodies in the component
+        internal_refs = internal_forces(component, segment, exercise)
+        external_refs = all_forces(component, segment, exercise) - internal_refs
+
+        # Step 5: emit RuleVariants per axis
+        rep_body = min(component)   # canonical representative body for the 'a' QuantityRef
+        for axis in axes:
+            a_ref = segment_qty(f"a{axis}", segment, rep_body)   # ax or as of rep_body
+            m_refs = [body_const_qty("m", body) for body in component]
+            f_ext_refs = [f for f in external_refs if f.component == axis]
+
+            # Forward: a_common from external forces + masses
+            # needs = (*f_ext_refs, *m_refs)
+            # produces = a_ref
+            # compute_fn: a = Σ f_ext / Σ m
+            yield make_variant(needs=(*f_ext_refs, *m_refs), produces=a_ref,
+                               fn=lambda **kw: sum_forces(kw, f_ext_refs) / sum_masses(kw, m_refs),
+                               family="cross_body.composite_system_newton")
+
+            # Inverse per external force: solve for one F given a and the others
+            for i, fi_ref in enumerate(f_ext_refs):
+                other_f = [f for j, f in enumerate(f_ext_refs) if j != i]
+                yield make_variant(needs=(a_ref, *m_refs, *other_f), produces=fi_ref,
+                                   fn=lambda **kw: (sum_masses(kw, m_refs) * kw[a_key]
+                                                    - sum_forces(kw, other_f)),
+                                   family="cross_body.composite_system_newton")
+
+            # Inverse per mass: solve for one m given a and all F_ext
+            for i, mi_ref in enumerate(m_refs):
+                other_m = [m for j, m in enumerate(m_refs) if j != i]
+                yield make_variant(needs=(a_ref, *f_ext_refs, *other_m), produces=mi_ref,
+                                   fn=lambda **kw: (sum_forces(kw, f_ext_refs) / kw[a_key]
+                                                    - sum_masses(kw, other_m)),
+                                   family="cross_body.composite_system_newton")
+```
+
+**Why `same_ax` is the second edge condition** (not just N3 pair alone): two bodies can have an N3 pair on a segment yet have different accelerations — e.g. body A sliding on top of body B while B is stationary. In that case no composite rule should be emitted (their Newton equations decouple). The composite only applies when the bodies genuinely form a rigid moving unit, which the LLM signals explicitly via `RelationSpec(kind="same_ax")`.
+
+**Internal vs external classification**: any force whose `force_index` appears in a `NewtonThirdLawPair` where *both* bodies are in the component is classified as internal. Forces from external agents (hands, motors, gravity, normal from the floor, friction from external surfaces) are external. Weight is always external even though it appears in every body — it is not in any N3 pair.
+
+**Scope**: collinear systems only (all bodies share the same axis frame). Covers: contact chains, coupled blocks, trains with wagons. Does NOT cover: Atwood machines (rope over pulley changes direction of the N3 axis), spring-coupled systems, or bodies in different surface frames. These are tagged as v3.0 out of scope — see "Cross-body limitations" below.
+
+---
+
+##### Worked example — body A pushes body B (F on A)
+
+```
+ParsedExercise:
+  body_timelines: [{body=1, phases=["p0","p1"], regimes=[{(p0,p1): [flat_surface,no_friction,moving_right]}]},
+                   {body=2, phases=["p0","p1"], regimes=[{(p0,p1): [flat_surface,no_friction,moving_right]}]}]
+  known:   {F1|p0|p1|b1: 20, th_F1|p0|p1|b1: 0, m|b1: 3, m|b2: 2, th_F1|p0|p1|b2: 0}
+  unknown: ax|p0|p1|b1
+  relations: [RelationSpec(kind=same_ax, body_a=1, body_b=2, end_phase_a=p1, end_phase_b=p1)]
+  newton_third_law_pairs: [NewtonThirdLawPair(segment=(p0,p1), body_a=1, force_index_a=2,
+                                                               body_b=2, force_index_b=1)]
+```
+
+BFS round-by-round:
+
+```
+Round 1:
+  force_decomposition body1 F1:   F1|b1=20, th=0  →  fx1|p0|p1|b1 = 20     ✓ fires
+  composite_system_newton (x):
+    component={1,2}, external={fx1|p0|p1|b1=20}, Σm=5
+    needs=(fx1|b1=20, m|b1=3, m|b2=2), produces ax|p0|p1|b1
+    ax = 20 / 5 = 4                                                          ✓ fires
+
+Round 2 (ax|p0|p1|b1 = 4 now known):
+  same_ax linking (relation):     ax|p0|p1|b1=4  →  ax|p0|p1|b2 = 4         ✓ fires
+  — GOAL ax|p0|p1|b1 already found above ✓
+
+Round 3 (ax|p0|p1|b2 = 4 now known):
+  Newton body2 x-axis:  fx1|p0|p1|b2 = m|b2 * ax|p0|p1|b2 = 2*4 = 8        ✓ fires
+  force_decomp body2 inverse:  F1|p0|p1|b2 = fx1|p0|p1|b2/cos(0) = 8        ✓ fires
+
+Round 4 (fx1|p0|p1|b2 = 8 now known):
+  N3 linking (x-axis):  fx2|p0|p1|b1 = −fx1|p0|p1|b2 = −8                  ✓ fires
+  Newton body1 x-axis (inverse solve F2):
+    fx1|b1 + fx2|b1 = m|b1 * ax|b1
+    20 + (−8) = 3*4 = 12   ✓ consistent cross-check
+
+  force_decomp body1 inverse F2:  F2|p0|p1|b1 = |fx2|/cos(180°) = 8         ✓
+```
+
+Final result: `ax = 4 m/s²`, `F_contact = 8 N`. Multiple paths found (via body2 Newton + N3 linking), confirming the answer independently.
+
+**Same exercise with F on body B** (rear pushes front → force on B, B drags A):
+
+The composite sees: `external = {fx1|p0|p1|b2 = 20}`, `Σm = 5` → `ax = 20/5 = 4`. Identical result. The composite does not care which body carries the external force — it sums all external forces across the component.
+
+---
+
+##### Cross-body limitations (v3.0 out of scope)
+
+| Scenario | Why skipped | Planned fix |
+|---|---|---|
+| Incline ↔ flat interaction | `shared_axes` returns None — body_a uses (s,n), body_b uses (x,y), no common axis | Future: rotation matrix between frames |
+| Atwood / pulley rope | Rope changes force direction across the pulley — the two tension forces point in opposite directions in DIFFERENT axes on each body. Cannot model as collinear N3 pair. | Future: `rope_constraint_rules` that handles the direction change via rope-geometry rules |
+| Spring-coupled bodies | Spring force is proportional to relative displacement, not a fixed force index. No static F_i exists. | Future: `spring_laws` generator |
+| 3-body chains | Automatically supported by the connected-components algorithm — any number of bodies in a collinear chain forms a single component. No extra work. | Already works. |
+
+---
+
 ### `subject_modules/physics/ingestion/`
 
 #### `regime_rule_registry.py`
@@ -1397,6 +1607,7 @@ See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for t
 | Smooth incline, uniform speed | `inclined_plane`, `no_friction`, `uniform_velocity` |
 
 - `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium`, and the new energy-family entries `energy.mechanical_conservation` (on `no_friction` and `free_flight`), `energy.work_friction_flat` (on `moving_right` / `moving_left`), `energy.work_friction_inclined` (on `sliding_down` / `sliding_up`). The `inclined_plane` tag's `includes` also carries `inclined_plane.velocity_magnitude_definition` (forward-only, unconditional bridge `vm = sqrt(vs²)`); the motion-direction-gated inverses `inclined_plane.velocity_sign_down` / `velocity_sign_up` ride on `sliding_down` / `sliding_up` respectively. The unconditional energy families (`energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`, `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, and the per-force `energy.work_external_force_{flat,inclined}` families) are not tag-gated — they are emitted unconditionally by `skill_rules.all_physics_rules` for every segment / phase pair in the exercise (see `energy_laws.py`)
+- **Structural cross-body families** — `cross_body.newton_third_law` and `cross_body.composite_system_newton` are **not** in `TAG_RULE_EFFECTS` and are **not** tag-gated. They are emitted unconditionally by `interaction_rules.py` generators whenever the `ParsedExercise` contains `newton_third_law_pairs` (for N3 linking) or whenever connected components of 2+ bodies are detected (for composite Newton). `regime_rule_registry` does not filter these families — they activate purely from exercise structure, not from segment regime tags.
 - `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`, `"moving_right"`, `"moving_left"`
 - `resolve_rule_families_from_tags()` — unchanged
 - `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
@@ -1447,6 +1658,9 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - Do NOT invent extra checkpoints — add a new phase ONLY when regime actually changes (force stops, contact changes, apex/impact/encounter occurs). Do not split a segment just because the solution has two steps.
 - `"Falls from height 30m"` → `y=30` at launch phase, NOT `dy=+30`
 - Downward `dy` is negative (sign convention)
+- **Cross-body Newton 3rd law pairs.** Whenever the statement describes bodies exerting forces on each other via direct contact, rope/string tension, or any other internal interaction, emit a `NewtonThirdLawPair` for each interaction, per segment where the interaction is active. Trigger phrases: `"σώμα σπρώχνει σώμα"`, `"σώμα Α ωθεί"`, `"σώματα σε επαφή"`, `"νήμα συνδέει"`, `"τάση νήματος"`, `"σώμα Β τραβά"`, `"σώμα πάνω σε σώμα"` (and analogous constructions). For each interaction: identify which force index on body A (`force_index_a`) and which force index on body B (`force_index_b`) are the action/reaction pair — these are the forces the LLM already listed in `known` for each body. Do NOT invent extra forces; the N3 pair references forces that must already exist in the bodies' force lists.
+- **"Κινούνται μαζί" → `same_ax` relation.** When the statement says bodies move together, share the same acceleration, or are in rigid contact without slipping (`"κινούνται μαζί"`, `"με κοινή επιτάχυνση"`, `"ταυτόχρονα"`, `"σε επαφή χωρίς ολίσθηση"`), emit a `RelationSpec(kind="same_ax", ...)` covering the shared segment. For inclined-plane bodies sharing the same slope acceleration, use `kind="same_as"` instead. The `same_ax` / `same_as` relation is what allows `composite_system_newton_rules` to detect that a composite rule should be emitted; without it the BFS will deadlock on the coupled Newton equations.
+- **Force indices on interaction forces.** When a body has both an external force (e.g. hand push) AND a contact/reaction force, always assign distinct indices: the external force gets index 1 (`F1`, `fx1`, `fy1`, `th_F1`), the interaction force gets index 2 (`F2`, `fx2`, `fy2`, `th_F2`). If a body has ONLY an interaction force (e.g. body B in a "A pushes B" problem), that force is index 1 (`F1`, `fx1`). Never use index 0. Never merge an external force and a reaction force under the same index.
 - **`dx` and `vx` are signed components, NOT magnitudes.** `dx = x_end − x_start` by definition. The LLM must not output `dx` as a "distance travelled" — it must reason from the end position minus the start position at the phases bounding the segment. Example: a body that starts at `x = 10` and moves leftwards, ending at `x = 2`, has `dx = 2 − 10 = −8`, not `+8`. Same discipline for `vx` per phase: a body moving with speed 5 m/s to the left at a phase has `vx = −5`, not `+5`. The canonicalizer never flips signs, and the physics rules (friction work, Newton's 2nd law x-axis, kinematics) depend on the signed value being correct. The LLM's internal reasoning should always be "where is the body at the end phase minus where it was at the start phase", not "how far did it travel".
 - `constant_acceleration_shared` only when statement explicitly says acceleration is constant across ALL segments
 - Mass → `body_constant` scope
@@ -1505,7 +1719,11 @@ Responsibilities:
 
    `collision` → no relations produced (laws not yet implemented).
 
-2. Run `QuantityRef` construction from string keys in `known`/`unknown` via `scoped_quantity_builder`
+2. Merge LLM-emitted `same_ax` / `same_as` `RelationSpec`s into `exercise.relations`. These are emitted directly by the LLM (not derived from `InteractionSpec`) and require no mapping — just validation that the referenced bodies and phases exist.
+
+3. Pass `newton_third_law_pairs` through unchanged. The mapper does not transform N3 pairs — it only validates them (body indices exist, segment appears in both timelines, force indices appear in `known`/`unknown`). Validation errors here surface an LLM extraction bug, not a solver bug.
+
+4. Run `QuantityRef` construction from string keys in `known`/`unknown` via `scoped_quantity_builder`
 
 No `ScenarioDef` registry lookup. No implicit inference of `same_dt` — it is only added when `shared_time_from` is explicitly set by the LLM.
 
@@ -2125,3 +2343,45 @@ After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx
 3. **`inclined_plane` exclude list does not drop any `energy.*` family — VERIFIED.** The exclude set is `{dynamics.weight_y, flat.fy_force_sum, flat.fy_equilibrium, kinematics.velocity_x, kinematics.displacement_x, kinematics.v_squared_x, kinematics.avg_velocity_x, kinematics.uniform_dx}`. No `energy.*` family appears, so every energy family remains available on inclined segments. Mechanical-energy conservation on a smooth incline is correctly enabled via the `no_friction` tag that always co-occurs with `inclined_plane` on frictionless inclined segments.
 
 **No further action.** The cross-checks pass; RQ-5 resolution is consistent with RQ-4 / OD-3.
+
+---
+
+## Cross-body Dynamics — Design Decisions (RESOLVED)
+
+### CD-1: Multi-body coupling — BFS deadlock and fix
+
+**Problem identified**: the numerical forward-propagation BFS deadlocks on coupled multi-body problems (contact, rope, rigid units). Per-body Newton equations cannot fire independently because each needs the other's interaction force as input. A concrete example: body A (m=3kg) pushes body B (m=2kg) with F=20N; the system of 3 equations (Newton A, Newton B, same_ax linking) has 3 unknowns but no single equation can fire first.
+
+**Root cause**: the BFS has no symbolic substitution. It only fires a rule when ALL inputs are known numbers.
+
+**Decision**: two new generators in `interaction_rules.py`, both always-active (not tag-gated).
+
+**Generator 1 — `newton_third_law_linking_rules`**
+For each `NewtonThirdLawPair`, emits `F_a_axis = −F_b_axis` and reverse per shared axis. Enables transfer of known force values across bodies after the deadlock is broken. Enables cross-check paths (multiple paths reach the same contact force from different bodies).
+
+**Generator 2 — `composite_system_newton_rules`**
+Detects connected components of 2+ bodies linked by BOTH a `NewtonThirdLawPair` AND a `RelationSpec(kind=same_ax or same_as)` on the same segment. For each component emits: `Σ F_external_axis = (Σ m_i) · a_common` (+ solve-for-one-unknown inverses). This is the primary deadlock-breaker — it reduces the coupled system to a single equation with only known inputs.
+
+**Why both are needed**: the composite produces `a_common` first. Then per-body Newton equations fire (ax is now known). Then N3 linking propagates individual force values across bodies.
+
+**Why `same_ax` is required as second edge condition**: two bodies can share an N3 pair yet have different accelerations (one slides on top of the other). The composite applies only to rigid-unit motion, explicitly signalled by `same_ax`.
+
+### CD-2: NewtonThirdLawPair spec
+
+**Decision**: `NewtonThirdLawPair(segment, body_a, force_index_a, body_b, force_index_b)`. No sign or angle parameter — component-wise negation handles all contact angles implicitly. No `role` field on forces — interaction status implied by pair membership.
+
+**Angular forces**: no angle parameter needed because the LLM already decomposes forces into axis components via `force_decomposition_rules`. The angle information lives in the components, not in the N3 pair.
+
+**Cross-frame limitation**: inclined ↔ flat pairs raise `ConfigurationError`. Deferred to future work (rotation matrix between frames).
+
+### CD-3: `same_ax` as LLM-emitted RelationSpec
+
+**Decision**: `same_ax` and `same_as` are emitted directly by the LLM as `RelationSpec` objects (not derived from `InteractionSpec` by the mapper). Added to `RelationSpec.kind` enum. The mapper validates but does not transform them. The prompt includes explicit extraction rules ("κινούνται μαζί" → `same_ax`).
+
+### CD-4: Force index convention for interaction forces
+
+**Decision**: external forces get index 1 (`F1`, `fx1`); interaction/contact forces get index 2 (`F2`, `fx2`) when both exist on a body. If a body has ONLY an interaction force, it is index 1. Never index 0. Documented in `prompt_builder.py`.
+
+### CD-5: Scope
+
+v3.0 covers: collinear contact chains, rigid moving units, rope tension (collinear only). Out of scope: Atwood/pulley (direction change across pulley), spring-coupled systems, incline ↔ flat cross-frame interactions. 3-body+ chains are automatically supported by the connected-components algorithm — no extra work.
