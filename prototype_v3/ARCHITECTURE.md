@@ -45,7 +45,8 @@ prototype_v3/
 │   └── application/
 │
 ├── llm_core/
-│   ├── openai_adapter.py          ← subject-agnostic OpenAI wrapper
+│   ├── llm_adapter.py             ← LLMAdapter Protocol (provider-agnostic interface)
+│   ├── openai_adapter.py          ← OpenAI implementation of LLMAdapter
 │   └── correction_store.py        ← subject-agnostic correction lookup
 │
 ├── subject_modules/
@@ -276,15 +277,35 @@ from prototype_v3.shared_kernel.domain.solver_state import SolverState
 
 Generic LLM infrastructure — no physics knowledge.
 
-**`openai_adapter.py`** — wraps the OpenAI client. Accepts messages and a `response_format` Pydantic model. Returns the parsed model instance. Has no concept of exercises, phases, or rules.
+**`llm_adapter.py`** — provider-agnostic Protocol interface. Any LLM backend must implement this:
 
 ```python
-def parse_structured(
-    messages: list[dict],
-    response_format: type[BaseModel],
-    model: str = "gpt-4o",
-) -> BaseModel: ...
+from typing import Protocol
+from pydantic import BaseModel
+
+class LLMAdapter(Protocol):
+    def parse_structured(
+        self,
+        messages: list[dict],
+        response_format: type[BaseModel],
+    ) -> BaseModel:
+        """Send messages to the LLM and return a parsed Pydantic model instance.
+        The implementation is responsible for model selection, API key management,
+        retry logic, and rate limiting. The caller knows nothing about the provider."""
+        ...
 ```
+
+**`openai_adapter.py`** — OpenAI implementation of `LLMAdapter`. Wraps the OpenAI client with structured outputs (`response_format`). Future alternatives (`anthropic_adapter.py`, `gemini_adapter.py`) implement the same Protocol without changes to any caller.
+
+The `model` identifier is passed at construction time (not per-call) so the caller never needs to know which provider string format to use:
+
+```python
+class OpenAIAdapter:
+    def __init__(self, api_key: str, model: str = "gpt-4o") -> None: ...
+    def parse_structured(self, messages, response_format) -> BaseModel: ...
+```
+
+`container.py` instantiates the correct adapter based on `BootstrapSettings.llm_provider` (see RQ-8). The physics ingestion layer (`prompt_builder`, `ingest_statement`) only ever sees `LLMAdapter` — never the concrete class.
 
 **`correction_store.py`** — generic correction lookup store. Holds `(key: frozenset[str], wrong: str, correct: str)` triples. The key is an opaque `frozenset[str]` — the store does not know or care what the key represents. Returns correction pairs for exact key match; no subject-specific logic here.
 
@@ -1622,10 +1643,12 @@ Phase naming rule: phase ids follow `"{event}_{index}"` pattern — e.g. `"launc
 
 LLM extraction uses **two-step calling**:
 
-1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what is known/unknown).
-2. **Step 2 — Structured extraction**: pass the CoT output as context, then call with `response_format=ParsedExercise` to get the validated JSON.
+1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what is known/unknown). Correction examples (if any match) are injected as a `user_msg` **before** the problem statement in this call — they must be present during reasoning, not after (see RQ-15).
+2. **Step 2 — Structured extraction**: pass the CoT output as context, then call with `response_format=ParsedExercise` to get the validated JSON. No corrections in this step.
 
 This is necessary because `response_format` (structured outputs) constrains the model to emit only schema-conforming JSON, which prevents free-text reasoning in the same call.
+
+The system prompt is **identical** in both steps and is kept static (no dynamic content) so it is cacheable across API calls. All dynamic content (problem statement, corrections) goes in the user turn.
 
 **Prompt content — what stays vs what is removed vs what is restructured:**
 
@@ -2227,17 +2250,54 @@ def generate_path_tree(exercise: ParsedExercise, config: DiscoveryConfig | None 
 
 ---
 
-### RQ-8: Bootstrap / Settings spec
+### RQ-8: Bootstrap / Settings spec — RESOLVED
 
-v2 has `BootstrapSettings(debug, max_depth, max_paths)` and a minimal `build_container()`.
+**Decision**: Two-level settings split.
 
-**Sub-questions:**
+**`BootstrapSettings`** — environment/config level (read from env vars / `.env` file):
 
-(a) v3 needs at minimum: `max_depth`, `max_paths`, `max_queue_size`, `llm_model`, `openai_api_key` source, `debug`. Confirm the settings list.
+```python
+@dataclass
+class BootstrapSettings:
+    openai_api_key: str            # required; from env OPENAI_API_KEY (or provider equivalent)
+    llm_provider: str = "openai"   # "openai" | "anthropic" | "gemini" — selects adapter class
+    llm_model: str = "gpt-4o"      # model identifier in the chosen provider's format
+    debug: bool = False
+```
 
-(b) Does `container.py` use a simple dict-based DI like v2, or something more structured?
+`llm_provider` and `llm_model` are fully decoupled from the solver — they are only used by `container.py` when instantiating the `LLMAdapter`. The solver and physics domain never see them.
 
-(c) Where does the OpenAI API key come from? Environment variable? `.env` file? Both?
+**`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`):
+
+```python
+@dataclass
+class DiscoveryConfig:
+    max_depth: int = 20
+    max_paths: int = 50
+    max_queue_size: int = 10_000
+```
+
+`BootstrapSettings` does **not** hold BFS params — `DiscoveryConfig` owns them with sensible defaults. `container.py` constructs a `DiscoveryConfig` with those defaults; override is possible by passing a different config at call site.
+
+**API key source**: env var takes precedence; `.env` file as fallback via `python-dotenv`. If neither exists → raise `RuntimeError` on first LLM call (not on import).
+
+**Container**: simple dict-based DI, same pattern as v2. No DI framework for v3.0.
+
+**Provider selection in `container.py`**:
+
+```python
+def build_container(settings: BootstrapSettings) -> dict:
+    match settings.llm_provider:
+        case "openai":
+            adapter = OpenAIAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
+        case "anthropic":
+            adapter = AnthropicAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
+        case _:
+            raise ValueError(f"Unknown llm_provider: {settings.llm_provider}")
+    return {"llm_adapter": adapter, "discovery_config": DiscoveryConfig()}
+```
+
+The key `openai_api_key` is intentionally named generically in the env var (`LLM_API_KEY` is also acceptable) — the provider determines how the key is used, not the field name.
 
 ---
 
@@ -2266,22 +2326,16 @@ Unknown event names raise `ValueError` (fail fast). An event name that doesn't m
 
 ---
 
-### RQ-11: Test strategy and fixtures
+### RQ-11: Test strategy and fixtures — DEFERRED
 
-No test spec exists.
+**Status**: deferred to the step immediately before implementation begins. Not an architecture question — a test-planning question. Will be specified as a separate document (`tests/FIXTURES.md` or inline in `tests/conftest.py`) once the acceptance exercises are finalised alongside the implementation plan.
 
-**Sub-questions:**
-
-(a) Which concrete exercises serve as acceptance criteria? Proposed minimum set:
-1. Flat 1D const-accel (e.g. find final velocity given v0, a, t)
-2. Projectile same-level (e.g. find total flight time)
-3. Free fall from height (e.g. find fall time)
-4. Inclined plane with friction (e.g. find acceleration on slope)
-5. Two-body encounter (e.g. find meeting time)
-
-(b) LLM mocking strategy: record real LLM responses as JSON fixtures, replay in tests. Or use `ParsedExercise` objects directly (bypassing LLM entirely for solver tests)?
-
-(c) Path count validation: for known exercises, hand-compute expected number of distinct paths and assert the BFS finds them all.
+**Pre-decided** (not requiring further discussion):
+- Solver tests use handcrafted `ParsedExercise` objects — no LLM calls in tests.
+- Ingestion tests (if written) use recorded JSON fixtures.
+- Path count assertions use `len(paths) >= MIN_EXPECTED` (minimum, not exact).
+- Test locations: `tests/physics/` for solver, `tests/ingestion/` for LLM pipeline.
+- The 6 acceptance exercises from the implementation plan (free fall, projectile, inclined plane, multi-segment gating, two-body contact) serve as the minimum set.
 
 ---
 
@@ -2305,26 +2359,64 @@ No test spec exists.
 
 ---
 
-### RQ-15: Correction examples injection point in two-step LLM calling
+### RQ-15: Correction examples injection point in two-step LLM calling — RESOLVED
 
-The spec says correction examples are "injected between steps" of the two-step LLM calling. But it doesn't specify the mechanics.
+**Core insight**: correction examples affect *structural decisions* (how many phases, which regime tags, what events). These decisions are made during Step 1 (CoT reasoning), not during Step 2 (JSON formatting). Injecting corrections only in Step 2 is too late — the model has already committed to its structural interpretation.
 
-**Sub-questions:**
+**Decision**: corrections are injected in **Step 1 (CoT call)**, before the model begins reasoning.
 
-(a) Are correction examples injected as additional **user messages** in the second (structured extraction) call? E.g.:
 ```
-messages = [
+Step 1 (CoT):
+  messages = [
     system_prompt,
-    user_message(problem_statement),
-    assistant_message(cot_output_from_step1),
-    user_message("Previous corrections for similar problems:\n" + formatted_corrections),
-    user_message("Now extract the structured ParsedExercise."),
-]
+    user_msg(formatted_corrections),    ← injected here if any matches found
+    user_msg(problem_statement),
+  ]
+  → assistant_msg(cot_reasoning)
+
+Step 2 (structured extraction):
+  messages = [
+    system_prompt,
+    user_msg(problem_statement),
+    assistant_msg(cot_reasoning),
+    user_msg("Εξήγαγε το ParsedExercise."),
+  ]
+  → ParsedExercise   (response_format=ParsedExercise)
 ```
 
-(b) Or are they part of the system prompt for step 2?
+No corrections in Step 2 — by then the reasoning is complete and corrections would only affect formatting, not substance.
 
-(c) How many corrections are injected? All matching? Top-N by relevance?
+**Lookup key computation**: computed from the **problem statement text** before any LLM call, via surface-level keyword matching (no LLM needed):
+
+```python
+def _precompute_correction_key(statement: str) -> frozenset[str]:
+    # keyword → tag mapping (same tags as regime_rule_registry KNOWN_REGIME_TAGS)
+    hints = {
+        "κεκλιμένο": "inclined_plane",
+        "τριβή": "rough_surface",
+        "λείο": "no_friction",
+        "εκτόξευση": "projectile_launch",
+        "ελεύθερη πτώση": "free_fall",
+        "σταθερή επιτάχυνση": "constant_acceleration",
+        # ... etc.
+    }
+    return frozenset(tag for kw, tag in hints.items() if kw in statement.lower())
+```
+
+**Count**: top-3 corrections by key overlap (most matching tags). If 0 matches → omit the corrections user message entirely (do not send an empty message).
+
+**Format of the corrections message**:
+
+```
+Διορθώσεις για παρόμοια προβλήματα:
+
+❌ Λάθος: {wrong_extraction}
+✅ Σωστό: {correct_extraction}
+
+[repeated for each correction]
+```
+
+**Placement rationale**: injecting as a standalone `user_msg` before the problem statement (not inside the system prompt) keeps the system prompt static and cacheable across requests — important for API cost optimization. Dynamic content (corrections, which change per-problem) always goes in the user turn.
 
 ---
 
