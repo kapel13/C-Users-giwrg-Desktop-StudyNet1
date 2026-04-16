@@ -195,14 +195,30 @@ class InteractionSpec(BaseModel):
 
 class RelationSpec(BaseModel):
     """Structural cross-body equality constraint, produced by the mapper from InteractionSpec
-    or emitted directly by the LLM (kinematic coupling: same_ax, same_as)."""
-    kind: str                      # "same_x" | "same_y" | "same_dt" | "same_ax" | "same_as"
+    or emitted directly by the LLM (kinematic coupling: same_ax, same_as, same_vm, same_phi)."""
+    kind: str                      # see "RelationSpec.kind canonical list" below
     body_a: int
     body_b: int
     phase_a: str                   # body_a's phase at the interaction
     phase_b: str                   # body_b's phase at the interaction
     end_phase_a: str = ""          # for same_dt/same_ax/same_as: end of the shared interval
     end_phase_b: str = ""          # for same_dt/same_ax/same_as: end of the shared interval
+
+# RelationSpec.kind canonical list (v3.0):
+#   Positional / temporal (mapper-derived from InteractionSpec):
+#     "same_x"   — x[body_a, phase_a] = x[body_b, phase_b]
+#     "same_y"   — y[body_a, phase_a] = y[body_b, phase_b]
+#     "same_dt"  — dt[body_a, phase_a→end_phase_a] = dt[body_b, phase_b→end_phase_b]
+#   Kinematic coupling (LLM-emitted directly, not via InteractionSpec):
+#     "same_ax"  — ax[body_a, phase_a→end_phase_a] = ax[body_b, phase_b→end_phase_b]
+#     "same_as"  — as[body_a, ...] = as[body_b, ...]  (slope-frame variant)
+#     "same_vm"  — vm[body_a, phase_a] = vm[body_b, phase_b]
+#                  (two bodies reach the same speed; common in collision / pulley setups)
+#     "same_phi" — phi[body_a] = phi[body_b]
+#                  (two bodies on the same inclined plane; phase_a/phase_b both ignored)
+#   Out of scope for v3.0 (add later if needed):
+#     same_vx, same_vy  — component-wise velocity equality (rarely stated, decomposition covers it)
+#     same_m            — physics-irrelevant for solving
 
 class NewtonThirdLawPair(BaseModel):
     """Cross-body Newton 3rd law pair — declares that two forces are action/reaction
@@ -1253,7 +1269,7 @@ for run in _contiguous_true_runs(conservative_flags):
     rules += energy_mechanical_conservation_rules(phases_in_run, body)
 ```
 
-`_contiguous_true_runs` is a small utility that partitions a boolean list into runs of consecutive `True` indices. No spanning rule crosses a dissipative or externally-forced segment.
+`_contiguous_true_runs(flags: list[bool]) -> list[list[int]]` is a small utility that partitions a boolean list into runs of consecutive `True` indices. Example: `_contiguous_true_runs([True, True, False, True, True, True]) == [[0, 1], [3, 4, 5]]`. Lives in `physics/domain/_util.py` (package-private). No spanning rule crosses a dissipative or externally-forced segment.
 
 ##### What does NOT change
 
@@ -1272,15 +1288,19 @@ def encounter_linking_rules(relations: tuple[RelationSpec, ...]) -> tuple[RuleVa
 
 Converts each `RelationSpec` into a pair of bidirectional `RuleVariant`s:
 
-| `kind` | Rule produced |
-|---|---|
-| `same_x` | `x[body_a, phase_a] → x[body_b, phase_b]` and reverse |
-| `same_y` | `y[body_a, phase_a] → y[body_b, phase_b]` and reverse |
-| `same_dt` | `dt[body_a, phase_a→end_a] → dt[body_b, phase_b→end_b]` and reverse |
+| `kind` | Rule produced (forward + reverse) | Family |
+|---|---|---|
+| `same_x` | `x[body_a, phase_a] ↔ x[body_b, phase_b]` | `cross_body.encounter_linking` |
+| `same_y` | `y[body_a, phase_a] ↔ y[body_b, phase_b]` | `cross_body.encounter_linking` |
+| `same_dt` | `dt[body_a, phase_a→end_a] ↔ dt[body_b, phase_b→end_b]` | `cross_body.encounter_linking` |
+| `same_ax` | `ax[body_a, phase_a→end_a] ↔ ax[body_b, phase_b→end_b]` | `cross_body.shared_acceleration` |
+| `same_as` | `as[body_a, phase_a→end_a] ↔ as[body_b, phase_b→end_b]` | `cross_body.shared_acceleration` |
+| `same_vm` | `vm[body_a, phase_a] ↔ vm[body_b, phase_b]` | `cross_body.shared_speed` |
+| `same_phi` | `phi[body_a] ↔ phi[body_b]` (body-constant, no phase) | `cross_body.shared_incline` |
 
-Each direction is a `RuleVariant` with `needs=(ref_source,)`, `produces=ref_target`, `compute_fn=lambda x: x`. Family: `cross_body.encounter_linking`.
+Each direction is a `RuleVariant` with `needs=(ref_source,)`, `produces=ref_target`, `compute_fn=lambda x: x`. Bidirectionality is necessary because the BFS does not know which body's quantity will be resolved first.
 
-Bidirectionality is necessary because the BFS does not know which body's quantity will be resolved first.
+**`same_ax`/`same_as` double role**: the same `RelationSpec` objects that emit shared-acceleration rules here are also inspected by `composite_system_newton_rules` (see `interaction_rules.py`) as a second edge condition for connected-component detection. `encounter_linking_rules` emits the value-copy rule unconditionally; `composite_system_newton_rules` emits the composite Newton equation only when both an N3 pair AND a `same_ax`/`same_as` relation cover the same segment.
 
 ---
 
@@ -1630,8 +1650,8 @@ See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for t
 - `TAG_RULE_EFFECTS` — extended with `inclined_plane`, `sliding_down`, `sliding_up`, `moving_right`, `moving_left`, plus the new `contact`-extension entries for `flat.fy_force_sum` and `flat.fy_equilibrium`, and the new energy-family entries `energy.mechanical_conservation` (on `no_friction` and `free_flight`), `energy.work_friction_flat` (on `moving_right` / `moving_left`), `energy.work_friction_inclined` (on `sliding_down` / `sliding_up`). The `inclined_plane` tag's `includes` also carries `inclined_plane.velocity_magnitude_definition` (forward-only, unconditional bridge `vm = sqrt(vs²)`); the motion-direction-gated inverses `inclined_plane.velocity_sign_down` / `velocity_sign_up` ride on `sliding_down` / `sliding_up` respectively. The unconditional energy families (`energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`, `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, and the per-force `energy.work_external_force_{flat,inclined}` families) are not tag-gated — they are emitted unconditionally by `skill_rules.all_physics_rules` for every segment / phase pair in the exercise (see `energy_laws.py`)
 - **Structural cross-body families** — `cross_body.newton_third_law` and `cross_body.composite_system_newton` are **not** in `TAG_RULE_EFFECTS` and are **not** tag-gated. They are emitted unconditionally by `interaction_rules.py` generators whenever the `ParsedExercise` contains `newton_third_law_pairs` (for N3 linking) or whenever connected components of 2+ bodies are detected (for composite Newton). `regime_rule_registry` does not filter these families — they activate purely from exercise structure, not from segment regime tags.
 - `KNOWN_REGIME_TAGS` — extended with `"inclined_plane"`, `"sliding_down"`, `"sliding_up"`, `"moving_right"`, `"moving_left"`
-- `resolve_rule_families_from_tags()` — unchanged
-- `resolve_segment_rule_families()` — unchanged, this is the per-segment version (correct)
+- `resolve_rule_families_from_tags(tags: frozenset[str]) -> RegimeRuleEffect` — unchanged. Consumes a tag set for one segment, returns a `RegimeRuleEffect(includes, excludes)` pair where `includes` is the rule families the tags activate and `excludes` is families the tags suppress. The caller in `resolve_segment_rule_families` merges `includes` across tags and applies `excludes` last.
+- `resolve_segment_rule_families(segment_regimes: list[SegmentRegime]) -> dict[tuple[str, str], frozenset[str]]` — unchanged, this is the per-segment version (correct). Iterates each `SegmentRegime`, calls `resolve_rule_families_from_tags(regime.tags)`, returns a dict keyed by `(start_phase, end_phase)` → set of active rule families. Used by `skill_rules.rules_for_body` and `skill_rules.all_physics_rules`.
 - `resolve_rule_families_from_segments()` — **not written** (this is the buggy global-exclude version from v2)
 - `build_dynamic_scenario_def()` — **not written** (not needed, ScenarioDef is not in the solve path)
 
@@ -1696,6 +1716,25 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`. Index is per-body and resets at 0.
 - Interaction `body_phases`: map each body to the phase it is at when the interaction occurs. These are phase names from each body's own timeline, not a shared global name.
 - `interactions.shared_time_from`: set this field when the statement says bodies start at the same time (e.g. "ξεκινούν ταυτόχρονα"). Provide a per-body mapping `{body_index: start_phase_in_that_bodys_timeline}`. Leave empty if start times differ or are unknown.
+
+  **Worked example.** Statement: *"Από την κορυφή ενός πύργου ύψους 20m εκτοξεύεται οριζόντια σώμα A με ταχύτητα 10 m/s. Την ίδια στιγμή, από τη βάση του πύργου εκτοξεύεται κατακόρυφα προς τα πάνω σώμα B με ταχύτητα 15 m/s. Πότε συναντώνται;"*
+  Body A has timeline `["launch_0", "meet_1"]`; body B has timeline `["launch_0", "meet_1"]` (names per body). The two bodies start simultaneously and meet at phase `meet_1`.
+  ```
+  interactions: [
+      InteractionSpec(
+          interaction_type="encounter",
+          body_phases={1: "meet_1", 2: "meet_1"},
+          axes=["x", "y"],
+          shared_time_from={1: "launch_0", 2: "launch_0"},
+      )
+  ]
+  ```
+  The mapper (see `mappers.py`) converts this single `InteractionSpec` into **three** `RelationSpec`s:
+  - `RelationSpec(kind="same_x", body_a=1, body_b=2, phase_a="meet_1", phase_b="meet_1")`
+  - `RelationSpec(kind="same_y", body_a=1, body_b=2, phase_a="meet_1", phase_b="meet_1")`
+  - `RelationSpec(kind="same_dt", body_a=1, body_b=2, phase_a="launch_0", phase_b="launch_0", end_phase_a="meet_1", end_phase_b="meet_1")` — the `shared_time_from` field produces this same-duration rule.
+
+  If the bodies did not start at the same time (e.g. A launches, then B launches 1 second later), `shared_time_from` would be omitted and only the two positional relations would be emitted — `dt` would be independently unknown per body.
 - **Static bodies always get 2 phases.** A body in force equilibrium (even with no motion, no time) must be modelled with 2 phases and a segment regime. The first phase is the initial state, the second is the analysis state. Example: a 5kg block resting on a surface → `phases=["rest_0", "rest_1"]`, `segment_regimes=[{from_phase: "rest_0", to_phase: "rest_1", tags: ["contact", "no_friction"]}]`. The `dt` quantity is irrelevant and will never be requested. Single-phase bodies are reserved exclusively for reference/anchor bodies (positional origin only, no force analysis).
 - **Inclined plane identification.** Greek terms: `"κεκλιμένο επίπεδο"`, `"κεκλιμένη επιφάνεια"` → tag `inclined_plane` on the segment. Combined with `rough_surface` if friction is present, `no_friction` if smooth, plus `constant_acceleration` or `uniform_velocity` depending on the motion.
 - **Inclined plane angle is `phi`, always a segment quantity.** The angle of the inclined surface (γωνία κλίσης / γωνία κεκλιμένου) is output as `phi` regardless of the symbol used in the statement (`θ`, `φ`, `α`). It is a segment given: `phi|start|end|b1`. Never output it as `th` (which is reserved for the projectile velocity angle) and never as a body_constant (since `phi` can change if the body transitions to a different surface).
@@ -1742,7 +1781,9 @@ Responsibilities:
 
    `collision` → no relations produced (laws not yet implemented).
 
-2. Merge LLM-emitted `same_ax` / `same_as` `RelationSpec`s into `exercise.relations`. These are emitted directly by the LLM (not derived from `InteractionSpec`) and require no mapping — just validation that the referenced bodies and phases exist.
+2. Merge LLM-emitted `same_ax` / `same_as` / `same_vm` / `same_phi` `RelationSpec`s into `exercise.relations`. These are emitted directly by the LLM (not derived from `InteractionSpec`) and require no mapping — just validation:
+   - `same_ax` / `same_as` / `same_vm`: referenced bodies exist, `phase_a` / `phase_b` (and `end_phase_a` / `end_phase_b` for the segment-scoped variants) appear in the corresponding body timelines.
+   - `same_phi`: referenced bodies exist; `phase_a` / `phase_b` / `end_phase_*` fields are ignored (body-constant equality). Mapper normalizes them to empty strings so the downstream rule generator does not attempt to scope by phase.
 
 3. Pass `newton_third_law_pairs` through unchanged. The mapper does not transform N3 pairs — it only validates them (body indices exist, segment appears in both timelines, force indices appear in `known`/`unknown`). Validation errors here surface an LLM extraction bug, not a solver bug.
 
@@ -1758,10 +1799,38 @@ Parses the raw OpenAI API response into a `ParsedExercise`. With structured outp
 
 Physics-specific wrapper over `llm_core/correction_store.py`. `scenario_id` is never used. See OD-4 for the module-placement decision.
 
-`CorrectionExample` schema (physics layer only):
+**Backend: JSON file** (`corrections.json`). Chosen over SQLite because the v3.0 corrections collection is small (< 100 entries), commit-friendly (diffs reviewable in PRs), and zero-ops (no DB migration story). Migration to SQLite is trivial when scale warrants.
+
+**File location**: `subject_modules/physics/ingestion/corrections.json` (commit-tracked). Loaded once per `PhysicsCorrectionStore` construction; reloaded on every new container build.
+
+**JSON schema** (one entry per correction):
+
+```json
+{
+  "corrections": [
+    {
+      "id": "uuid-v4",
+      "statement": "Σώμα μάζας 2kg εκτοξεύεται με γωνία 30°...",
+      "wrong_output": { "..." : "..." },
+      "correct_output": { "..." : "..." },
+      "correction_reason": "LLM omitted segment_regimes for the ascent phase",
+      "regime_tags": ["projectile_launch", "free_flight"],
+      "phase_counts": [3],
+      "phase_events": ["APEX", "GROUND_IMPACT"],
+      "source": "manual" | "auto_harvest",
+      "harvested_at": "2026-04-16T12:34:56Z",
+      "harvest_stage": "stage_2_cross_reference" | null
+    }
+  ]
+}
+```
+
+`CorrectionExample` dataclass (physics layer, frozen):
+
 ```python
 @dataclass(frozen=True)
 class CorrectionExample:
+    id: str                               # stable UUID, used for deduplication
     statement: str
     wrong_output: dict
     correct_output: dict
@@ -1769,11 +1838,23 @@ class CorrectionExample:
     regime_tags: tuple[str, ...]          # all tags across all body timelines, flattened
     phase_counts: tuple[int, ...]         # sorted phase count per body, e.g. (2, 3) for 2-body
     phase_events: tuple[str, ...]         # all event names across all body timelines, sorted
+    source: str = "manual"                # "manual" | "auto_harvest"
+    harvest_stage: str | None = None      # stage id when source == "auto_harvest"
 ```
 
-`build_lookup_key(exercise: ParsedExercise) -> frozenset[str]` — encodes regime tags, sorted phase counts, and phase event names into an opaque `frozenset[str]` for the generic store.
+**Public API:**
 
-`query(exercise: ParsedExercise) -> list[CorrectionExample]` — calls `build_lookup_key`, queries the generic store. Fallback: if no exact match, retries with tags-only key (`frozenset(all_tags)`).
+- `build_lookup_key(exercise: ParsedExercise) -> frozenset[str]` — encodes regime tags, sorted phase counts, and phase event names into an opaque `frozenset[str]` for the generic store.
+
+- `query(exercise: ParsedExercise) -> list[CorrectionExample]` — calls `build_lookup_key`, queries the generic store. Fallback: if no exact match, retries with tags-only key (`frozenset(all_tags)`).
+
+- `query_by_text(statement_text: str) -> list[CorrectionExample]` — for Step 1 (CoT) injection, where a full `ParsedExercise` does not yet exist. Tokenizes the statement, matches against statements of stored corrections by Jaccard similarity ≥ 0.3 (configurable), returns top 2. RQ-15 requires this to fire at Step 1, before the LLM has produced an extraction.
+
+- `harvest(statement_text: str, wrong_extraction: dict, correct_extraction: dict, *, reason: str, stage: str) -> None` — **auto-harvest hook for Stage 2 validation retries.** Called by `ingest_statement` when a Stage 2 cross-reference retry succeeds after LLM feedback. Constructs a `CorrectionExample` with `source="auto_harvest"` and `harvest_stage=stage`, computes the lookup key from `correct_extraction`, appends to the JSON file, and reloads. Deduplication: if a correction with identical `(statement, wrong_output, correct_output)` already exists, the harvest is a no-op.
+
+**Auto-harvest policy**: only successful retries harvest. If all retries fail, nothing is stored (the case is a genuine extraction failure, not a correction-worthy pattern). Manual review of auto-harvested entries is expected before they are treated as first-class corrections — they are tagged `source="auto_harvest"` so a reviewer can filter.
+
+**Persistence ordering**: writes are atomic (write to `corrections.json.tmp`, `os.replace`). The file is UTF-8, 2-space indented, with `ensure_ascii=False` so Greek statements stay readable in PRs.
 
 #### `ingest_statement` use case — orchestration
 
@@ -1784,6 +1865,7 @@ def ingest_statement(
     *,
     container: dict,
     skip_cot: bool = False,
+    max_validation_retries: int = 3,
 ) -> TeacherStatementIngestionResult:
     llm_adapter      = container["llm_adapter"]
     correction_store = container["correction_store"]
@@ -1797,17 +1879,62 @@ def ingest_statement(
             cot_messages, CotReasoningModel,
         ).reasoning
 
-    # Step 2 — structured extraction.
-    if extraction_payload is None:
-        extraction_messages = build_extraction_prompt(statement_text, cot_reasoning)
-        raw_exercise = llm_adapter.parse_structured(
-            extraction_messages, StatementExtraction,
-        )
-    else:
-        raw_exercise = StatementExtraction.model_validate_json(extraction_payload)
+    # Step 2 — structured extraction + Stage 2 cross-reference retry loop.
+    retry_feedback: list[str] = []
+    original_wrong_payload: dict | None = None
+    attempts = max_validation_retries if extraction_payload is None else 1
 
-    # Step 3 — mapper + DTO composition.
-    parsed_exercise = to_parsed_exercise(raw_exercise)
+    for attempt_index in range(attempts):
+        if extraction_payload is None:
+            extraction_messages = build_extraction_prompt(
+                statement_text, cot_reasoning,
+                validation_feedback=retry_feedback,   # empty on first attempt
+            )
+            raw_exercise = llm_adapter.parse_structured(
+                extraction_messages, StatementExtraction,
+            )
+        else:
+            raw_exercise = StatementExtraction.model_validate_json(extraction_payload)
+
+        # Stage 1 — Pydantic structural validation happens inside parse_structured /
+        # model_validate_json. If it raises, we let the exception bubble up (unrecoverable).
+
+        # Step 3 — mapper.
+        parsed_exercise = to_parsed_exercise(raw_exercise)
+
+        # Stage 2 — cross-reference validation.
+        errors = validate_parsed_exercise(parsed_exercise)
+        if not errors:
+            break  # clean extraction
+
+        if attempt_index == 0:
+            original_wrong_payload = raw_exercise.model_dump()
+        retry_feedback = [
+            f"{e.field}: {e.message} (suggest: {e.suggestion})" for e in errors
+        ]
+        if extraction_payload is not None or attempt_index + 1 == attempts:
+            # Cached mode never retries; final attempt failures surface as issues.
+            return _guarded_result(statement_text, errors, cot_reasoning)
+    else:
+        return _guarded_result(statement_text, errors, cot_reasoning)
+
+    # Stage 2 retry succeeded after ≥1 feedback round — auto-harvest the correction.
+    if attempt_index > 0 and original_wrong_payload is not None:
+        correction_store.harvest(
+            statement_text=statement_text,
+            wrong_extraction=original_wrong_payload,
+            correct_extraction=raw_exercise.model_dump(),
+            reason="; ".join(retry_feedback),
+            stage="stage_2_cross_reference",
+        )
+
+    # Stage 3 — solve-time precondition check (diagnostic, not fail-fast).
+    precondition_report = check_solve_preconditions(parsed_exercise)
+    path_preparation_outcome = (
+        "ready" if precondition_report.ok else "fallback"
+    )
+
+    # DTO composition.
     snapshot = StatementExtractionSnapshot(
         scenario=_scenario_hint(raw_exercise),
         givens=_symbol_hints(raw_exercise.givens),
@@ -1818,23 +1945,27 @@ def ingest_statement(
     )
     return TeacherStatementIngestionResult(
         contract_version="teacher_statement_ingestion.v1",
-        outcome_code="ready",
+        outcome_code="ready" if precondition_report.ok else "weak",
         summary="...",
         statement_text=statement_text,
         extraction_snapshot=snapshot,
         path_preparation=PathPreparation(
-            outcome_code="ready",
-            summary="...",
+            outcome_code=path_preparation_outcome,
+            summary=precondition_report.summary,
             parsed_exercise=parsed_exercise,
+            blocking_fields=precondition_report.blocking_fields,
+            warning_codes=precondition_report.warning_codes,
         ),
         raw_extraction_payload=raw_exercise.model_dump_json(),
-        issues=(),
+        issues=tuple(precondition_report.issues),
     )
 ```
 
-**Correction-store timing (RQ-15 resolution)**: corrections are queried by raw statement text and injected into the **Step 1 (CoT)** prompt only. Step 2 sees only the CoT output plus the statement, never the correction list. Rationale: the CoT is where the LLM interprets the statement — that is where prior misreadings need to be corrected. Once the CoT is committed, Step 2's job is a mechanical translation into the structured schema; correction examples there would only add noise and token cost.
+**Correction-store timing (RQ-15 resolution)**: corrections are queried by raw statement text and injected into the **Step 1 (CoT)** prompt only. Step 2 sees only the CoT output plus the statement plus any retry feedback, never the correction list. Rationale: the CoT is where the LLM interprets the statement — that is where prior misreadings need to be corrected. Once the CoT is committed, Step 2's job is a mechanical translation into the structured schema; correction examples there would only add noise and token cost.
 
-**Cached/fixture mode (`skip_cot=True`)**: when the caller supplies `extraction_payload` (a pre-computed Step 2 JSON), Step 1 is bypassed entirely and `cot_reasoning` stays empty on the snapshot. This is the test-suite hot path — deterministic, zero LLM cost.
+**Cached/fixture mode (`skip_cot=True`, `extraction_payload != None`)**: Step 1 is bypassed and `cot_reasoning` stays empty on the snapshot. Step 2 runs exactly once — no retry loop, because the fixture is what it is; failures surface as a `_guarded_result`. This is the test-suite hot path — deterministic, zero LLM cost.
+
+**Stage 2 retry loop** (live mode only): when `validate_parsed_exercise` returns cross-reference errors, the error messages are folded into a `validation_feedback` block prepended to the Step 2 prompt on retry ("On your previous attempt you referenced phase p3 which is not in the phases list. Please fix."). Up to `max_validation_retries=3` attempts. See the "Validation strategy" section below for the full stage layout and the error catalogue that drives the feedback format.
 
 #### Application layer — ingestion orchestrators
 
@@ -1878,28 +2009,208 @@ Empty placeholder. Future math module would provide its own `domain/` with math 
 
 ---
 
-## Validation Layer
+## Rule family naming convention
 
-After the LLM produces a `ParsedExercise`, the `@model_validator` in the Pydantic model runs these checks before any solve-time code executes:
+All rule families follow a **hierarchical dotted identifier**: `<domain>.<subfamily>`, where:
 
-**Structure:**
-1. `len(body_timelines) == body_count`
-2. All `body_timeline.body` values are unique and in range `[1, body_count]`
+- **`<domain>`** is one of the canonical physics domains (single word, lowercase, underscores):
+  `kinematics`, `dynamics`, `flat`, `inclined_plane`, `energy`, `structural`, `cross_body`
+- **`<subfamily>`** is a short descriptive identifier (underscores allowed inside, but no dots).
 
-**Per body timeline:**
-3. Every key in `timeline.phase_events` must be in `timeline.phases`
-4. Every `from_phase` and `to_phase` in `timeline.segment_regimes` must be in `timeline.phases`
-5. Every tag in every `timeline.segment_regimes[i].tags` must be in `KNOWN_REGIME_TAGS`
+Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`, `inclined_plane.slope_force_sum`, `energy.mechanical_conservation`, `cross_body.newton_third_law`.
 
-**Quantities:**
-6. `unknown` must be a parseable `QuantityRef.render()` string
-7. Every key in `known` must be a parseable `QuantityRef.render()` string
+**Why dots (not underscores only):**
+- Prefix filtering: `family.startswith("inclined_plane.")` cleanly selects every inclined family. Used in the tag registry (`regime_rule_registry.py`) and in debug/trace tooling.
+- Visual parse: domain pops out immediately in BFS trace output (`inclined_plane.slope_force_sum::p0_p1::b1` vs `inclined_plane_slope_force_sum_p0_p1_b1`).
+- Forward-compatible: a third-level qualifier (e.g. `inclined_plane.friction.down`) can be added later without renaming existing families.
 
-**Interactions:**
-8. Every key in `interaction.body_phases` must be a valid body index ≤ `body_count`
-9. Every `interaction.body_phases[i]` must be in the corresponding body's `timeline.phases`
+**Canonical family list** (v3.0, grouped by domain):
 
-Failures raise `ValidationError` immediately — before `rules_for_body()` / `all_rules_for_exercise()` or the BFS see the data.
+**`kinematics.*`** — pure kinematic laws (no forces):
+- `kinematics.const_accel` (per-axis kinematic chain, `v = v₀ + a·t` and friends)
+- `kinematics.uniform` (constant-velocity kinematics, `dx = v·dt`)
+- `kinematics.projectile_launch_decomposition` (6-variant `vm↔vx,vy` + `th` chain)
+- `kinematics.const_accel_link_x` (cross-segment `ax` equality when `constant_acceleration_shared` tag is present on ≥2 flat segments)
+- `kinematics.const_accel_link_s` (cross-segment `as` equality when `constant_acceleration_shared` tag is present on ≥2 inclined segments)
+
+**`dynamics.*`** — force balance and Newton's laws (flat world frame):
+- `dynamics.weight_magnitude` (`w = m·g`)
+- `dynamics.weight_y` (`wy = −m·g`)
+- `dynamics.friction` (`f = μ·n` + inverses)
+- `dynamics.newton_axis` (`f_net_axis = m·a_axis`, per axis)
+- `dynamics.force_decomposition` (`fxi, fyi ↔ Fi, th_Fi`, per force index)
+- `dynamics.collinear_force_sum` (x-axis dynamic force sum over indices + friction)
+
+**`flat.*`** — flat-surface constraints (replaces v2 `rough_surface.*`):
+- `flat.fy_force_sum` (net vertical force sum)
+- `flat.fy_equilibrium` (`fny = 0` when body rests on horizontal surface)
+- `flat.newton_y` (reserved for future `vertical_motion` tag)
+- `flat.fx_friction_moving_right` (`fx_friction = −f`)
+- `flat.fx_friction_moving_left` (`fx_friction = +f`)
+
+**`inclined_plane.*`** — slope-frame physics:
+- `inclined_plane.gravity_decomposition` (`gs, gn ↔ g, phi`, 8 variants)
+- `inclined_plane.path_geometry` (`ds, dn ↔ dx, dy` via `phi`, 6 variants)
+- `inclined_plane.perp_force_sum`, `inclined_plane.perp_equilibrium`, `inclined_plane.newton_perp`
+- `inclined_plane.slope_force_sum`, `inclined_plane.newton_slope`
+- `inclined_plane.slope_force_decomposition` (`fsi, fni ↔ Fi, th_Fi` in slope frame, per force index)
+- `inclined_plane.fs_friction_down`, `inclined_plane.fs_friction_up`
+- `inclined_plane.kinematics_const_accel`, `inclined_plane.kinematics_uniform`
+- `inclined_plane.velocity_magnitude_definition` (`vm = sqrt(vs²)`, unconditional forward)
+- `inclined_plane.velocity_sign_down` (`vs = +vm`, gated by `sliding_down`)
+- `inclined_plane.velocity_sign_up` (`vs = −vm`, gated by `sliding_up`)
+
+**`energy.*`** — energy laws (full scope, B1 decision):
+- `energy.kinetic_definition`, `energy.gravitational_pe_definition`, `energy.mechanical_definition`
+- `energy.mechanical_conservation` (gated per conservative-run segment set)
+- `energy.work_energy_theorem`, `energy.work_gravity`
+- `energy.work_friction_flat`, `energy.work_friction_inclined`
+- `energy.work_external_force_flat`, `energy.work_external_force_inclined`
+- `energy.work_net_sum` (dynamic term list)
+
+**`structural.*`** — displacement / time composition across segments:
+- `structural.segment_composition` (multi-segment displacement sum, all-pairs spanning)
+
+**`cross_body.*`** — multi-body linking:
+- `cross_body.encounter_linking` (positional/temporal: `same_x`, `same_y`, `same_dt`)
+- `cross_body.shared_acceleration` (`same_ax`, `same_as`)
+- `cross_body.shared_speed` (`same_vm`)
+- `cross_body.shared_incline` (`same_phi`)
+- `cross_body.newton_third_law` (component-wise `F_a = −F_b`)
+- `cross_body.composite_system_newton` (`Σ F_external = (Σ m_i) · a_common` for rigid-unit components)
+
+**Addition rule**: new families must pick an existing domain if the physics fits. A new `<domain>` is introduced only for a genuinely new axis of description (e.g. `rotation.*` when angular dynamics is added). Every new family id must be added to this list in the same PR that introduces the rule.
+
+---
+
+## Validation strategy
+
+v3 is optimized for **producing correct PathTrees most of the time**, not for rejecting bad inputs fastest. Validation runs in four stages, each tuned to a different failure mode. The earlier stages are strict (fail or retry); the later stages are diagnostic (report and proceed).
+
+```
+Stage 1 (Pydantic structural)    [UNRECOVERABLE — raise]
+    ↓
+Stage 2 (Cross-reference)        [RECOVERABLE — LLM retry loop, auto-harvest]
+    ↓
+Stage 3 (Solve preconditions)    [DIAGNOSTIC — fallback outcome, BFS still runs]
+    ↓
+    BFS
+    ↓
+Stage 4 (Post-BFS gap report)    [DIAGNOSTIC — reports which quantities gapped]
+```
+
+### Stage 1 — Pydantic structural validation (unrecoverable)
+
+Runs inside `StatementExtraction.model_validate_json` / `parse_structured`. Catches wire-level failures: malformed JSON, missing required fields, wrong types, out-of-range enum values. With OpenAI structured outputs these are extremely rare (the schema is enforced server-side).
+
+Checks:
+- Schema types and required fields (Pydantic built-ins)
+- Enum values: every `regime_tag` ∈ `KNOWN_REGIME_TAGS`, every `PhaseEvent` ∈ the event enum, every `RelationSpec.kind` ∈ the canonical kinds list (see RelationSpec.kind block earlier)
+- Range checks: `phi ∈ [0°, 90°]`, `m > 0`, `μ ≥ 0`, `g > 0`
+- `body_count == len(body_timelines)` and body ids unique in `[1, body_count]`
+
+Failures raise `ValidationError` and bubble up to the caller (live or cached mode). No retry — if the JSON is structurally broken, feedback to the LLM would not help.
+
+### Stage 2 — Cross-reference validation (recoverable via LLM retry)
+
+Runs in `validate_parsed_exercise(parsed_exercise) -> list[ValidationError]` (function in `physics/domain/parsed_exercise.py`, called from `ingest_statement`). Catches **consistency** failures that Pydantic cannot see: references that must resolve to sibling data.
+
+```python
+@dataclass(frozen=True)
+class ValidationError:
+    field: str            # dotted path, e.g. "bodies[0].timeline.segment_regimes[1].to_phase"
+    code: str             # stable machine-readable code (see catalogue below)
+    message: str          # human + LLM-readable description
+    suggestion: str       # concrete fix hint ("use phase_id 'p2' which is defined")
+```
+
+**Cross-reference check catalogue:**
+
+| `code` | Check |
+|---|---|
+| `unknown_phase_in_regime` | every `SegmentRegime.{start_phase, end_phase}` exists in `timeline.phases` |
+| `unknown_phase_in_event` | every `PhaseEvent.phase` exists in `timeline.phases` |
+| `unknown_body_in_relation` | every `RelationSpec.{body_a, body_b}` is in `[1, body_count]` |
+| `unknown_phase_in_relation` | `RelationSpec.{phase_a, phase_b, end_phase_a, end_phase_b}` exist in the corresponding body's timeline (skipped for `same_phi` — body-constant) |
+| `unknown_body_in_n3_pair` | every `NewtonThirdLawPair.{body_a, body_b}` is in `[1, body_count]` |
+| `unknown_segment_in_n3_pair` | `NewtonThirdLawPair.segment` appears in BOTH bodies' timelines |
+| `unknown_force_index_in_n3_pair` | `force_index_{a,b}` appears in `known ∪ unknown` as `f{x,y,s,n}{i}` |
+| `unknown_body_in_interaction` | every key in `InteractionSpec.body_phases` is in `[1, body_count]` |
+| `unknown_phase_in_interaction` | every `body_phases[i]` exists in body `i`'s timeline |
+| `timeline_gap` | for every pair of consecutive segments `(p_i, p_{i+1})` and `(p_j, p_k)` in a body's timeline sorted by start-phase order, `p_{i+1} == p_j` (no unreachable phase between segments) |
+| `timeline_overlap` | no two segments in a body's timeline share a phase other than their shared boundary |
+| `tag_coherence_inclined_free_flight` | no segment has both `inclined_plane` and `free_flight` tags |
+| `tag_coherence_contact_free_flight` | no segment has both `contact` and `free_flight` |
+| `tag_coherence_friction_no_friction` | no segment has both `rough_surface` and `no_friction` |
+| `tag_coherence_direction_exclusive` | no segment has both `moving_right` and `moving_left` (flat) or both `sliding_down` and `sliding_up` (inclined) |
+| `force_index_unreferenced` | every force index `i` appearing in `known ∪ unknown` keys has a corresponding segment that carries that force, and vice versa (no orphan indices) |
+| `unknown_goal_quantity` | `unknown` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
+
+**Retry loop** (see `ingest_statement` pseudocode): on any Stage 2 failure, the error catalogue entries are formatted as bullet points and re-prompted to the LLM at Step 2 ("`validation_feedback` block" prepended to the extraction prompt). Up to 3 attempts. On the first retry the original wrong payload is stashed; on success with ≥1 retry, the (wrong, correct) pair is auto-harvested into `correction_store` with `source="auto_harvest"` and `harvest_stage="stage_2_cross_reference"`. On final-retry failure, the pipeline returns `_guarded_result` with the error list flattened into `IngestionIssue(severity="error")` entries.
+
+### Stage 3 — Solve-time precondition check (diagnostic)
+
+Runs in `check_solve_preconditions(parsed_exercise) -> PreconditionReport` (function in `physics/domain/parsed_exercise.py`). Called from `ingest_statement` right before DTO composition, and optionally again at the entry to `generate_path_tree` (belt and braces — cheap).
+
+```python
+@dataclass(frozen=True)
+class PreconditionReport:
+    ok: bool
+    summary: str
+    blocking_fields: tuple[str, ...]     # keys that prevent a solve
+    warning_codes: tuple[str, ...]       # soft warnings (solve may still work)
+    issues: tuple[IngestionIssue, ...]   # full list for DTO composition
+```
+
+**Precondition checks** (Stage 3 does NOT raise — it reports):
+
+1. **Goal reachability**: build a producer graph of all candidate rules (`all_rules_for_exercise(parsed_exercise)`) and walk from `known` keys toward `unknown`. If no reachable rule chain exists, set `blocking_fields` to the quantities on the shortest-missing frontier.
+2. **Rules non-empty**: `len(all_rules_for_exercise(parsed_exercise)) > 0`. An empty rule set means segment regimes / tags failed to activate any family (LLM tagged the segments with unknown/inconsistent combinations). `warning_codes += ("empty_rule_set",)`.
+3. **Given consistency**: all `known` keys parse to `QuantityRef` with bodies/phases that exist. Anything stray becomes a `warning_codes` entry, not a block — the BFS ignores unknown inputs gracefully.
+
+Outcome:
+- `ok=True` → `path_preparation.outcome_code="ready"`, BFS runs normally.
+- `ok=False` → `path_preparation.outcome_code="fallback"` (or `"weak"` for warnings only), BFS **still runs** — it may find partial paths that illuminate the gap. The DTO carries `blocking_fields` / `warning_codes` so the CLI/UI can explain to the user what was missing.
+
+Rationale for not raising: in practice the LLM sometimes produces a subtly incomplete `ParsedExercise` that still yields a usable PathTree (e.g. the goal is formally unreachable but the BFS finds an adjacent equivalent quantity). A strict gate would lose those successes.
+
+### Stage 4 — Post-BFS gap diagnostic (diagnostic)
+
+Runs in `build_gap_report(exercise, path_tree) -> GapReport` (function in `path_discovery/engines/numerical_bfs/diagnostics.py`). Called at the end of `generate_path_tree`, regardless of whether paths were found.
+
+```python
+@dataclass(frozen=True)
+class GapReport:
+    paths_found: int
+    reachable_quantities: tuple[str, ...]  # QuantityRef.render() strings reached by BFS
+    unreached_quantities: tuple[str, ...]  # quantities on rule boundaries but never produced
+    unfired_rule_families: tuple[str, ...]  # families with ≥1 variant whose needs were never all known
+    suggested_missing_givens: tuple[str, ...]  # quantities that, if known, would unfreeze the nearest unfired rule
+```
+
+When 0 paths were found, the report points at the gap: "`as_p1_p2` is unreachable; to produce it you would need `phi` or `gs_p1_p2`; the rule family `inclined_plane.newton_slope` never fired because `m` and one of `{fns_p1_p2, gs_p1_p2}` were missing."
+
+When paths exist but fewer than expected (e.g. only Newton path, no energy path), the report names the rule families that stayed dormant and why.
+
+The GapReport is not part of the `TeacherStatementPathFlowResult` DTO (it would leak solver internals into the application contract). It is produced as a sibling artifact accessible via a debug-mode CLI flag (`--diagnostic-report`).
+
+### Offline fixture validator
+
+Standalone script (`scripts/validate_fixtures.py`) that runs Stages 1–3 on every fixture under `tests/fixtures/` as a CI gate. Catches fixture drift (fixture originally written against an older schema now fails validation). Runs in seconds — no LLM calls.
+
+**CI integration**: `pytest` collects the script as a single test that fails with a joined error list if any fixture is invalid. Fast feedback, blocks merges on broken fixtures.
+
+---
+
+**Summary of where validation lives:**
+
+| Stage | File | Called from | On failure |
+|---|---|---|---|
+| 1 | Pydantic in `parsed_exercise.py` | `parse_structured` / `model_validate_json` | raise `ValidationError` |
+| 2 | `validate_parsed_exercise` in `parsed_exercise.py` | `ingest_statement` | LLM retry up to 3×, then `_guarded_result` |
+| 3 | `check_solve_preconditions` in `parsed_exercise.py` | `ingest_statement`, `generate_path_tree` | `fallback` outcome, BFS still runs |
+| 4 | `build_gap_report` in `path_discovery/engines/numerical_bfs/diagnostics.py` | `generate_path_tree` | diagnostic artifact for CLI |
+| Fixtures | `scripts/validate_fixtures.py` | CI | fails the build |
 
 ---
 
