@@ -214,8 +214,17 @@ class RelationSpec(BaseModel):
 #     "same_as"  — as[body_a, ...] = as[body_b, ...]  (slope-frame variant)
 #     "same_vm"  — vm[body_a, phase_a] = vm[body_b, phase_b]
 #                  (two bodies reach the same speed; common in collision / pulley setups)
-#     "same_phi" — phi[body_a] = phi[body_b]
-#                  (two bodies on the same inclined plane; phase_a/phase_b both ignored)
+#     "same_phi" — phi[body_a, <unique inclined segment>] = phi[body_b, <unique inclined segment>]
+#                  (two bodies on the same inclined plane — shared surface angle).
+#                  v3.0 scope restriction: accepted ONLY when each referenced body has
+#                  exactly one inclined segment (and therefore a single well-defined phi
+#                  value). The `phase_a`/`phase_b`/`end_phase_*` fields are ignored — the
+#                  mapper resolves the segment automatically by looking up each body's
+#                  unique inclined segment. Stage 2 raises `same_phi_requires_unique_incline`
+#                  if either body has zero or ≥2 inclined segments (a compound scenario
+#                  where a body traverses two different inclines cannot express a single
+#                  shared-angle constraint and must instead emit per-segment relations
+#                  manually — deferred to future scope).
 #   Out of scope for v3.0 (add later if needed):
 #     same_vx, same_vy  — component-wise velocity equality (rarely stated, decomposition covers it)
 #     same_m            — physics-irrelevant for solving
@@ -820,6 +829,8 @@ The old `inclined_normal_force_rules` shortcut (`n = m·gn`) is replaced by a pr
 
 Positive direction for the perpendicular axis = **into the surface** (same orientation as `gn`). Under this convention `gn > 0` (gravity pushes body into surface) and `n < 0` (normal force pushes body away from surface), giving:
 
+> **Rationale for `n < 0`** (design decision, kept by choice): the perp-axis sign convention follows the same "positive = direction of gravity projection" rule as the slope axis (`gs > 0`, friction opposing motion takes either sign). This yields a symmetric algebraic treatment between the two axes — `fnn = gn − n + Σfn`, `fns = gs + fs_friction + Σfs` — where gravity is the always-positive anchor and the other terms enter signed. Flipping to "positive = out of surface" would give a more student-intuitive `n > 0` at the cost of breaking this symmetry (`gn` would become negative everywhere, contradicting its definition `gn = g·cos(phi)` which is naturally positive). The mismatch would force separate sign conventions in `inclined_gravity_decomposition_rules` and in `perp_force_sum`. The student-facing sign flip is deferred to presentation layers (the UI / PathTree renderer can display `|n|` when the goal is normal-force magnitude), not to the solver's internal algebra. See also the identical choice on the flat `fny` axis.
+
 ```python
 # fnn = gn - n + fn1 + fn2 + ...
 # (dynamic sum; number of external perp components determined at rule-generation time)
@@ -1315,9 +1326,11 @@ Converts each `RelationSpec` into a pair of bidirectional `RuleVariant`s:
 | `same_ax` | `ax[body_a, phase_a→end_a] ↔ ax[body_b, phase_b→end_b]` | `cross_body.shared_acceleration` |
 | `same_as` | `as[body_a, phase_a→end_a] ↔ as[body_b, phase_b→end_b]` | `cross_body.shared_acceleration` |
 | `same_vm` | `vm[body_a, phase_a] ↔ vm[body_b, phase_b]` | `cross_body.shared_speed` |
-| `same_phi` | `phi[body_a] ↔ phi[body_b]` (body-constant, no phase) | `cross_body.shared_incline` |
+| `same_phi` | `phi[body_a, seg_a] ↔ phi[body_b, seg_b]` where `seg_a` / `seg_b` are each body's unique inclined segment | `cross_body.shared_incline` |
 
 Each direction is a `RuleVariant` with `needs=(ref_source,)`, `produces=ref_target`, `compute_fn=lambda x: x`. Bidirectionality is necessary because the BFS does not know which body's quantity will be resolved first.
+
+**`same_phi` segment resolution**: `phi` is a segment quantity (`phi|start|end|b{body}`), not a body constant. The `same_phi` generator looks up each body's inclined segment by scanning `body_timeline.segment_regimes` for the single segment whose `tags` contain `inclined_plane`, and uses that segment's `(from_phase, to_phase)` to construct the `QuantityRef`. Stage 2 has already guaranteed each referenced body has exactly one inclined segment (`same_phi_requires_unique_incline`), so the lookup is unambiguous. If that invariant is later relaxed (e.g. compound inclined exercises enter scope), `RelationSpec.kind="same_phi"` will need `phase_a` / `end_phase_a` / `phase_b` / `end_phase_b` promoted from "ignored" to "required" and the Stage 2 rule rewritten accordingly.
 
 **`same_ax`/`same_as` double role**: the same `RelationSpec` objects that emit shared-acceleration rules here are also inspected by `composite_system_newton_rules` (see `interaction_rules.py`) as a second edge condition for connected-component detection. `encounter_linking_rules` emits the value-copy rule unconditionally; `composite_system_newton_rules` emits the composite Newton equation only when both an N3 pair AND a `same_ax`/`same_as` relation cover the same segment.
 
@@ -1687,6 +1700,8 @@ See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for t
 
 **`constant_acceleration` as safe default**: for exercises that don't explicitly state motion type, the LLM outputs `constant_acceleration`. If the force analysis gives `as = 0`, the const_accel rules produce `vs_end = vs_start + 0·dt = vs_start` — numerically identical to uniform motion. No dynamic rule switching needed.
 
+**Why keep `uniform_velocity` as a separate tag** (design decision): the const_accel default already subsumes uniform motion numerically, so `uniform_velocity` could in principle be folded away. It is retained because textbook exercises frequently use explicit phrasing ("κινείται με σταθερή ταχύτητα", "ομαλή κίνηση") that maps cleanly to this tag, and having the tag present in the LLM output is useful signal for: (a) prompt-side validation (the canonicalizer can double-check the extracted `as = 0` against the explicit motion claim), (b) downstream curriculum / teacher-UI tooling that filters exercises by motion type, (c) future `rule_selector.py` work on the student side where "same kinematic family, different pedagogical labelling" matters. The cost is one extra tag in `KNOWN_REGIME_TAGS`; the benefit is a clean semantic channel separating "the LLM inferred constant acceleration" from "the statement said uniform motion outright". Not worth collapsing.
+
 `inclined_plane` is always combined with kinematic tags from the same segment (`constant_acceleration`, `uniform_velocity`, etc.) and optionally with `rough_surface` or `no_friction`. The tag combinations are not hardcoded — the LLM outputs whichever tags describe the physical regime of each segment independently. Examples:
 
 | Scenario | Tags on segment |
@@ -1741,7 +1756,18 @@ The v2 prompt had ~50% of its extraction rules duplicating logic already enforce
 
 All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`, `p2 → impact_2` or `return_2` depending on scenario. No `scenario_id` field in any example.
 
-**Default origin**: the LLM does NOT output `x=0, y=0` at launch — the mapper injects this automatically for body 1's first phase when not already present. For multi-body exercises, only body 1 receives this injection; other bodies must have their initial position stated explicitly in the exercise or left unconstrained. The prompt explicitly states this so the LLM does not duplicate it.
+**Default origin — `body 1` convention and auto-injection policy** (spec-level contract):
+
+1. **`body 1` is defined as** "the first body referenced in the problem statement". The LLM is instructed in the prompt to number bodies in the order they appear in the Greek text. For single-body exercises this is trivially "the body". For multi-body exercises (encounter, collision, rope-coupled), `body 1` is the body the teacher introduces first (typically the subject of the opening clause: "εκτοξεύεται **σώμα Α** με ταχύτητα..."). The numbering is a pure narrative ordering, not a physical ordering. `body_index=0` is reserved (never emitted).
+
+2. **Auto-injection is opt-in, not mandatory.** The mapper inspects `exercise.known` for *any* position quantity at `body 1`'s first phase (`x|<phase_0>|b1` or `y|<phase_0>|b1`, matched by QuantityRef prefix). Behaviour:
+   - **No position at all in `known` for `b1`** (pure kinematic problem that doesn't fix a frame): mapper injects `x|<phase_0>|b1 = 0.0` **and** `y|<phase_0>|b1 = 0.0` into `exercise.known`. This makes the statement frame-anchored so the solver can use structural composition rules without reaching for undefined quantities.
+   - **At least one absolute position given for `b1`** (e.g. statement specifies "from a tower of height 30m" → `y|launch_0|b1 = 30`): mapper injects nothing. The LLM's explicit value wins; adding `y = 0` beside `y = 30` would contradict.
+   - **Other bodies (b2, b3, ...)**: never receive automatic injection. Their initial positions must come from the statement (if the statement ties them to body 1 via an interaction, `RelationSpec(same_x|same_y)` does the work; otherwise the exercise is under-constrained and Stage 3 surfaces a `blocking_fields` warning).
+
+3. **Why not mandatory injection**: over-injection breaks exercises where the teacher deliberately leaves the origin open (e.g. "two bodies separated by distance d" — neither body is at `0`, only their relative positions matter; the LLM outputs `x|<phase_0>|b1 = 0` + `x|<phase_0>|b2 = d` or similar). The opt-in rule preserves the LLM's intent while protecting the common case where the LLM legitimately omits an obvious origin.
+
+4. **Prompt responsibility**: the prompt explicitly tells the LLM "do not emit `x=0, y=0` at the first phase of body 1 — the system injects it automatically when no other absolute position is given". This avoids the LLM double-emitting the origin and also tells it that omitting the origin is the correct default.
 
 **Rules that remain in v3 prompt (kept from v2):**
 
@@ -1832,7 +1858,7 @@ Responsibilities:
 
 2. Merge LLM-emitted `same_ax` / `same_as` / `same_vm` / `same_phi` `RelationSpec`s into `exercise.relations`. These are emitted directly by the LLM (not derived from `InteractionSpec`) and require no mapping — just validation:
    - `same_ax` / `same_as` / `same_vm`: referenced bodies exist, `phase_a` / `phase_b` (and `end_phase_a` / `end_phase_b` for the segment-scoped variants) appear in the corresponding body timelines.
-   - `same_phi`: referenced bodies exist; `phase_a` / `phase_b` / `end_phase_*` fields are ignored (body-constant equality). Mapper normalizes them to empty strings so the downstream rule generator does not attempt to scope by phase.
+   - `same_phi`: referenced bodies exist; each body has exactly one segment tagged `inclined_plane` in its timeline (Stage 2 rule `same_phi_requires_unique_incline` enforces this); `phase_a` / `phase_b` / `end_phase_*` fields on the incoming spec are ignored. The mapper normalizes them to empty strings and lets `encounter_linking_rules` resolve the actual segment scope at rule-generation time via each body's unique inclined segment. If either body has zero or ≥2 inclined segments the mapper surfaces the Stage 2 error; no `same_phi` rule is emitted.
 
 3. Pass `newton_third_law_pairs` through unchanged. The mapper does not transform N3 pairs — it only validates them (body indices exist, segment appears in both timelines, force indices appear in `known`/`unknown`). Validation errors here surface an LLM extraction bug, not a solver bug.
 
@@ -2196,6 +2222,7 @@ class ValidationError:
 | `tag_coherence_inclined_direction_on_flat` | no segment has `sliding_down` or `sliding_up` without `inclined_plane` (those tags are inclined-frame only) |
 | `tag_coherence_frame_conflict` | no segment has both `inclined_plane` and any future `flat_surface` tag (mutually exclusive frames) |
 | `frame_mismatch_in_relation` | `RelationSpec(kind="same_ax")` requires both bodies in flat frame at the referenced segment (neither body has `inclined_plane` on that segment); `RelationSpec(kind="same_as")` requires both bodies in inclined frame (both carry `inclined_plane`). Cross-frame acceleration equality is not supported in v3.0 (see IBD-2 Case 3). |
+| `same_phi_requires_unique_incline` | `RelationSpec(kind="same_phi")` requires each referenced body to have exactly one inclined segment (where `phi` is defined). Raised when either body has zero inclined segments (nothing to equate) or ≥2 inclined segments (ambiguous — which phi?). Compound exercises with multiple distinct inclines per body must emit per-segment `phi` constraints through a future extension; not supported in v3.0. |
 | `force_index_unreferenced` | every force index `i` appearing in `known ∪ unknown` keys has a corresponding segment that carries that force, and vice versa (no orphan indices) |
 | `unknown_goal_quantity` | `unknown` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
 
