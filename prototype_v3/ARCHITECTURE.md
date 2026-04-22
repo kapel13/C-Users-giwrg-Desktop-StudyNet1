@@ -253,11 +253,15 @@ class ParsedExercise(BaseModel):
         # 5. All QuantityRef renders in known/unknown must parse cleanly
         # 6. Per interaction: all body_phases keys must be valid body indices ≤ body_count
         # 7. Per interaction: each body_phases[i] must be in body_timelines[i].phases
+        # 7b. Per interaction: if shared_time_from is set, its keys must be valid body
+        #     indices ≤ body_count, and each shared_time_from[i] must be in
+        #     body_timelines[i].phases
         # 8. Per NewtonThirdLawPair: body_a != body_b; both ≤ body_count
         # 9. Per NewtonThirdLawPair: segment (start, end) must appear as a SegmentRegime
         #    in BOTH body_a's and body_b's timelines (shared interaction interval)
         # 10. Per NewtonThirdLawPair: force_index_a must appear in at least one known/unknown
-        #     key of the form f[xy]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a};
+        #     key of the form f[xysn]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a}
+        #     or th_F{i}|start|end|b{body_a} (flat-frame axes x,y OR inclined-frame axes s,n);
         #     same for force_index_b with body_b
         # Raises ValidationError on any violation.
         ...
@@ -895,12 +899,21 @@ def incline_fs(i: int, start: str, end: str, body: int) -> QuantityRef: ...    #
 def incline_fn(i: int, start: str, end: str, body: int) -> QuantityRef: ...       # fni,      segment (perp/n-axis component of external force i)
 ```
 
-Rules (rotation of force vector by incline angle `phi`):
+Rules (rotation of force vector by incline angle `phi`). Two forward equations + four inverses = 6 variants per force index:
 ```python
-# fsi      = fxi·cos(phi) + fyi·sin(phi)   (slope component; consistent with gs = g·sin(phi))
-# fni      = fxi·sin(phi) - fyi·cos(phi)   (perp/n-axis component;  consistent with gn = g·cos(phi))
-# + 2 inverses per equation (solve for fxi or fyi given the slope-frame component and phi)
+# Forward:  fxi, fyi, phi → fsi   (fsi = fxi·cos(phi) + fyi·sin(phi); slope component, consistent with gs = g·sin(phi))
+# Forward:  fxi, fyi, phi → fni   (fni = fxi·sin(phi) − fyi·cos(phi); perp/n-axis component, consistent with gn = g·cos(phi))
+#
+# Inverses of the slope equation (guards as noted):
+# Inverse:  fsi, fyi, phi → fxi   (fxi = (fsi − fyi·sin(phi)) / cos(phi),  guard: phi ≠ 90°)
+# Inverse:  fsi, fxi, phi → fyi   (fyi = (fsi − fxi·cos(phi)) / sin(phi),  guard: phi ≠ 0°)
+#
+# Inverses of the perp equation (guards as noted):
+# Inverse:  fni, fyi, phi → fxi   (fxi = (fni + fyi·cos(phi)) / sin(phi),  guard: phi ≠ 0°)
+# Inverse:  fni, fxi, phi → fyi   (fyi = (fxi·sin(phi) − fni) / cos(phi),  guard: phi ≠ 90°)
 ```
+
+The two equations share `fxi` and `fyi` as unknowns, so in practice once `phi` plus either of `{fsi, fni}` and one of `{fxi, fyi}` are known, the whole 2×2 rotation closes. The BFS picks whichever inverse it can fire first. No rule here derives `phi` itself — `phi` is a segment given from the LLM (inclined-plane angle).
 
 Family: `inclined_plane.slope_force_decomposition`.
 
@@ -923,7 +936,7 @@ Family: `inclined_plane.slope_force_decomposition`.
 
 Family: `inclined_plane.path_geometry`.
 
-`dy` and `dx` retain their standard meanings. `ds` is the new quantity that bridges the inclined kinematic frame to the standard axes. The energy families (`energy.gravitational_pe_definition`, `energy.work_gravity`, `energy.mechanical_conservation` — see `energy_laws.py`) use the world-frame vertical state quantity `y`; on an inclined segment the solver derives `dy = y_end − y_start` via structural composition, then reaches `ds` via this geometry rule (or equivalently uses the `W_gravity = m·g·dy` variant directly).
+`dy` and `dx` retain their standard meanings. `ds` is the new quantity that bridges the inclined kinematic frame to the standard axes. The energy families (`energy.gravitational_pe_definition`, `energy.work_gravity`, `energy.mechanical_conservation` — see `energy_laws.py`) use the world-frame vertical state quantity `y`; on an inclined segment the solver derives `dy = y_end − y_start` via structural composition, then reaches `ds` via this geometry rule (or equivalently uses the `W_gravity = −m·g·dy` variant directly, since `dy = y_end − y_start` and `W_gravity = m·g·(y_start − y_end)`).
 
 ##### `inclined_kinematics_const_accel_laws(start, end, body)`
 
@@ -1128,9 +1141,15 @@ Family: `energy.work_energy_theorem`. **Unconditional per segment**. The theorem
 # Inverse:   W_gravity, m, y_start, y_end → g     (guards: m ≠ 0, y_start ≠ y_end)
 # Inverse:   W_gravity, m, g, y_end → y_start     (guards: m·g ≠ 0)
 # Inverse:   W_gravity, m, g, y_start → y_end     (guards: m·g ≠ 0)
+#
+# dy-direct variants (used when y_start/y_end are not in state but dy is):
+# Forward:   m, g, dy → W_gravity                 (W_gravity = −m·g·dy,  since dy = y_end − y_start)
+# Inverse:   W_gravity, g, dy → m                 (guards: g ≠ 0, dy ≠ 0)
+# Inverse:   W_gravity, m, dy → g                 (guards: m ≠ 0, dy ≠ 0)
+# Inverse:   W_gravity, m, g → dy                 (guards: m·g ≠ 0)
 ```
 
-Family: `energy.work_gravity`. **Unconditional per segment**. Expresses work done by gravity as `−ΔUg`. Consistent with `Ug = m·g·y`: `W_gravity = Ug_start − Ug_end` by substitution.
+Family: `energy.work_gravity`. **Unconditional per segment**. Expresses work done by gravity as `−ΔUg`. Consistent with `Ug = m·g·y`: `W_gravity = Ug_start − Ug_end` by substitution. The `dy`-direct variants are algebraically equivalent and exist so the BFS can still derive `W_gravity` on inclined segments where `y_start` / `y_end` may not be in state but `dy = ds · sin(phi)` is reachable via `inclined_plane.path_geometry`. Sign convention: `dy = y_end − y_start`; a falling body has `dy < 0`, so `W_gravity = −m·g·dy > 0` (gravity does positive work when body descends).
 
 ##### Work of friction on a flat surface
 
@@ -1358,9 +1377,20 @@ def composite_system_newton_rules(
 **Algorithm**:
 
 ```python
-for segment in all_segments_in_exercise(exercise):
+# The iteration domain is the set of (start_phase, end_phase) tuples that appear as the
+# `segment` field of at least one NewtonThirdLawPair in `exercise.newton_third_law_pairs`.
+# N3 pairs are the only source of composite-worthy couplings in v3.0 — iterating over the
+# cartesian product of all bodies' timelines would be wasteful and ambiguous (bodies can
+# have independent phase names per OD-4). A segment tuple is validated in Stage 2 to appear
+# in BOTH body_a's and body_b's timelines (validator rule #9), so the tuple is a sound
+# shared key across the participating bodies.
+
+composite_segments = frozenset(pair.segment for pair in exercise.newton_third_law_pairs)
+
+for segment in composite_segments:
     # Step 1: build undirected graph
-    # nodes  = bodies that are active (have a timeline segment matching this segment)
+    # nodes  = bodies that have this (start_phase, end_phase) tuple as a segment in their
+    #          own timeline (enforced by Stage 2 validator rule #9)
     # edges  = (body_a, body_b) exist when:
     #   (i)  NewtonThirdLawPair(body_a, body_b, segment=segment) present  AND
     #   (ii) RelationSpec(kind=same_ax OR same_as, body_a, body_b, covering segment) present
@@ -1382,9 +1412,17 @@ for segment in all_segments_in_exercise(exercise):
         external_refs = all_forces(component, segment, exercise) - internal_refs
 
         # Step 5: emit RuleVariants per axis
+        # `rep_body = min(component)` is a stable canonical choice. The `a_ref` is scoped
+        # to rep_body's phase names, but Stage 2 has already verified that the `segment`
+        # tuple exists in every participating body's timeline, so the (start_phase, end_phase)
+        # key is meaningful across the whole component. The `same_ax` / `same_as` relation
+        # edges in the graph (Step 1 (ii)) are what propagate a_ref's value to the other
+        # bodies' scoped acceleration quantities — they are emitted separately by
+        # `encounter_linking_rules`.
         rep_body = min(component)   # canonical representative body for the 'a' QuantityRef
         for axis in axes:
             a_ref = segment_qty(f"a{axis}", segment, rep_body)   # ax or as of rep_body
+            a_key = a_ref.render()                               # keyword-arg key into kw dict
             m_refs = [body_const_qty("m", body) for body in component]
             f_ext_refs = [f for f in external_refs if f.component == axis]
 
@@ -1393,25 +1431,36 @@ for segment in all_segments_in_exercise(exercise):
             # produces = a_ref
             # compute_fn: a = Σ f_ext / Σ m
             yield make_variant(needs=(*f_ext_refs, *m_refs), produces=a_ref,
-                               fn=lambda **kw: sum_forces(kw, f_ext_refs) / sum_masses(kw, m_refs),
+                               fn=_forward_compute(f_ext_refs, m_refs),
                                family="cross_body.composite_system_newton")
 
             # Inverse per external force: solve for one F given a and the others
             for i, fi_ref in enumerate(f_ext_refs):
                 other_f = [f for j, f in enumerate(f_ext_refs) if j != i]
                 yield make_variant(needs=(a_ref, *m_refs, *other_f), produces=fi_ref,
-                                   fn=lambda **kw: (sum_masses(kw, m_refs) * kw[a_key]
-                                                    - sum_forces(kw, other_f)),
+                                   fn=_inverse_force_compute(m_refs, other_f, a_key),
                                    family="cross_body.composite_system_newton")
 
             # Inverse per mass: solve for one m given a and all F_ext
             for i, mi_ref in enumerate(m_refs):
                 other_m = [m for j, m in enumerate(m_refs) if j != i]
                 yield make_variant(needs=(a_ref, *f_ext_refs, *other_m), produces=mi_ref,
-                                   fn=lambda **kw: (sum_forces(kw, f_ext_refs) / kw[a_key]
-                                                    - sum_masses(kw, other_m)),
+                                   fn=_inverse_mass_compute(f_ext_refs, other_m, a_key),
                                    family="cross_body.composite_system_newton")
 ```
+
+**Closure-capture discipline**: the `fn` for each variant must close over the specific `f_ext_refs` / `other_f` / `other_m` / `a_key` values *at rule-generation time*. Inline `lambda **kw: ...` bodies that reference loop variables directly (as in an earlier draft) are a late-binding bug — Python closures capture by name, so every inverse rule would end up referencing the final iteration's `other_f` / `other_m`. The `_forward_compute` / `_inverse_force_compute` / `_inverse_mass_compute` factory helpers are defined at module scope; each returns a fresh function whose free variables are bound as default arguments or captured via explicit parameters. Example of the force-inverse factory:
+
+```python
+def _inverse_force_compute(m_refs, other_f, a_key):
+    m_keys = tuple(m.render() for m in m_refs)
+    other_keys = tuple(f.render() for f in other_f)
+    def _fn(**kw):
+        return sum(kw[k] for k in m_keys) * kw[a_key] - sum(kw[k] for k in other_keys)
+    return _fn
+```
+
+Same pattern for the mass-inverse and forward factories. This is not an aesthetic choice — the direct-lambda form is a latent bug that will silently produce wrong `compute_fn` bindings in any component with ≥ 2 external forces or ≥ 2 masses.
 
 **Why `same_ax` is the second edge condition** (not just N3 pair alone): two bodies can have an N3 pair on a segment yet have different accelerations — e.g. body A sliding on top of body B while B is stationary. In that case no composite rule should be emitted (their Newton equations decouple). The composite only applies when the bodies genuinely form a rigid moving unit, which the LLM signals explicitly via `RelationSpec(kind="same_ax")`.
 
@@ -2143,6 +2192,10 @@ class ValidationError:
 | `tag_coherence_contact_free_flight` | no segment has both `contact` and `free_flight` |
 | `tag_coherence_friction_no_friction` | no segment has both `rough_surface` and `no_friction` |
 | `tag_coherence_direction_exclusive` | no segment has both `moving_right` and `moving_left` (flat) or both `sliding_down` and `sliding_up` (inclined) |
+| `tag_coherence_flat_direction_on_inclined` | no segment has `inclined_plane` together with `moving_right` or `moving_left` (those tags are flat-frame only; inclined segments use `sliding_down` / `sliding_up`) |
+| `tag_coherence_inclined_direction_on_flat` | no segment has `sliding_down` or `sliding_up` without `inclined_plane` (those tags are inclined-frame only) |
+| `tag_coherence_frame_conflict` | no segment has both `inclined_plane` and any future `flat_surface` tag (mutually exclusive frames) |
+| `frame_mismatch_in_relation` | `RelationSpec(kind="same_ax")` requires both bodies in flat frame at the referenced segment (neither body has `inclined_plane` on that segment); `RelationSpec(kind="same_as")` requires both bodies in inclined frame (both carry `inclined_plane`). Cross-frame acceleration equality is not supported in v3.0 (see IBD-2 Case 3). |
 | `force_index_unreferenced` | every force index `i` appearing in `known ∪ unknown` keys has a corresponding segment that carries that force, and vice versa (no orphan indices) |
 | `unknown_goal_quantity` | `unknown` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
 
@@ -2285,20 +2338,7 @@ Decision: **two-step calling** (a). CoT call first (free-form reasoning), then s
 "fx1|contact_start_1|ground_2|b1"
 ```
 
-**Parsing** (trivial):
-```python
-def parse_quantity_ref(s: str) -> QuantityRef:
-    parts = s.split("|")
-    if len(parts) == 1:
-        return QuantityRef(name=parts[0])                                      # global
-    if len(parts) == 2:
-        return QuantityRef(name=parts[0], body=int(parts[1][1:]))              # body_constant  ("b1" → 1)
-    if len(parts) == 3:
-        return QuantityRef(name=parts[0], phase=parts[1], body=int(parts[2][1:]))           # state
-    if len(parts) == 4:
-        return QuantityRef(name=parts[0], phase=parts[1], end_phase=parts[2], body=int(parts[3][1:]))  # segment
-    raise ValueError(f"unparseable QuantityRef render string: {s!r}")
-```
+**Parsing**: see `QuantityRef.from_render` in RQ-1 for the canonical implementation. It is the only inverse-parser in the system — no parallel `parse_quantity_ref` function exists. The RQ-1 version **validates the `b` prefix on the body segment** before calling `int(...)` on it, which this doc previously elided; the earlier draft here could raise `ValueError` inside `int("badphase"[1:])` instead of a clean `InvariantViolation` for a malformed 2-part string like `"m|badphase"`. Single source of truth: RQ-1.
 
 `|` never appears in quantity names, phase names, or body suffixes. The format is unambiguous for any future quantity names or phase naming conventions.
 
@@ -2837,7 +2877,7 @@ After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx
 
 **Resolution**: RQ-5 is resolved (see the `energy_laws.py` and `regime_rule_registry.py` sections). The three cross-checks originally tracked here have all been verified against the final energy spec:
 
-1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = m·g·dy` that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights. **Velocity bridge `vm ↔ vs`**: the family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`, unconditional) plus the motion-direction-gated inverses on `sliding_down` / `sliding_up` close the chain `Ek → vm → vs` on inclined segments. Without this bridge inclined-plane energy exercises would be unreachable — the absence was a real bug in the first RQ-5 draft, introduced during the gap-close pass that added it.
+1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = −m·g·dy` (equivalent by `dy = y_end − y_start`, so `W_gravity = m·g·(y_start − y_end) = −m·g·dy`) that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights. **Velocity bridge `vm ↔ vs`**: the family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`, unconditional) plus the motion-direction-gated inverses on `sliding_down` / `sliding_up` close the chain `Ek → vm → vs` on inclined segments. Without this bridge inclined-plane energy exercises would be unreachable — the absence was a real bug in the first RQ-5 draft, introduced during the gap-close pass that added it.
 
 2. **Friction work uses signed quantities, not unsigned — VERIFIED.** The original concern (that `moving_right`/`moving_left` might incorrectly gate energy families) was re-examined: the signed-quantity approach is actually *more* correct than `−f·|d|`, because `fx_friction` is defined so that `fx_friction · dx` evaluates to the correct (negative) work value automatically — `fx_friction` is negative when moving right (so `dx > 0`), positive when moving left (so `dx < 0`), and the product is negative either way. `f` itself is unsigned (magnitude from `f = μ·n`). `fx_friction` is the signed vector component. This is consistent with the rest of the v3 force-balance model (OD-3) and avoids introducing an absolute-value primitive into the rule language. Same reasoning for `fs_friction · ds` on inclined segments. The families `energy.work_friction_flat` / `energy.work_friction_inclined` are therefore correctly gated by the motion-direction tags — the tag availability is what indicates `fx_friction` / `fs_friction` exists in the state.
 
