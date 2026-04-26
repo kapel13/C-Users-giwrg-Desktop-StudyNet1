@@ -131,7 +131,7 @@ The canonicalizer maps teacher-facing symbols to core quantity names. Key rules:
 - `t` → `dt` (teacher "t" means segment duration).
 - `theta` / `θ` → `th` (projectile velocity angle).
 - `φ` / `phi` → `phi` (inclined surface angle). Distinct from `th` — never overlap.
-- **Energy / work canonical symbols** (state and segment scopes respectively): `Ek`, `Ug`, `Em` (state); `W_gravity`, `W_friction`, `W_net`, `W_F<i>` (segment). Strict canonical — no Greek-textbook aliases (`K`, `U`, `E`, `E_μηχ`, `W_β`, `W_βάρους`, `W_τ`, `W_τριβής`, `W_ολ`, `W_F_ολ`, `W_total` are all rejected). The LLM is responsible for translating the Greek terminology in the statement into these canonical forms; the canonicalizer never silently rewrites an alias. See `scoped_quantity_builder.py` for the registered identity entries and the scope binding, and `prompt_builder.py` for the LLM-facing rule that forbids the Greek aliases.
+- **Energy / work canonical symbols** (state and segment scopes respectively): `Ek`, `Ug`, `Em` (state); `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F<i>` (segment). Two-tier policy: canonical forms are the only outputs the prompt teaches the LLM to emit, but the canonicalizer additionally accepts a curated set of **safe aliases** (Greek textbook short forms `K → Ek`, `U → Ug`, `E → Em`, `W_βάρους → W_gravity`, `W_τριβής → W_friction`, `W_ολ → W_net`, `W_F_ολ → W_applied`, plus unicode `θ/φ/μ → th/phi/mu`) that have a **single unambiguous canonical**. Context-dependent forms (`v`, `v0`, `a`, `u`, `fx`, `F` without index, etc.) remain hard-rejected — they require physics reasoning to disambiguate, which is the LLM's job in Step 1 (CoT), not the canonicalizer's. See `scoped_quantity_builder.py` (Canonicalization policy) for the full lists and rationale.
 
 ### RuleVariant — `shared_kernel/domain/rule_variant.py`
 
@@ -288,11 +288,9 @@ The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g
 
 Contains `QuantityRef`, `RuleVariant`, `SolverState`, `ValueObject`, `InvariantViolation`. No subject-specific imports. These are the shared types that both the solver and physics domain use.
 
-### `path_discovery/engines/numerical_bfs/`
+### `path_discovery/engines/numerical_bfs/` (B5)
 
-BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. No physics imports.
-
-Core algorithm is unchanged from v2. The only difference is the import path:
+BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. No physics imports — fully subject-agnostic.
 
 ```python
 # v3
@@ -300,7 +298,94 @@ from prototype_v3.shared_kernel.domain.rule_variant import RuleVariant
 from prototype_v3.shared_kernel.domain.solver_state import SolverState
 ```
 
-`path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver.
+#### Algorithm — pure forward-chain breadth-first
+
+**Entry point**: `discover_paths(initial_state, goal, rules, config) -> PathTree` (RQ-2 contract).
+
+**Data structures**:
+
+- **Frontier**: FIFO `collections.deque` of `(state, parent_signature, fired_rule_id)` tuples. State is immutable (`SolverState` is frozen); each rule firing produces a brand-new state with one extra quantity.
+- **`visited: set[str]`** of state signatures (`SolverState.signature()` = deterministic serialization of the quantities dict). Prevents re-exploring identical states.
+- **`paths_found: list[Path]`** of completed paths (each `Path` is a list of `(rule_id, state_signature)` tuples reconstructed by walking parent pointers).
+- **`parents: dict[str, tuple[str, str]]`** mapping `child_signature → (parent_signature, fired_rule_id)`. Used for path reconstruction.
+
+**Main loop**:
+
+```python
+def discover_paths(initial_state, goal, rules, config):
+    frontier = deque([(initial_state, None, None)])
+    visited: set[str] = {initial_state.signature()}
+    parents: dict[str, tuple[str, str]] = {}
+    paths_found: list[Path] = []
+    nodes_expanded = 0
+
+    while frontier:
+        # Termination guards (checked before each expansion)
+        if len(paths_found) >= config.max_paths:    break
+        if nodes_expanded   >= config.max_depth:    break
+        if len(frontier)    >= config.max_queue_size:
+            # Soft-fail: stop expanding rather than throw, return what we have.
+            break
+
+        state, parent_sig, _fired = frontier.popleft()
+        nodes_expanded += 1
+
+        # Goal check — runs at every state, not just leaves.
+        if state.has(goal):
+            paths_found.append(_reconstruct_path(parents, state.signature()))
+            continue       # do NOT expand a state that already reached the goal;
+                           # other paths to the same goal come from sibling branches.
+
+        # Rule expansion — try every rule whose needs are all satisfied
+        # and whose produces is not yet known. Lexicographic order on
+        # rule.id for determinism.
+        for rule in sorted(rules, key=lambda r: r.id):
+            if state.has(rule.produces):                continue
+            if not state.has_all(rule.needs):           continue
+
+            kwargs = {ref.render(): state.get(ref) for ref in rule.needs}
+            result = rule.compute_fn(**kwargs)
+
+            # Refusal guards
+            if isinstance(result, UnfirableRule):       continue
+            if not is_finite_number(result):            continue   # NaN / ±Inf
+
+            new_state = state.with_quantity(rule.produces, result)
+            new_sig   = new_state.signature()
+            if new_sig in visited:                      continue   # cycle / duplicate
+
+            visited.add(new_sig)
+            parents[new_sig] = (state.signature(), rule.id)
+            frontier.append((new_state, state.signature(), rule.id))
+
+    return PathTree(paths=paths_found, expanded=nodes_expanded)
+```
+
+**Termination conditions** (in priority order):
+1. Goal found `config.max_paths` times → stop, return collected paths.
+2. `nodes_expanded ≥ config.max_depth` → stop with whatever paths exist (may be 0).
+3. `len(frontier) ≥ config.max_queue_size` → soft-stop (`max_queue_size` is the OOM safety net, not the primary bound — typically 10× larger than `max_depth`).
+4. Frontier empty → exhaustive exploration completed; return all paths found.
+
+**Cycle detection**: exact, signature-based. Two states with identical signatures are byte-identical (`SolverState.signature()` serializes the quantities dict deterministically — sorted keys, fixed float formatting). No approximate / fuzzy matching: numerical equality of quantities is mediated through `ComputationPolicy.equality_*_eps` (see `policies.py` B4) when a *new* value is computed for an *already-known* quantity, but signature dedup compares byte-strings.
+
+**Rule firing order**: lexicographic by `rule.id`. The id format is `"<family>::<scope>::b<body>"` (e.g. `"kinematics.const_accel::launch_0_apex_1::b1"`); lex order groups same-family rules together and produces a deterministic, debuggable expansion order. Same `ParsedExercise` always yields the same `PathTree` in the same order.
+
+**Path reconstruction** (`_reconstruct_path`): walk `parents` backwards from the goal-reaching signature to the initial signature. Returns a `Path` = ordered list of `(rule_id, post_state_signature)` pairs from initial → goal. Multiple goal hits produce multiple `Path` entries in `paths_found`.
+
+**Numeric guards**:
+- `compute_fn` returns `UnfirableRule(reason)` when a `safe_div` / `safe_sqrt` / `safe_*_div` wrapper trips (see `policies.py`). The BFS treats `UnfirableRule` exactly the same as `compute_fn` raising — no expansion, no error surfaced.
+- `is_finite_number(result)` from `engine/validators.py` is the last defence. Anything that is `NaN`, `+Inf`, or `-Inf` is silently dropped (the rule simply doesn't fire on this branch). Without this guard, a single division-by-near-zero pollutes the frontier with garbage states whose every downstream rule also produces garbage.
+
+**Consistency check on duplicate-quantity production**: when a rule's `produces` quantity is *already* in state, the rule is skipped (`if state.has(rule.produces): continue`). Therefore the BFS never resolves a quantity twice along the same branch. Different *branches* may produce the same quantity from different rules — this is the explicit *path multiplicity* the system is designed for, and is captured by separate entries in `paths_found`.
+
+**What the v3 BFS does NOT do**:
+- No A\* heuristics, no priority queue ordering by distance-to-goal. Pure breadth-first.
+- No symbolic substitution. A rule fires only when *every* input is a finite known number.
+- No constraint propagation or unification. The forward-chain is one-directional: needs → produces, never the reverse via algebraic manipulation. The only way to get the reverse direction is to author an inverse `RuleVariant` explicitly (which is why the rule families have so many variants per equation).
+- No `active_rule_families` filter inside the loop (RQ-2). All gating happens upstream in `all_rules_for_exercise()`; the BFS fires every rule it receives.
+
+`path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver. The intent is to fall back to symbolic when the numerical BFS reports `paths_found == 0` and the gap report (Stage 4) indicates a deadlock that algebraic substitution would resolve. Out of scope for v3.0.
 
 ### `llm_core/`
 
@@ -1069,7 +1154,8 @@ Every law is decomposed into its smallest physically meaningful rule, so the BFS
 | `W_gravity` | work done by gravity over the segment |
 | `W_friction` | work done by friction over the segment (≤ 0 when friction is present; absent from state when segment has no friction) |
 | `W_F1`, `W_F2`, ... | work done by external force i over the segment (indexed the same way as `F1`, `F2`, …) |
-| `W_net` | total work done on the body over the segment |
+| `W_applied` | sum of works of all indexed external forces over the segment (= Σᵢ W_Fᵢ); answers «έργο των εξωτερικών/ασκούμενων δυνάμεων» / «έργο της συνισταμένης των F₁, F₂, …». Distinct from `W_net` which also includes `W_gravity` and `W_friction` |
+| `W_net` | total work done on the body over the segment (= W_gravity + W_friction + W_applied) |
 
 Added to `quantities.py`:
 
@@ -1080,6 +1166,7 @@ def mechanical_energy(phase: str, body: int) -> QuantityRef: ...          # Em, 
 def work_gravity(start: str, end: str, body: int) -> QuantityRef: ...     # W_gravity,   segment
 def work_friction(start: str, end: str, body: int) -> QuantityRef: ...    # W_friction,  segment
 def work_external(i: int, start: str, end: str, body: int) -> QuantityRef: ...  # W_Fi,  segment
+def work_applied(start: str, end: str, body: int) -> QuantityRef: ...     # W_applied,   segment
 def work_net(start: str, end: str, body: int) -> QuantityRef: ...         # W_net,       segment
 ```
 
@@ -1218,6 +1305,33 @@ On an inclined segment, the body is constrained to the surface (`dn = 0` by `inc
 
 Family: `energy.work_external_force_inclined`. Per force index `i`, per segment, per body. Dynamically gated by force index presence in the segment **and** the segment carrying the `inclined_plane` tag. The slope-frame components `fsi`, `fni` are produced by `inclined_frame_force_decomposition_rules` (see `inclined_plane_laws.py`).
 
+##### `energy_work_applied_sum_rules(start, end, body, force_indices)` — dynamic sum of external-force works
+
+Sum of the works of all *indexed external* forces on the segment. Distinct from `W_net` (which also includes gravity and friction). Answers Greek phrases like «έργο της συνισταμένης των F₁, F₂», «συνολικό έργο των ασκούμενων δυνάμεων», «έργο των εξωτερικών δυνάμεων».
+
+```python
+# 0 indexed external forces:        rule NOT emitted (W_applied is undefined / trivially 0
+#                                   — emitting would create dead state)
+# 1 indexed external force i:       W_applied = W_Fi   (identity; useful so the LLM can
+#                                                       output W_applied as goal even when
+#                                                       only one external force exists)
+# 2+ indexed external forces i,j,…: W_applied = W_Fi + W_Fj + …
+# + all solve-for-one-unknown variants (same 6-variant-style pattern as
+#   collinear_force_sum_rules and energy.work_net_sum)
+```
+
+Family: `energy.work_applied_sum`. **Per segment, dynamic.** The term list is computed at rule-generation time from `_segment_force_indices(exercise, body, start, end)`. Unlike `W_net`, the gravity and friction terms are **never** included.
+
+Caller snippet (in `all_physics_rules()`):
+
+```python
+seg_force_indices = _segment_force_indices(exercise, body, start, end)
+if seg_force_indices:                         # skip emission when no external forces
+    rules += energy_work_applied_sum_rules(start, end, body, seg_force_indices)
+```
+
+Relation to `W_net`: there is no rule directly equating `W_applied` and `W_net` — they are connected indirectly via the term lists. If the BFS knows `W_gravity`, `W_friction`, and `W_applied`, it derives `W_net = W_gravity + W_friction + W_applied` through `energy.work_net_sum` (which we keep specified in terms of individual `W_Fi` rather than `W_applied` for symmetry with the force-sum rules). The two families are intentionally redundant — every `W_net` derivation has both a "via individual W_Fi" path and a "via W_applied" path, and the BFS is happy to find both.
+
 ##### `energy_work_net_sum_rules(start, end, body, has_friction, force_indices)` — dynamic sum
 
 The total work on the body is the algebraic sum of the works of all forces acting during the segment:
@@ -1281,6 +1395,10 @@ for i in range(len(phase_ids) - 1):
         else:
             rules += energy_work_external_force_flat_rules(force_idx, start, end, body)
 
+    # Applied-work sum — only when at least one external force is present
+    if seg_force_indices:
+        rules += energy_work_applied_sum_rules(start, end, body, seg_force_indices)
+
     # Net-work sum — dynamic term list
     has_friction = (
         "energy.work_friction_flat" in families or
@@ -1306,6 +1424,226 @@ for run in _contiguous_true_runs(conservative_flags):
 - `core_laws.py`, `dynamics_laws.py`, `inclined_plane_laws.py`: unchanged. Energy laws are a new file, not woven into the existing physics modules. Rationale: energy is a cross-cutting derived concept that applies across kinematic regimes (flat, inclined, free flight) — it earns its own file rather than being split.
 - BFS engine: unchanged.
 - `ParsedExercise` / `BodyTimeline`: unchanged. The LLM does not emit energy quantities directly; it emits positions, velocities, forces, masses. Energy quantities appear only as BFS-internal derived quantities — except when the problem statement explicitly asks for `Ek`, `Ug`, or `Em` (in which case the LLM outputs them as canonical symbols and `scoped_quantity_builder.py` validates the scope).
+
+---
+
+#### `structural_laws.py` — cross-scope bridges between state and segment quantities (B1)
+
+Without this module, the BFS cannot move between **state quantities** (values at a phase: `x`, `y`, `vx`, `vy`, `vm`, `vs`, `Ek`, `Ug`, `Em`) and **segment quantities** (values over a phase pair: `dx`, `dy`, `ds`, `dt`, `W_*`). That bridge is what unlocks energy reasoning on inclined segments (`W_gravity = −m·g·dy`, `Ug = m·g·y`) and what lets the BFS span multi-segment trajectories where only relative quantities are given.
+
+##### Per-segment composition rules
+
+Three structural identities, one per axis. All are **unconditional** (emitted on every segment). Each rule expresses a state-state-segment identity in three directions (1 forward + 2 inverses).
+
+```python
+# Family: structural.dy_composition  (per segment, unconditional)
+# y_start, y_end → dy                  (dy = y_end − y_start)
+# y_start, dy → y_end                  (y_end = y_start + dy)
+# y_end, dy → y_start                  (y_start = y_end − dy)
+
+# Family: structural.dx_composition  (per segment, unconditional)
+# x_start, x_end → dx                  (dx = x_end − x_start)
+# x_start, dx → x_end                  (x_end = x_start + dx)
+# x_end, dx → x_start                  (x_start = x_end − dx)
+
+# Family: structural.ds_composition  (per segment, gated by `inclined_plane` tag)
+# Same 3 variants, applied to (s_start, s_end, ds).
+# DECISION FOR v3.0: NOT EMITTED.
+# The slope-frame state position `s` is not introduced as a quantity in v3.0 — every
+# inclined exercise reaches `ds` either through kinematic chains
+# (ds = vs·dt + ½·as·dt²) or through path geometry (`inclined_plane.path_geometry`:
+# ds ↔ dy via phi). If a future exercise needs absolute slope position `s` at
+# checkpoints (e.g. "the body is at s=2m on the incline at apex"), this family
+# can be added without affecting any other rule.
+```
+
+`x_start`, `x_end`, `y_start`, `y_end` are state quantities scoped per phase. `dx`, `dy` are segment quantities. The naming in the rule is conceptual — the actual `QuantityRef` instances are constructed via `state("x", phase, body)` for state and `segment("dx", start, end, body)` for segment.
+
+##### Multi-segment spanning rule
+
+```python
+# Family: structural.segment_composition  (multi-segment spanning, all-pairs)
+# For any pair (phases[i], phases[j]) with j > i+1, axis ∈ {x, y}:
+#   d{axis}|phases[i]|phases[j]|bN
+#       = d{axis}|phases[i]|phases[i+1]|bN
+#       + d{axis}|phases[i+1]|phases[i+2]|bN
+#       + ...
+#       + d{axis}|phases[j-1]|phases[j]|bN
+# + (j − i) solve-for-one-segment inverses
+```
+
+Per body, per axis, all-pairs over the body's `phase_ids`. Lets the solver compose displacements across regime changes — e.g. a projectile that has 3 segments (`launch_0 → apex_1`, `apex_1 → impact_2`, `impact_2 → return_3`) can directly derive `dy|launch_0|return_3|b1` from the three sub-segment dy's. Required by `energy_laws.py` whenever `y_start`/`y_end` are not directly in the state but a chain of `dy`s reaches the relevant phases.
+
+##### Integration with `all_physics_rules()`
+
+Called once per body, after the kinematic and energy rules:
+
+```python
+# Per-segment composition — unconditional
+for i in range(len(phase_ids) - 1):
+    start, end = phase_ids[i], phase_ids[i + 1]
+    rules += structural_dx_composition_rules(start, end, body)
+    rules += structural_dy_composition_rules(start, end, body)
+
+# Multi-segment composition — all pairs spanning > 1 segment
+for i in range(len(phase_ids) - 1):
+    for j in range(i + 2, len(phase_ids)):
+        rules += structural_segment_composition_rules(
+            phase_ids[i:j + 1], body, axis="x",
+        )
+        rules += structural_segment_composition_rules(
+            phase_ids[i:j + 1], body, axis="y",
+        )
+```
+
+##### What is NOT here
+
+- **Slope-frame composition `s_start`/`s_end`/`ds`**: deferred (see above).
+- **Time composition (`t_start`/`t_end`/`dt`)**: out of scope for v3.0. Time is segment-scoped only (`dt`); there is no global "absolute clock" `t` quantity. If two segments need time alignment, the LLM emits `RelationSpec(kind="same_dt")` (already specified in `encounter_rules.py`).
+- **Velocity composition across segments**: handled by the kinematic chains in `core_laws.py` (`vx_end = vx_start + ax·dt`, etc.), not here. Structural composition is purely about position deltas.
+
+---
+
+#### `derived_shortcuts.py` — scalar↔vector bridges at a single phase (B2)
+
+This module holds the **magnitude-from-components** identity for velocity at a single phase. Without it, the BFS has no way to derive `vm` from `vx`/`vy` (or vice versa) — and that path is essential for energy reasoning (`Ek = ½·m·vm²` needs `vm`, but kinematic chains only produce `vx`/`vy`).
+
+##### `derived_velocity_magnitude_rules(phase, body)` — 1 variant
+
+```python
+# Family: kinematics.velocity_magnitude_definition  (per phase, unconditional)
+# Forward only:  vx, vy → vm           (vm = sqrt(vx² + vy²),  always ≥ 0)
+```
+
+**Why forward-only — no `vm → vy` or `vm → vx` inverses**: the inverse direction is **sign-ambiguous**. From `vm` and `vx`, the inverse `vy = ±sqrt(vm² − vx²)` has two solutions and the canonicalizer cannot pick the right one without segment-context reasoning (which is the LLM's job in CoT, not the rule engine's).
+
+The signed value of `vy` at any phase past the launch is reachable through the **kinematic chain** (`vy_end = vy_start + ay·dt`) which is inherently signed-correct. Likewise, the special case of `vy_impact` (where the chain may not have enough givens) is covered by the `GROUND_IMPACT` event's signed fallback rule (`vy = −sqrt(vm² − vx²)`, always negative — see `events.py`). For `vx`, the analogous reasoning applies: the inverse `vx = ±sqrt(vm² − vy²)` is sign-ambiguous and the kinematic chain is inherently signed.
+
+This matches the same principle that `projectile_launch_decomposition_rules` follows for the launch phase only (the `inverse_magnitude_vy` rules exist exclusively there because at launch the sign is unambiguous from the launch-direction context).
+
+**Forward identity is unconditional**: `vm = sqrt(vx² + vy²)` is a definition. It always holds; no regime tag can disable it. Emitted for every phase of every body by `all_physics_rules()`.
+
+##### Integration with `all_physics_rules()`
+
+```python
+# Per phase — unconditional
+for phase_id in phase_ids:
+    rules += derived_velocity_magnitude_rules(phase_id, body)
+```
+
+##### What is NOT here
+
+- **Slope-frame `vm ↔ vs` bridge** (`vm = sqrt(vs²)` plus motion-direction-gated inverses): lives in `inclined_plane_laws.py` under `inclined_plane.velocity_magnitude_definition` / `velocity_sign_down` / `velocity_sign_up`. Same conceptual role but inclined-frame; placed in the inclined module because the gating tags belong there.
+- **Force magnitude ↔ component bridges** (`fx, fy ↔ F, th_F`): lives in `dynamics_laws.py` under `force_decomposition_rules`. Indexed per force, with full 6-variant set; the sign issue does not apply because `F` is a magnitude (≥ 0 by definition) and `th_F` carries the direction.
+- **Square-of-velocity identity** (`vm² = vx² + vy²` directly, without sqrt): not emitted as a separate rule — algebraically redundant with the magnitude rule above.
+
+---
+
+#### `linking_laws.py` — placeholder (B3)
+
+**STATUS: Reserved placeholder. Not implemented in v3.0.**
+
+The directory tree retains this file as a reserved slot for **future cross-body coupling laws that do not fit into the `interaction_rules.py` / `encounter_rules.py` taxonomy**. Concrete future candidates:
+
+| Future law | Why it would land here |
+|---|---|
+| Rope tension across a pulley | Direction of tension changes at the pulley, breaking the symmetric `F_a = −F_b` assumption of `cross_body.newton_third_law`. Needs a rope-geometry rule that propagates magnitude across direction changes. |
+| Spring coupling | Spring force is proportional to relative displacement, not a static F-index. Needs `F_spring = k·(x_b − x_a − L0)` plus the linking from each body's Newton equation. |
+| Atwood machine | Composite of rope-over-pulley + N3 pair, with the rope sign-flipping the "same_a" relation into "same magnitude, opposite sign per body". Cannot be expressed by current `same_ax` semantics alone. |
+
+For v3.0 the file contains only a module docstring stating its placeholder status and the planned future scope. **No imports of this module from anywhere else in the v3 codebase**. Importing it should produce nothing useful; the family `linking.*` does not exist yet.
+
+The file is kept (rather than deleted) so that the planned scope is visible in the directory tree and so that future PRs adding rope/pulley/spring laws have a natural home that is already wired into the import graph.
+
+---
+
+#### `policies.py` — numerical and behavioural policies (B4)
+
+Holds the small set of runtime tolerances and numerical-safety knobs that `compute_fn` bodies in `core_laws.py`, `dynamics_laws.py`, `inclined_plane_laws.py`, and `energy_laws.py` consult to decide whether a rule should fire or refuse.
+
+##### `ComputationPolicy` dataclass
+
+```python
+@dataclass(frozen=True)
+class ComputationPolicy:
+    """Runtime tolerances and numerical-safety knobs for rule compute_fns.
+
+    Single global instance per BFS run; passed to RuleVariant factory helpers
+    at module-import time and closed over by their compute_fn bodies."""
+
+    # Division-by-zero guard: any denominator with |value| < div_zero_eps causes
+    # the rule to refuse firing (returns UnfirableRule sentinel) rather than
+    # producing ±inf or NaN. Captures the common case where an inverse rule
+    # depends on a quantity that legitimately bound to zero earlier in the BFS.
+    div_zero_eps: float = 1e-12
+
+    # sqrt guard: if the argument of √ is negative but greater than -sqrt_neg_eps,
+    # treat as 0 (round-off recovery). Below that, refuse to fire (imaginary result
+    # = the rule's preconditions are physically inconsistent).
+    sqrt_neg_eps: float = 1e-9
+
+    # Trig singularity guards: cos(angle) or sin(angle) within trig_singularity_eps
+    # of zero blocks inverse rules that divide by them (e.g.
+    # vm = vx / cos(th) when th ≈ 90°).
+    # In radians: 1e-6 ≈ 0.000057°.
+    trig_singularity_eps: float = 1e-6
+
+    # Numerical equality: two BFS-produced values for the same QuantityRef are
+    # considered consistent if |a - b| < max(equality_abs_eps, equality_rel_eps · |a|).
+    # Used by the BFS state-merge logic to decide whether a "newly produced" value
+    # for an already-known quantity is a consistent cross-check (keep) or an
+    # algebraic inconsistency (warn / discard).
+    equality_abs_eps: float = 1e-9
+    equality_rel_eps: float = 1e-6
+
+
+DEFAULT_POLICY = ComputationPolicy()
+```
+
+##### `UnfirableRule` sentinel
+
+```python
+class UnfirableRule:
+    """Returned from a compute_fn when a guard tripped. The BFS treats this
+    return value as 'rule did not fire' — no new state produced, no error
+    surfaced (the BFS will simply try other rules next round)."""
+    __slots__ = ("reason",)
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+```
+
+##### Wrapper helpers
+
+```python
+def safe_div(num: float, denom: float, *, policy: ComputationPolicy = DEFAULT_POLICY):
+    if abs(denom) < policy.div_zero_eps:
+        return UnfirableRule(f"division by ~0 (denom={denom!r})")
+    return num / denom
+
+def safe_sqrt(arg: float, *, policy: ComputationPolicy = DEFAULT_POLICY):
+    if arg < -policy.sqrt_neg_eps:
+        return UnfirableRule(f"sqrt of negative ({arg!r})")
+    return math.sqrt(max(0.0, arg))
+
+def safe_cos_div(num: float, angle_rad: float, *, policy=DEFAULT_POLICY):
+    c = math.cos(angle_rad)
+    if abs(c) < policy.trig_singularity_eps:
+        return UnfirableRule(f"cos({angle_rad}) ≈ 0")
+    return num / c
+
+# safe_sin_div analogous
+```
+
+`compute_fn` bodies use these wrappers instead of raw `/`, `sqrt()`, `cos()` to avoid silent NaN/Inf propagation. The BFS's existing `is_finite_number` check (in `engine/validators.py`) catches anything that slips through the wrappers — defence in depth.
+
+##### Override path
+
+`DiscoveryConfig` (in `discovery_engine.py`) gains an optional `policy: ComputationPolicy = DEFAULT_POLICY` field. Tests that need to probe edge cases (extremely small values, near-singular angles) can construct a config with a custom `ComputationPolicy(div_zero_eps=1e-30, ...)` and pass it through `generate_path_tree`. Production code uses `DEFAULT_POLICY` everywhere.
+
+##### What is NOT here
+
+- **Per-rule guards** (e.g. "this specific rule refuses if `th = 0`"): those live in the rule's own `compute_fn`, expressed via the wrappers above. `policies.py` only holds the global tolerances; rule-specific physical guards (like "phi ≠ 90° for `g = gn / cos(phi)`") are encoded in the rule itself, not in this file.
+- **BFS algorithmic params** (`max_depth`, `max_paths`, `max_queue_size`): live in `DiscoveryConfig` (RQ-12). `ComputationPolicy` is about numerical correctness; `DiscoveryConfig` is about search bounds. They are deliberately separate.
 
 ---
 
@@ -1742,7 +2080,7 @@ The v2 prompt had ~50% of its extraction rules duplicating logic already enforce
 - **Kept**: high-level structure rules (how to identify phases, events, regimes), Greek terminology hints, static examples (updated for semantic phase naming and no `scenario_id`)
 - **Principle**: the prompt is not a symbol reference manual. It communicates structure. The canonicalizer enforces symbols.
 
-**LLM symbol responsibility**: the LLM must output canonical symbols directly — `vx`, `vy`, `vm`, `ax`, `ay`, `fx1`, `fx2`, and the energy/work canonical symbols `Ek`, `Ug`, `Em`, `W_gravity`, `W_friction`, `W_net`, `W_F1`, `W_F2`, … — never ambiguous or textbook-Greek forms like `v0`, `a`, `u`, `fx`, `K`, `U`, `E`, `E_μηχ`, `W_β`, `W_βάρους`, `W_τ`, `W_τριβής`, `W_ολ`, `W_total`. The system does not guess from regime context, and the canonicalizer (`scoped_quantity_builder.py`) does not silently rewrite Greek-textbook energy aliases — it raises an error so the prompt or example set can be fixed.
+**LLM symbol responsibility**: the LLM must output canonical symbols directly — `vx`, `vy`, `vm`, `ax`, `ay`, `fx1`, `fx2`, and the energy/work canonical symbols `Ek`, `Ug`, `Em`, `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F1`, `W_F2`, … The prompt explicitly trains toward canonical output and lists the textbook short forms as discouraged. The canonicalizer (`scoped_quantity_builder.py`) accepts a small curated set of **safe aliases** for unambiguous textbook short forms (`K → Ek`, `W_βάρους → W_gravity`, `W_F_ολ → W_applied`, etc. — see the Canonicalization policy section) silently as a fallback. Context-dependent forms (`v0`, `a`, `u`, `fx` without index, `F` without index) remain **hard-rejected** because their correct canonical depends on segment frame, motion direction, or component-vs-magnitude — disambiguation is the LLM's job in Step 1 CoT, not the canonicalizer's. The system never guesses physics meaning from regime context.
 
 **Phase references in rules and examples**: all rules and static examples use semantic phase naming. References to `p0` become `phases[0]` or `launch_0` / `drop_0` depending on context. Example:
 
@@ -1817,9 +2155,17 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 - **Inclined plane coordinate system: positive direction = down the incline.** The inclined frame uses `vs` (velocity along slope), `as` (acceleration along slope), `ds` (displacement along slope) — NOT `vx`/`ax`/`dx` which remain reserved for the standard horizontal frame. `dy` and `dx` retain their standard meanings (vertical and horizontal respectively). `ds` is the new quantity: path length along the inclined surface. Convention: positive `ds` and `vs` point **down the incline** — a body sliding down has positive `vs`, `as`, `ds`. This matches student intuition for the majority of exercises.
 - **Height on inclined plane.** If the statement gives a height `h`, output it as `y` state quantity at the relevant phase (vertical height, standard axes). The solver derives `ds` from `dy` and `phi` via `inclined_plane.path_geometry`. Do NOT manually compute `ds = h/sin(phi)` in the extraction.
 - **`constant_acceleration_shared` only with explicit statement evidence.** Apply this tag to a segment only when the statement explicitly says the acceleration does not change across multiple segments (e.g. "η επιτάχυνση παραμένει σταθερή σε όλη τη διαδρομή"). A body that accelerates in one segment and decelerates in another has different `ax` per segment — use `constant_acceleration` on each individually. Never infer `constant_acceleration_shared` from kinematics alone.
-- **Energy and work canonical symbols.** Use `Ek` (κινητική ενέργεια), `Ug` (δυναμική ενέργεια του βάρους), `Em` (μηχανική ενέργεια) for energy state quantities. Use `W_gravity` (έργο βάρους), `W_friction` (έργο τριβής), `W_net` (ολικό έργο), and `W_F1`, `W_F2`, … (έργο της δύναμης Fi) for work segment quantities. Never output the Greek-textbook short forms `K`, `U`, `E`, `E_μηχ`, `W_β`, `W_βάρους`, `W_τ`, `W_τριβής`, `W_ολ`, `W_F_ολ`, `W_total` — they will be rejected by the canonicalizer. The Greek terminology in the statement (e.g. "βρείτε την κινητική ενέργεια στο σημείο Β") is a hint about which canonical symbol to emit, not a symbol to be transcribed verbatim.
-- **When to emit energy/work quantities at all.** Energy and work quantities are normally **derived** by the BFS — do NOT emit them in `known`/`unknown` unless the statement explicitly references them. Emit `Ek` / `Ug` / `Em` only when the statement gives or asks for a specific energy value at a phase (e.g. "η μηχανική ενέργεια στο Α είναι 50 J" → `Em` known at phase A, or "βρείτε την κινητική ενέργεια στο Β" → `Ek` unknown at phase B). Emit `W_gravity` / `W_friction` / `W_F1` / `W_net` only when the statement gives or asks for a specific work value over a segment (e.g. "βρείτε το έργο της τριβής από Α έως Β" → `W_friction` unknown for the segment A→B). Standard force/kinematic problems should NOT emit any energy quantities — the BFS will introduce them automatically as intermediate quantities when they appear on a path to the goal.
-- **Energy/work scope rules.** `Ek`, `Ug`, `Em` are state quantities — they live at a specific phase, render as `<symbol>|<phase>|b<body>`. `W_gravity`, `W_friction`, `W_net`, `W_F1`, `W_F2`, … are segment quantities — they live over a (start, end) phase pair, render as `<symbol>|<start>|<end>|b<body>`. Never emit `Ek` with segment scope or `W_gravity` with state scope; the canonicalizer enforces this.
+- **Energy and work canonical symbols.** Use `Ek` (κινητική ενέργεια), `Ug` (δυναμική ενέργεια του βάρους), `Em` (μηχανική ενέργεια) for energy state quantities. Use `W_gravity` (έργο βάρους), `W_friction` (έργο τριβής), `W_net` (ολικό έργο — όλες οι δυνάμεις, συμπεριλαμβανομένων βάρους και τριβής), `W_applied` (έργο των εξωτερικών/ασκούμενων F-δυνάμεων μαζί — χωρίς βάρος/τριβή), and `W_F1`, `W_F2`, … (έργο μίας συγκεκριμένης δύναμης Fi) for work segment quantities. The canonicalizer accepts unambiguous textbook short forms (`K → Ek`, `U → Ug`, `E → Em`, `W_βάρους → W_gravity`, `W_τριβής → W_friction`, `W_ολ → W_net`, `W_F_ολ → W_applied`, plus unicode `θ/φ/μ`) silently as a fallback — but the prompt teaches the canonical forms because they are unambiguous and do not require alias-table maintenance. The Greek terminology in the statement (e.g. "βρείτε την κινητική ενέργεια στο σημείο Β") is a hint about which canonical symbol to emit, not a symbol to be transcribed verbatim.
+
+  **Disambiguation rules for W-symbols** (this is the part the LLM must reason about in CoT, the canonicalizer cannot do it):
+  - «έργο της δύναμης F» / «έργο της Fi» → `W_F<i>` (single force, by index).
+  - «έργο των δυνάμεων F₁, F₂» / «έργο των ασκούμενων δυνάμεων» / «έργο των εξωτερικών δυνάμεων» / «έργο της συνισταμένης των F₁, F₂» → `W_applied`.
+  - «ολικό έργο» / «συνολικό έργο» / «έργο της συνισταμένης» (without specifying which forces) → `W_net`. By default in Greek physics curricula, "συνισταμένη" without qualifier means the resultant of *all* forces on the body (gravity + friction + applied).
+  - «έργο βάρους» / «W_β» → `W_gravity`.
+  - «έργο τριβής» / «W_τ» → `W_friction`.
+  - Borderline: if a statement says only «το έργο της συνισταμένης», default to `W_net`. If it says «το έργο της συνισταμένης των F₁ και F₂» (explicit force list), use `W_applied`. If genuinely ambiguous, prefer `W_net` (broader meaning) and leave a CoT note.
+- **When to emit energy/work quantities at all.** Energy and work quantities are normally **derived** by the BFS — do NOT emit them in `known`/`unknown` unless the statement explicitly references them. Emit `Ek` / `Ug` / `Em` only when the statement gives or asks for a specific energy value at a phase (e.g. "η μηχανική ενέργεια στο Α είναι 50 J" → `Em` known at phase A, or "βρείτε την κινητική ενέργεια στο Β" → `Ek` unknown at phase B). Emit `W_gravity` / `W_friction` / `W_F1` / `W_applied` / `W_net` only when the statement gives or asks for a specific work value over a segment (e.g. "βρείτε το έργο της τριβής από Α έως Β" → `W_friction` unknown for the segment A→B; "βρείτε το έργο της συνισταμένης των F₁, F₂" → `W_applied` unknown for the relevant segment). Standard force/kinematic problems should NOT emit any energy quantities — the BFS will introduce them automatically as intermediate quantities when they appear on a path to the goal.
+- **Energy/work scope rules.** `Ek`, `Ug`, `Em` are state quantities — they live at a specific phase, render as `<symbol>|<phase>|b<body>`. `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F1`, `W_F2`, … are segment quantities — they live over a (start, end) phase pair, render as `<symbol>|<start>|<end>|b<body>`. Never emit `Ek` with segment scope or `W_gravity` with state scope; the canonicalizer enforces this.
 
 #### `scoped_quantity_builder.py` — v3 changes
 
@@ -1830,12 +2176,102 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 **Added:**
 - `φ → phi`, `phi → phi` — incline angle aliases. Distinct from `theta/θ → th` (projectile velocity angle).
-- **Energy / work canonical symbols** registered in `_SYMBOL_CANON` as **identity entries only** (no aliases): `Ek → Ek`, `Ug → Ug`, `Em → Em`, `W_gravity → W_gravity`, `W_friction → W_friction`, `W_net → W_net`, `W_F<i> → W_F<i>` (for any positive integer index `i`). Greek-textbook short forms (`K`, `U`, `E`, `E_μηχ`, `W_β`, `W_βάρους`, `W_τ`, `W_τριβής`, `W_ολ`, `W_F_ολ`, `W_total`) are **not** mapped — they raise a canonicalization error. Rationale: per the v3 principle "LLM outputs canonical symbols directly", energy/work symbols follow the same strict convention as `vx`, `fx1`, etc. The Greek aliases are explicitly listed as forbidden in `prompt_builder.py` so the LLM is never trained to emit them in the first place. (See RQ-5 resolution and PS-1 for the design discussion.)
+- **Energy / work canonical symbols** registered in `_SYMBOL_CANON` as **identity entries** (the canonical forms themselves) **plus a curated set of safe aliases**: `Ek → Ek`, `Ug → Ug`, `Em → Em`, `W_gravity → W_gravity`, `W_friction → W_friction`, `W_net → W_net`, `W_applied → W_applied`, `W_F<i> → W_F<i>` (any positive integer `i`). See the policy below for the full alias list and rationale.
 - **Scope binding** for the new symbols, enforced by the same scope-validator that handles `vx` / `fx1` / `f`:
   - `Ek`, `Ug`, `Em` → must be state-scoped (`<symbol>|<phase>|b<body>`); reject if segment-scoped.
-  - `W_gravity`, `W_friction`, `W_net`, `W_F<i>` → must be segment-scoped (`<symbol>|<start>|<end>|b<body>`); reject if state-scoped.
+  - `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F<i>` → must be segment-scoped (`<symbol>|<start>|<end>|b<body>`); reject if state-scoped.
 
-**Principle**: the canonicalizer maps known aliases (`theta → th`, `x0 → x`, `t → dt`, `φ → phi`) but does not guess symbol meaning from regime context. If the LLM outputs `v0`, `K`, `W_β`, or any other non-canonical form, it is an error — not silently corrected.
+##### Canonicalization policy (C5 — RESOLVED)
+
+The canonicalizer operates on **LLM-emitted JSON keys** in `ParsedExercise.known` / `unknown`, not on the Greek statement text. The LLM's job in Step 1 (CoT) is to interpret the Greek and pick the correct canonical; the canonicalizer's job is to validate and map a small, deliberate set of safe aliases.
+
+Three disjoint sets:
+
+```python
+# scoped_quantity_builder.py
+
+CANONICAL_SET = {
+    # kinematics (state, segment)
+    "x", "y",                              # state position
+    "vx", "vy", "vm", "vs",                # velocity components / magnitude / slope-frame
+    "ax", "ay", "as", "an_perp",           # acceleration
+    "dx", "dy", "ds", "dt",                # segment displacements / duration
+    # dynamics
+    "g", "m", "mu", "n", "w", "f",         # constants and scalars
+    "phi", "th",                           # angles
+    "fx_friction", "fs_friction",          # signed friction components
+    "fnx", "fny", "fns", "fnn",            # net force per axis
+    # energy / work
+    "Ek", "Ug", "Em",
+    "W_gravity", "W_friction", "W_net", "W_applied",
+    # NOTE: indexed quantities are matched by regex, not stored here:
+    #   F<i>, fx<i>, fy<i>, th_F<i>, fn<i>, fs<i>, W_F<i>
+}
+
+SAFE_ALIASES = {
+    # ── Unicode → ASCII (always 1:1 unambiguous) ──
+    "θ": "th", "Θ": "th",
+    "φ": "phi", "Φ": "phi",
+    "μ": "mu",
+    # ── Energy textbook short forms (always 1:1 unambiguous) ──
+    "K": "Ek", "Kc": "Ek", "K_c": "Ek",
+    "U": "Ug", "U_g": "Ug", "Up": "Ug",
+    "E": "Em", "E_μηχ": "Em", "E_mech": "Em",
+    # ── Greek work forms (always 1:1 unambiguous) ──
+    "W_β": "W_gravity", "W_βάρους": "W_gravity", "W_w": "W_gravity",
+    "W_τ": "W_friction", "W_τριβής": "W_friction",
+    "W_ολ": "W_net", "W_ολικό": "W_net", "W_total": "W_net",
+    "W_F": "W_applied", "W_εξ": "W_applied", "W_F_total": "W_applied",
+    "W_F_ολ": "W_applied", "W_applied_total": "W_applied", "W_F_sum": "W_applied",
+}
+
+AMBIGUOUS_FORBIDDEN = {
+    # Symbols whose correct canonical depends on segment frame, regime tags,
+    # or component vs magnitude — the canonicalizer cannot infer this without
+    # doing physics reasoning, which is the LLM's responsibility in Step 1 (CoT).
+    "v",        # vx / vy / vm / vs ?
+    "v0", "v_0", "u",   # initial-of-which-axis ?
+    "a", "a0",  # ax / ay / as ?
+    "fx",       # applied (fx1) vs net (fnx) ?
+    "fy",       # idem
+    "F",        # F1 / F2 / ... ?  (must be indexed)
+}
+
+def canonicalize(symbol: str) -> str:
+    """Map an LLM-emitted symbol to its canonical form, or raise."""
+    if symbol in CANONICAL_SET:
+        return symbol
+    if symbol in SAFE_ALIASES:
+        return SAFE_ALIASES[symbol]      # silent — no log, no warning
+    if symbol in AMBIGUOUS_FORBIDDEN:
+        raise AmbiguousSymbol(
+            f"{symbol!r} is context-dependent — the LLM must disambiguate "
+            f"in Step 1 (CoT) and emit one of the canonical forms (e.g. "
+            f"{_suggestions_for(symbol)}). The canonicalizer does not infer "
+            f"physics meaning from regime tags."
+        )
+    if _matches_indexed_force(symbol):    # fx1, fy2, F3, th_F1, fn2, fs1, W_F1, ...
+        return symbol                     # identity for any positive integer index
+    raise UnknownSymbol(
+        f"{symbol!r} is not in the canonical table or any safe-alias set. "
+        f"If this is a legitimate physics quantity, add it to CANONICAL_SET; "
+        f"otherwise this is an LLM extraction bug."
+    )
+```
+
+**Why this three-tier policy:**
+
+- **Silent aliases**: every entry in `SAFE_ALIASES` has **exactly one** correct canonical regardless of context. `K` is always `Ek`, `W_βάρους` is always `W_gravity`, `θ` is always `th`. Accepting them silently costs nothing in correctness and saves the LLM a Step 2 retry.
+- **Hard reject**: every entry in `AMBIGUOUS_FORBIDDEN` has **multiple** possible canonicals depending on frame / segment / motion-direction / component-vs-magnitude. The only entity in the pipeline that can resolve this is the LLM in Step 1 with full statement context. A canonicalizer that resolved them would either (a) bake in physics knowledge (violation of layering), or (b) silently pick wrong canonicals on edge cases.
+- **Unknown reject**: an unrecognised symbol means either the LLM hallucinated (extraction bug — surface it) or a new physics concept entered the system without being added to the canonical table (codebase bug — fix the table). Silent accept would mask both.
+
+**Aliases live with their canonicals, not with the LLM**: the prompt explicitly trains the LLM toward canonical output (`Ek` not `K`, `W_gravity` not `W_βάρους`). The aliases exist as a **fallback** for cases where the LLM regresses to textbook notation despite the prompt — which happens, especially with smaller models and long CoT chains. Logging is deliberately omitted: a silent alias should not be a debugging signal because it indicates "LLM did the easy thing instead of the canonical thing", which is acceptable behaviour, not a bug.
+
+**Forbidden-list reclassifications vs the previous draft**:
+- `W_F_ολ` was previously listed as forbidden ("semantic nonsense") but is now mapped to `W_applied`. The new canonical `W_applied` (sum of works of all indexed external forces — see `energy_laws.py`) is precisely what the Greek phrase «ολικό έργο των δυνάμεων F» refers to.
+- `W_total` was previously forbidden but is now mapped to `W_net`. The English form is unambiguous.
+
+**Principle**: the canonicalizer maps **unambiguous** known aliases (`θ → th`, `K → Ek`, `W_βάρους → W_gravity`, `W_F_ολ → W_applied`) but never guesses **context-dependent** symbol meaning from regime tags. If the LLM outputs `v0`, `a`, `fx`, or any other ambiguous form, it is an error that must be retried with explicit canonical disambiguation in the LLM's CoT.
 
 #### `mappers.py`
 
@@ -2141,7 +2577,8 @@ Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`,
 - `energy.work_energy_theorem`, `energy.work_gravity`
 - `energy.work_friction_flat`, `energy.work_friction_inclined`
 - `energy.work_external_force_flat`, `energy.work_external_force_inclined`
-- `energy.work_net_sum` (dynamic term list)
+- `energy.work_applied_sum` (dynamic term list, indexed external forces only — `Σ W_Fi`)
+- `energy.work_net_sum` (dynamic term list, all forces — `W_gravity + W_friction + Σ W_Fi`)
 
 **`structural.*`** — displacement / time composition across segments:
 - `structural.segment_composition` (multi-segment displacement sum, all-pairs spanning)
