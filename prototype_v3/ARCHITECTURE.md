@@ -1006,15 +1006,19 @@ Family: `inclined_plane.slope_force_decomposition`.
 
 ##### `inclined_path_geometry_rules(start, end, body)` — 6 variants
 
-`ds` is the displacement **along the incline** (segment quantity). `dy` is the standard **vertical** drop (same meaning as everywhere else in the system). `dx` is the standard **horizontal** displacement (unchanged meaning).
+`ds` is the **signed** slope-frame displacement (segment quantity, OD-2 convention: `ds > 0` when the body moves down the incline, `ds < 0` when it moves up). `dy` is the standard **signed** vertical displacement (`dy = y_end − y_start`; `dy < 0` for descending motion, `dy > 0` for ascending motion). `dx` is the standard **signed** horizontal displacement.
+
+Sign relation between `dy` and `ds`: a body moving down the slope (`ds > 0`) descends (`dy < 0`); a body moving up the slope (`ds < 0`) ascends (`dy > 0`). Their magnitudes are related by `|dy| = ds · sin(phi)` for `ds > 0`; with signs included, `dy = −ds · sin(phi)` holds for both directions of motion.
+
+Sign relation between `dx` and `ds`: assumes the **incline tilts down toward +x** (low end at higher x, high end at lower x). Under this assumption, a body moving down the slope (`ds > 0`) moves in the +x direction (`dx > 0`); a body moving up moves toward −x. The relation is `dx = ds · cos(phi)`. Exercises with the opposite tilt are encoded by reflecting the world-frame x-axis (the LLM places the slope in the +x-tilt orientation when extracting; the result reads correctly in physical units regardless).
 
 ```python
-# dy = ds·sin(phi)        (vertical drop from incline path length)
-# ds = dy / sin(phi)      (incline path length from vertical drop,  guard: phi ≠ 0°)
-# phi = asin(dy / ds)     (incline angle from dy/ds geometry)
-# dx = ds·cos(phi)        (horizontal displacement from incline path length)
-# ds = dx / cos(phi)      (incline path length from horizontal displacement, guard: phi ≠ 90°)
-# phi = acos(dx / ds)     (incline angle from dx/ds geometry)
+# dy = -ds·sin(phi)       (vertical descent from slope-frame displacement, signed)
+# ds = -dy / sin(phi)     (slope-frame displacement from vertical, signed,  guard: phi ≠ 0°)
+# phi = asin(-dy / ds)    (incline angle from |dy|/ds geometry; -dy/ds is always ≥ 0 since dy and ds always have opposite signs)
+# dx = ds·cos(phi)        (horizontal displacement from slope-frame displacement, signed; assumes incline tilts toward +x)
+# ds = dx / cos(phi)      (slope-frame displacement from horizontal,  guard: phi ≠ 90°)
+# phi = acos(dx / ds)     (incline angle from dx/ds geometry; dx and ds have the same sign under the +x-tilt convention so dx/ds is always ≥ 0)
 ```
 
 Family: `inclined_plane.path_geometry`.
@@ -3268,7 +3272,7 @@ After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx
 
 **Resolution**: RQ-5 is resolved (see the `energy_laws.py` and `regime_rule_registry.py` sections). The three cross-checks originally tracked here have all been verified against the final energy spec:
 
-1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = ds · sin(φ)` (`inclined_plane.path_geometry`) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = −m·g·dy` (equivalent by `dy = y_end − y_start`, so `W_gravity = m·g·(y_start − y_end) = −m·g·dy`) that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights. **Velocity bridge `vm ↔ vs`**: the family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`, unconditional) plus the motion-direction-gated inverses on `sliding_down` / `sliding_up` close the chain `Ek → vm → vs` on inclined segments. Without this bridge inclined-plane energy exercises would be unreachable — the absence was a real bug in the first RQ-5 draft, introduced during the gap-close pass that added it.
+1. **Inclined y-reachability — VERIFIED.** `Ug = m·g·y` and `W_gravity = m·g·(y_start − y_end)` both use the world-frame state quantity `y`, which on an inclined segment is reached via `dy = −ds · sin(φ)` (`inclined_plane.path_geometry`, OD-2-signed) + `y_end = y_start + dy` (`structural.y_composition`). Both links are already in scope. Additionally, `energy.work_gravity` includes a direct variant `W_gravity = −m·g·dy` (equivalent by `dy = y_end − y_start`, so `W_gravity = m·g·(y_start − y_end) = −m·g·dy`) that lets the solver skip the `y_start`/`y_end` hop when only `dy` is known — useful for pure inclined problems where the exercise gives `phi` and `ds` but not absolute heights. **Velocity bridge `vm ↔ vs`**: the family `inclined_plane.velocity_magnitude_definition` (forward `vm = sqrt(vs²)`, unconditional) plus the motion-direction-gated inverses on `sliding_down` / `sliding_up` close the chain `Ek → vm → vs` on inclined segments. Without this bridge inclined-plane energy exercises would be unreachable — the absence was a real bug in the first RQ-5 draft, introduced during the gap-close pass that added it.
 
 2. **Friction work uses signed quantities, not unsigned — VERIFIED.** The original concern (that `moving_right`/`moving_left` might incorrectly gate energy families) was re-examined: the signed-quantity approach is actually *more* correct than `−f·|d|`, because `fx_friction` is defined so that `fx_friction · dx` evaluates to the correct (negative) work value automatically — `fx_friction` is negative when moving right (so `dx > 0`), positive when moving left (so `dx < 0`), and the product is negative either way. `f` itself is unsigned (magnitude from `f = μ·n`). `fx_friction` is the signed vector component. This is consistent with the rest of the v3 force-balance model (OD-3) and avoids introducing an absolute-value primitive into the rule language. Same reasoning for `fs_friction · ds` on inclined segments. The families `energy.work_friction_flat` / `energy.work_friction_inclined` are therefore correctly gated by the motion-direction tags — the tag availability is what indicates `fx_friction` / `fs_friction` exists in the state.
 
