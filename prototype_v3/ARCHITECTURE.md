@@ -899,9 +899,9 @@ The old `inclined_normal_force_rules` shortcut (`n = m·gn`) is replaced by a pr
 
 **`inclined_plane.perp_force_sum`** — sums all perpendicular components (analogous to `inclined_plane.slope_force_sum`):
 
-Positive direction for the perpendicular axis = **into the surface** (same orientation as `gn`). Under this convention `gn > 0` (gravity pushes body into surface) and `n < 0` (normal force pushes body away from surface), giving:
+Positive direction for the perpendicular axis = **into the surface** (same orientation as `gn`). Under this convention `gn > 0` (gravity component into surface, magnitude), and the normal force points **out** of the surface — its directional contribution to the perp-axis sum is therefore subtracted. The quantity `n` itself is the **magnitude** of the normal force (always `n > 0`), consistent with `dynamics.friction: f = μ·n` (where both `μ` and `f` are magnitudes). The minus sign on `n` in the perp-sum formula encodes the "out of surface" direction; it is **not** a sign on the value of `n`:
 
-> **Rationale for `n < 0`** (design decision, kept by choice): the perp-axis sign convention follows the same "positive = direction of gravity projection" rule as the slope axis (`gs > 0`, friction opposing motion takes either sign). This yields a symmetric algebraic treatment between the two axes — `fnn = gn − n + Σfn`, `fns = gs + fs_friction + Σfs` — where gravity is the always-positive anchor and the other terms enter signed. Flipping to "positive = out of surface" would give a more student-intuitive `n > 0` at the cost of breaking this symmetry (`gn` would become negative everywhere, contradicting its definition `gn = g·cos(phi)` which is naturally positive). The mismatch would force separate sign conventions in `inclined_gravity_decomposition_rules` and in `perp_force_sum`. The student-facing sign flip is deferred to presentation layers (the UI / PathTree renderer can display `|n|` when the goal is normal-force magnitude), not to the solver's internal algebra. See also the identical choice on the flat `fny` axis.
+> **Rationale for the `gn − n` algebraic form** (design decision, kept by choice): the perp-axis sum is written so that gravity (always pointing into the surface) is the positive anchor `+gn`, the normal force (always pointing out) appears with explicit `−n`, and external perp components `fni` enter signed by their physical direction. This yields a symmetric algebraic treatment between the two inclined axes — `fnn = gn − n + Σfn`, `fns = gs + fs_friction + Σfs` — where the directional facts about gravity and surface contact are fixed by the formula structure rather than by the sign of the quantity values. Flipping to "positive = out of surface" would force `gn` to be negative everywhere (contradicting its natural definition `gn = g·cos(phi) > 0`), and would require a separate sign convention inside `inclined_gravity_decomposition_rules`. Keeping the current form preserves a single positive convention for all magnitudes (`n`, `gn`, `gs`, `f`, `m`, `g`) — which is what the rest of the rule library assumes (`f = μ·n`, `w = m·g`, etc.). The PathTree renderer can display `n` directly as the normal-force magnitude when it is the goal; no presentation-layer sign flip needed. See also the identical choice on the flat `fny` axis.
 
 ```python
 # fnn = gn - n + fn1 + fn2 + ...
@@ -1746,8 +1746,11 @@ Same pattern for the mass-inverse and forward factories. This is not an aestheti
 
 ```
 ParsedExercise:
-  body_timelines: [{body=1, phases=["p0","p1"], regimes=[{(p0,p1): [flat_surface,no_friction,moving_right]}]},
-                   {body=2, phases=["p0","p1"], regimes=[{(p0,p1): [flat_surface,no_friction,moving_right]}]}]
+  body_timelines: [{body=1, phases=["p0","p1"], regimes=[{(p0,p1): [contact,no_friction,constant_acceleration]}]},
+                   {body=2, phases=["p0","p1"], regimes=[{(p0,p1): [contact,no_friction,constant_acceleration]}]}]
+  # Note: `moving_right` / `moving_left` are NOT emitted here — they are only meaningful
+  # on rough surfaces where friction direction matters. On `no_friction` segments motion
+  # direction has no effect on the rule families that fire.
   known:   {F1|p0|p1|b1: 20, th_F1|p0|p1|b1: 0, m|b1: 3, m|b2: 2, th_F1|p0|p1|b2: 0}
   unknown: ax|p0|p1|b1
   relations: [RelationSpec(kind=same_ax, body_a=1, body_b=2, end_phase_a=p1, end_phase_b=p1)]
@@ -1947,7 +1950,7 @@ These two tags are **mutually exclusive per segment** and only meaningful togeth
 
 The tag inclusion is necessary but **not sufficient** for the conservation rule to fire on a given pair of phases. `skill_rules.all_physics_rules` applies two additional guards before emitting `energy.mechanical_conservation`:
 
-1. **Segment must carry no external forces**: if `_segment_force_indices(body, start, end)` returns a non-empty set, the segment can have `W_Fi ≠ 0` and `Em` is not preserved. In that case the work-energy theorem (`energy.work_energy_theorem`, always unconditional) is the correct tool, not conservation.
+1. **Segment must carry no external forces**: if `_segment_force_indices(exercise, body, start, end)` returns a non-empty set, the segment can have `W_Fi ≠ 0` and `Em` is not preserved. In that case the work-energy theorem (`energy.work_energy_theorem`, always unconditional) is the correct tool, not conservation.
 2. **All-pairs spanning only over contiguous conservative runs**: conservation is emitted for **every** pair `(phases[i], phases[j])` with `i < j` where every segment in between is simultaneously `no_friction` (or `free_flight`) **and** free of external forces. This lets the BFS chain `Em_p0 = Em_p2` directly across an apex when `p0 → p1` and `p1 → p2` are both conservative — essential for projectile energy problems.
 
 See `energy_laws.py` — subsection "`energy.mechanical_conservation`" — for the pseudocode of the conservative-run scan that produces the pair list.
@@ -2551,10 +2554,10 @@ Runs in `validate_parsed_exercise(parsed_exercise) -> list[ValidationError]` (fu
 ```python
 @dataclass(frozen=True)
 class ValidationError:
-    field: str            # dotted path, e.g. "bodies[0].timeline.segment_regimes[1].to_phase"
+    field: str            # dotted path, e.g. "body_timelines[0].segment_regimes[1].to_phase"
     code: str             # stable machine-readable code (see catalogue below)
     message: str          # human + LLM-readable description
-    suggestion: str       # concrete fix hint ("use phase_id 'p2' which is defined")
+    suggestion: str       # concrete fix hint ("use phase_id 'apex_1' which is defined")
 ```
 
 **Cross-reference check catalogue:**
@@ -2564,7 +2567,7 @@ class ValidationError:
 | `unknown_phase_in_regime` | every `SegmentRegime.{start_phase, end_phase}` exists in `timeline.phases` |
 | `unknown_phase_in_event` | every `PhaseEvent.phase` exists in `timeline.phases` |
 | `unknown_body_in_relation` | every `RelationSpec.{body_a, body_b}` is in `[1, body_count]` |
-| `unknown_phase_in_relation` | `RelationSpec.{phase_a, phase_b, end_phase_a, end_phase_b}` exist in the corresponding body's timeline (skipped for `same_phi` — body-constant) |
+| `unknown_phase_in_relation` | `RelationSpec.{phase_a, phase_b, end_phase_a, end_phase_b}` exist in the corresponding body's timeline (skipped for `same_phi` — its phase fields are ignored; segment scope is resolved at rule-generation time from each body's unique inclined segment, see `same_phi_requires_unique_incline` below) |
 | `unknown_body_in_n3_pair` | every `NewtonThirdLawPair.{body_a, body_b}` is in `[1, body_count]` |
 | `unknown_segment_in_n3_pair` | `NewtonThirdLawPair.segment` appears in BOTH bodies' timelines |
 | `unknown_force_index_in_n3_pair` | `force_index_{a,b}` appears in `known ∪ unknown` as `f{x,y,s,n}{i}` |
@@ -2578,6 +2581,7 @@ class ValidationError:
 | `tag_coherence_direction_exclusive` | no segment has both `moving_right` and `moving_left` (flat) or both `sliding_down` and `sliding_up` (inclined) |
 | `tag_coherence_flat_direction_on_inclined` | no segment has `inclined_plane` together with `moving_right` or `moving_left` (those tags are flat-frame only; inclined segments use `sliding_down` / `sliding_up`) |
 | `tag_coherence_inclined_direction_on_flat` | no segment has `sliding_down` or `sliding_up` without `inclined_plane` (those tags are inclined-frame only) |
+| `tag_coherence_direction_requires_friction` | no segment has `moving_right` / `moving_left` without `rough_surface`, and no segment has `sliding_down` / `sliding_up` without `rough_surface`. Motion-direction tags are only meaningful when friction is present (their job is to set the sign of `fx_friction` / `fs_friction`); on `no_friction` segments friction is absent and the direction tag has no effect |
 | `tag_coherence_frame_conflict` | no segment has both `inclined_plane` and any future `flat_surface` tag (mutually exclusive frames) |
 | `frame_mismatch_in_relation` | `RelationSpec(kind="same_ax")` requires both bodies in flat frame at the referenced segment (neither body has `inclined_plane` on that segment); `RelationSpec(kind="same_as")` requires both bodies in inclined frame (both carry `inclined_plane`). Cross-frame acceleration equality is not supported in v3.0 (see IBD-2 Case 3). |
 | `same_phi_requires_unique_incline` | `RelationSpec(kind="same_phi")` requires each referenced body to have exactly one inclined segment (where `phi` is defined). Raised when either body has zero inclined segments (nothing to equate) or ≥2 inclined segments (ambiguous — which phi?). Compound exercises with multiple distinct inclines per body must emit per-segment `phi` constraints through a future extension; not supported in v3.0. |
@@ -3045,7 +3049,7 @@ The direction of motion is no longer hidden — it is explicitly extracted by th
 - `energy.work_energy_theorem`, `energy.work_gravity`, `energy.work_net_sum`, `energy.work_external_force_{flat,inclined}` — unconditional per segment. (Work-energy theorem is always valid, even on dissipative segments.)
 - `energy.work_friction_flat` — on `moving_right` / `moving_left` tags (uses signed `fx_friction · dx`).
 - `energy.work_friction_inclined` — on `sliding_down` / `sliding_up` tags (uses signed `fs_friction · ds`).
-- `energy.mechanical_conservation` — on `no_friction` or `free_flight` tags, **with two extra guards enforced in `skill_rules.all_physics_rules`**: (i) the segment(s) involved must carry no external forces (`_segment_force_indices` returns empty), (ii) spanning across multiple segments is allowed only when every intermediate segment is conservative under both conditions simultaneously. `constant_acceleration` does NOT unconditionally include conservation — a rough-surface rough-acceleration segment is explicitly dissipative. `inclined_plane` does NOT include it either; conservation on a smooth incline is picked up via the `no_friction` tag that also appears on that same segment. The `inclined_plane` tag's `excludes` list was verified to not drop any `energy.*` family (it only excludes `flat.*` and `kinematics.*_x` families).
+- `energy.mechanical_conservation` — on `no_friction` or `free_flight` tags, **with two extra guards enforced in `skill_rules.all_physics_rules`**: (i) the segment(s) involved must carry no external forces (`_segment_force_indices` returns empty), (ii) spanning across multiple segments is allowed only when every intermediate segment is conservative under both conditions simultaneously. `constant_acceleration` does NOT unconditionally include conservation — a rough-surface rough-acceleration segment is explicitly dissipative. `inclined_plane` does NOT include it either; conservation on a smooth incline is picked up via the `no_friction` tag that also appears on that same segment. The `inclined_plane` tag's `excludes` list was verified to not drop any `energy.*` family (it only excludes `dynamics.weight_y`, two `flat.*` families, and the two flat-frame `kinematics.{const_accel, uniform}` families).
 
 (d) **Both are in v3 scope**: the full work-energy theorem `W_net = ΔEk` (family `energy.work_energy_theorem`) and the kinetic-energy definition `Ek = ½·m·vm²` (family `energy.kinetic_definition`) are specified. They coexist with mechanical-energy conservation: work-energy always applies, conservation applies only on conservative runs. The BFS has redundant paths (more chains reach the same goal), which is the intended behaviour of the path-discovery solver.
 
@@ -3224,14 +3228,16 @@ No corrections in Step 2 — by then the reasoning is complete and corrections w
 
 ```python
 def _precompute_correction_key(statement: str) -> frozenset[str]:
-    # keyword → tag mapping (same tags as regime_rule_registry KNOWN_REGIME_TAGS)
+    # keyword → tag mapping (every value must be in regime_rule_registry.KNOWN_REGIME_TAGS)
     hints = {
         "κεκλιμένο": "inclined_plane",
         "τριβή": "rough_surface",
         "λείο": "no_friction",
         "εκτόξευση": "projectile_launch",
-        "ελεύθερη πτώση": "free_fall",
+        "ελεύθερη πτώση": "free_flight",          # Greek "free fall" → ballistic regime
         "σταθερή επιτάχυνση": "constant_acceleration",
+        "ολίσθηση": "sliding_down",                # default direction; "ανηφορικά" handled separately
+        "κινούνται μαζί": "constant_acceleration_shared",
         # ... etc.
     }
     return frozenset(tag for kw, tag in hints.items() if kw in statement.lower())
