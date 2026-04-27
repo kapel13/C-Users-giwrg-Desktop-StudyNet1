@@ -1831,11 +1831,8 @@ Kept from v2 with one removal and one addition.
         "dynamics.weight_y",          # wy = -m·g is world-frame; inclined uses gs/gn instead, no need to pollute state
         "flat.fy_force_sum",          # replaced by inclined_plane.perp_force_sum (slope-frame)
         "flat.fy_equilibrium",        # replaced by inclined_plane.perp_equilibrium
-        "kinematics.velocity_x",      # horizontal vx/ax/dx laws must not fire — inclined uses vs/as/ds
-        "kinematics.displacement_x",
-        "kinematics.v_squared_x",
-        "kinematics.avg_velocity_x",
-        "kinematics.uniform_dx",
+        "kinematics.const_accel",     # horizontal vx/ax/dx laws must not fire — inclined uses vs/as/ds via inclined_plane.kinematics_const_accel
+        "kinematics.uniform",         # same — inclined uses inclined_plane.kinematics_uniform on uniform-velocity slope segments
     }),
 ),
 ```
@@ -2369,10 +2366,10 @@ def ingest_statement(
     # DTO composition.
     snapshot = StatementExtractionSnapshot(
         scenario=_scenario_hint(raw_exercise),
-        givens=_symbol_hints(raw_exercise.givens),
-        goal=_symbol_hint(raw_exercise.goal),
-        phase_events=tuple(parsed_exercise.bodies[0].timeline.phase_events),
-        regime_segments=tuple(parsed_exercise.bodies[0].timeline.segment_regimes),
+        givens=_symbol_hints(parsed_exercise.known),
+        goal=_symbol_hint(parsed_exercise.unknown),
+        phase_events=tuple(parsed_exercise.body_timelines[0].phase_events.items()),
+        regime_segments=tuple(parsed_exercise.body_timelines[0].segment_regimes),
         cot_reasoning=cot_reasoning,
     )
     return TeacherStatementIngestionResult(
@@ -3257,9 +3254,9 @@ def _precompute_correction_key(statement: str) -> frozenset[str]:
 
 ---
 
-## Post-RQ-4 Scan Findings (OPEN)
+## Post-RQ-4 Scan Findings (RESOLVED)
 
-After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx_friction` + `moving_right` / `moving_left` tags), a second pass through the whole document was done to check for downstream consistency. Clean-cut findings were folded into the resolved sections above. The items below require further decisions and are tracked as open — they depend on an unresolved RQ or on a design choice the user has not yet been asked.
+After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx_friction` + `moving_right` / `moving_left` tags), a second pass through the whole document was done to check for downstream consistency. Clean-cut findings were folded into the resolved sections above; the remaining cross-cutting concern (PS-1) was tracked separately and has since been resolved per RQ-5.
 
 ### PS-1: Interaction between RQ-4 / OD-3 sign conventions and RQ-5 energy laws — RESOLVED
 
@@ -3269,7 +3266,7 @@ After RQ-4 was resolved (commits `3c7d875` and the follow-up that introduced `fx
 
 2. **Friction work uses signed quantities, not unsigned — VERIFIED.** The original concern (that `moving_right`/`moving_left` might incorrectly gate energy families) was re-examined: the signed-quantity approach is actually *more* correct than `−f·|d|`, because `fx_friction` is defined so that `fx_friction · dx` evaluates to the correct (negative) work value automatically — `fx_friction` is negative when moving right (so `dx > 0`), positive when moving left (so `dx < 0`), and the product is negative either way. `f` itself is unsigned (magnitude from `f = μ·n`). `fx_friction` is the signed vector component. This is consistent with the rest of the v3 force-balance model (OD-3) and avoids introducing an absolute-value primitive into the rule language. Same reasoning for `fs_friction · ds` on inclined segments. The families `energy.work_friction_flat` / `energy.work_friction_inclined` are therefore correctly gated by the motion-direction tags — the tag availability is what indicates `fx_friction` / `fs_friction` exists in the state.
 
-3. **`inclined_plane` exclude list does not drop any `energy.*` family — VERIFIED.** The exclude set is `{dynamics.weight_y, flat.fy_force_sum, flat.fy_equilibrium, kinematics.velocity_x, kinematics.displacement_x, kinematics.v_squared_x, kinematics.avg_velocity_x, kinematics.uniform_dx}`. No `energy.*` family appears, so every energy family remains available on inclined segments. Mechanical-energy conservation on a smooth incline is correctly enabled via the `no_friction` tag that always co-occurs with `inclined_plane` on frictionless inclined segments.
+3. **`inclined_plane` exclude list does not drop any `energy.*` family — VERIFIED.** The exclude set is `{dynamics.weight_y, flat.fy_force_sum, flat.fy_equilibrium, kinematics.const_accel, kinematics.uniform}`. No `energy.*` family appears, so every energy family remains available on inclined segments. Mechanical-energy conservation on a smooth incline is correctly enabled via the `no_friction` tag that always co-occurs with `inclined_plane` on frictionless inclined segments.
 
 **No further action.** The cross-checks pass; RQ-5 resolution is consistent with RQ-4 / OD-3.
 
