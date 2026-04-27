@@ -56,18 +56,17 @@ prototype_v3/
 │   │   │   │                          InteractionSpec, RelationSpec
 │   │   │   ├── core_laws.py       ← kinematic + trig primitives (parametric)
 │   │   │   ├── dynamics_laws.py
-│   │   │   ├── structural_laws.py
-│   │   │   ├── linking_laws.py
+│   │   │   ├── structural_laws.py    ← unified state↔segment + multi-segment composition (replaces v2 split with linking_laws.py)
+│   │   │   ├── linking_laws.py       ← RESERVED: future cross-body coupling (rope tension, spring, Atwood). Empty in v3.0.
 │   │   │   ├── encounter_rules.py
 │   │   │   ├── interaction_rules.py
 │   │   │   ├── events.py          ← PhysicsEvent enum + event_constraints()
 │   │   │   ├── scenario.py        ← ScenarioDef (organizational only)
 │   │   │   ├── skill_rules.py     ← rules_for_body() + all_rules_for_exercise()
 │   │   │   ├── quantities.py
-│   │   │   ├── derived_shortcuts.py
+│   │   │   ├── derived_shortcuts.py    ← scalar↔vector identities at a phase (vm = sqrt(vx²+vy²))
 │   │   │   ├── inclined_plane_laws.py ← NEW: existing laws (Newton, kinematics) expressed in slope frame (vs/as/ds)
-│   │   │   ├── energy_laws.py       ← NEW: Ek/Ug/Em definitions, conservation, work concept (W_net/W_gravity/W_friction/W_Fi), work-energy theorem
-│   │   │   └── policies.py
+│   │   │   └── energy_laws.py       ← NEW: Ek/Ug/Em definitions, conservation, work concept (W_net/W_gravity/W_friction/W_Fi), work-energy theorem
 │   │   ├── engine/
 │   │   └── ingestion/
 │   │       ├── engine/
@@ -290,17 +289,90 @@ Contains `QuantityRef`, `RuleVariant`, `SolverState`, `ValueObject`, `InvariantV
 
 ### `path_discovery/engines/numerical_bfs/`
 
-BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. No physics imports.
+BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. **No physics imports** — fully subject-agnostic per RQ-2.
 
-Core algorithm is unchanged from v2. The only difference is the import path:
+#### Algorithm
+
+Structurally identical to v2's `discovery_engine.py`: deque-based BFS, lazy dedup activation when queue exceeds `max_queue_size`, `try/except (ArithmeticError, ValueError)` numerical guards, `is_finite_number(produced_value)` finiteness check, derivation-fingerprint cycle detection. The implementer ports the v2 algorithm verbatim with only the **two changes** below.
+
+#### v3 changes (vs v2 reference)
+
+**1. Subject-agnostic input contract** (RQ-2). Function signature changes:
 
 ```python
+# v2
+def discover_paths(
+    exercise: ExerciseDefinition,
+    rules: tuple[RuleVariant, ...],
+    config: DiscoveryConfig | None = None,
+) -> PathTree:
+    initial_state         = exercise.initial_state()             # ← physics-coupled
+    active_rule_families  = set(exercise.active_rule_families)   # ← physics-coupled
+    ...
+    if goal_reached(state, exercise.goal):                       # ← physics-coupled
+        ...
+
 # v3
-from prototype_v3.shared_kernel.domain.rule_variant import RuleVariant
-from prototype_v3.shared_kernel.domain.solver_state import SolverState
+def discover_paths(
+    initial_state: SolverState,
+    goal: QuantityRef,
+    rules: tuple[RuleVariant, ...],
+    config: DiscoveryConfig | None = None,
+) -> PathTree:
+    ...
+    if state.has(goal):                                          # ← primitive check
+        ...
 ```
 
-`path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver.
+The caller (`generate_path_tree` use case in `physics/ingestion/application/use_cases/`) now performs all `ParsedExercise → primitive` conversion: `initial_state` from `_build_initial_state(exercise)` (RQ-3) and `goal` from `QuantityRef.from_render(exercise.unknown)` (RQ-1). The BFS engine never imports a physics type — it satisfies the design-goal directional dependency *Nothing in `path_discovery` imports from `physics`* (see Dependency Graph).
+
+**2. Removal of the `active_rule_families` filter inside the rule expansion loop** (RQ-2). v2 lines 75–76:
+
+```python
+# v2 — REMOVED in v3
+for rule in rules:
+    if active_rule_families and rule.family not in active_rule_families:
+        continue
+    ...
+```
+
+In v3, rule activation is resolved **per-segment** upstream by `regime_rule_registry.resolve_segment_rule_families()` and `skill_rules.all_rules_for_exercise()` before the rules tuple reaches the BFS. Each rule arriving at the engine is already scoped to the segment(s) where its regime tags activate. The BFS fires every rule whose `needs` are satisfied — no in-loop family check.
+
+This change is the engine-level half of design goal #4 (per-segment rule gating); the upstream half lives in `regime_rule_registry.py` and `skill_rules.py`. Together they eliminate the v2 «`no_friction` on segment 1 excludes friction rules globally even from segment 2» correctness bug.
+
+#### Cycle detection — derivation fingerprint, not state signature
+
+Carries over from v2 verbatim:
+
+```python
+def _derivation_fingerprint(steps: tuple[PathStep, ...]) -> frozenset[str]:
+    """Fingerprint = set of rule variant IDs applied (order-independent).
+    Two paths that applied the same rules in different order are logically
+    equivalent. Paths using different rules are distinct."""
+    return frozenset(step.variant_id for step in steps)
+```
+
+The fingerprint compares **the set of rule IDs already applied along the path**, not the resulting state's quantities. Two paths reaching identical states via different rule chains are treated as **distinct** (this is the explicit path multiplicity the system is built for); two paths applying the same set of rules in different order are treated as equivalent (logically the same derivation).
+
+#### Lazy dedup activation
+
+Carries over from v2 verbatim. The `visited: set[frozenset]` set is created **only when** `len(queue) > config.max_queue_size`. Below that threshold the BFS runs without dedup (memory-cheap, simpler control flow). When the threshold is exceeded for the first time, `visited` is seeded with the fingerprints of all currently-queued paths, and dedup stays active for the remainder of the search. The threshold is a **safety net for memory explosion**, not a hard cap on the search — the BFS continues running with dedup until it hits `max_paths`, `max_depth`, or empties the queue.
+
+#### `DiscoveryConfig`
+
+Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
+
+```python
+@dataclass(frozen=True)
+class DiscoveryConfig:
+    max_depth: int = 10
+    max_paths: int = 80
+    max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
+```
+
+#### Symbolic engine placeholder
+
+`path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver, intended as a fallback when the numerical BFS reports `paths_found == 0` and the Stage 4 gap report indicates a deadlock that algebraic substitution would resolve. Out of scope for v3.0.
 
 ### `llm_core/`
 
@@ -1342,6 +1414,160 @@ for run in _contiguous_true_runs(conservative_flags):
 
 ---
 
+#### `structural_laws.py` — within-body position/displacement composition
+
+Holds the rules that bridge **state quantities** (`x`, `y` at a phase) with **segment quantities** (`dx`, `dy`, `dt`, `ds` over a phase pair), and the rules that compose segment quantities additively across multiple consecutive segments. This module unifies what v2 split between `linking_laws.py` (state↔segment) and `structural_laws.py` (segment↔segments).
+
+**Module organization principle**: every rule in this file expresses a **purely structural identity** about coordinates — no physics content, no regime gating. The identities hold by definition of the quantities (`dy = y_end − y_start` is true regardless of whether the segment is inclined, has friction, or anything else). All rules are emitted unconditionally.
+
+##### State↔segment composition (per-segment, 3 variants per axis)
+
+```python
+# Family: structural.x_composition  (per segment, unconditional)
+# x_start, x_end → dx                  (dx = x_end − x_start)
+# x_start, dx → x_end                  (x_end = x_start + dx)
+# x_end, dx → x_start                  (x_start = x_end − dx)
+
+# Family: structural.y_composition  (per segment, unconditional)
+# y_start, y_end → dy                  (dy = y_end − y_start)
+# y_start, dy → y_end                  (y_end = y_start + dy)
+# y_end, dy → y_start                  (y_start = y_end − dy)
+```
+
+These are the bridges that let energy reasoning reach `y_start`/`y_end` from `dy` (and vice versa) — see `energy_laws.py` → `energy.work_gravity` for the use case.
+
+**No `structural.s_composition` in v3.0.** The slope-frame state position `s` is not introduced as a quantity. Inclined exercises reach `ds` either through kinematic chains (`ds = vs·dt + ½·as·dt²`) or through `inclined_plane.path_geometry` (`ds ↔ dy` via `phi`). If a future exercise needs absolute slope position `s` at phase checkpoints, the family can be added without affecting any other rule.
+
+##### Multi-segment additive composition (all-pairs spanning)
+
+```python
+# Family: structural.segment_composition  (multi-segment additive)
+# For axis ∈ {x, y, t, s} and any pair (phases[i], phases[j]) with j > i+1:
+#   d{axis}|phases[i]|phases[j]|bN
+#       = d{axis}|phases[i]|phases[i+1]|bN
+#       + d{axis}|phases[i+1]|phases[i+2]|bN
+#       + ...
+#       + d{axis}|phases[j-1]|phases[j]|bN
+# + (j − i) solve-for-one-segment inverses
+```
+
+Per body, per additive axis, all-pairs over the body's `phase_ids`. Lets the solver compose displacements across regime changes — a projectile with three segments (`launch_0 → apex_1 → impact_2 → return_3`) can directly reach `dy|launch_0|return_3|b1` from the three sub-segment `dy`s.
+
+**Additive segment names** are the inline constant `_ADDITIVE_SEGMENTS = ("dt", "dx", "dy", "ds")` — only segment quantities that compose by addition across consecutive sub-intervals. Magnitudes (`vm`, `f`) and segment quantities that depend on the segment endpoints (`W_*`) are **not** additive and must not be in this list.
+
+**`ds` gating**: the `ds` axis is included in the family but the rule generation skips it when no segment in the spanning range carries the `inclined_plane` tag — there is no `ds` quantity for non-inclined segments, so emitting the rule would just add dead BFS branches.
+
+##### Cross-segment shared-quantity linking (generic helper)
+
+```python
+def constant_segment_quantity_linking_rules(
+    qty_name: str,
+    family_name: str,
+    segments: tuple[tuple[str, str], ...],
+    body: int,
+) -> tuple[RuleVariant, ...]:
+```
+
+Generic linking helper: given a list of `(start, end)` segment pairs for a body and a quantity name, emits bidirectional value-copy rules `qty[seg_i] = qty[seg_j]` for every pair `(i, j)` within the supplied list. Caller supplies the family name string.
+
+**v3 callers** (per IBD-2 Case 3, see `skill_rules.py`):
+- Shared-acceleration linking on flat segments: `constant_segment_quantity_linking_rules("ax", "kinematics.constant_acceleration_link_x", flat_shared_segments, body)`
+- Shared-acceleration linking on inclined segments: `constant_segment_quantity_linking_rules("as", "kinematics.constant_acceleration_link_s", inclined_shared_segments, body)`
+
+Per-frame partitioning (flat vs inclined) lives in the caller, not here — see IBD-2 Case 3 for the partitioning algorithm. This helper is purely mechanical: it takes a list of segments and links them.
+
+##### Integration with `all_physics_rules()`
+
+```python
+# Per-segment composition — unconditional
+for i in range(len(phase_ids) - 1):
+    start, end = phase_ids[i], phase_ids[i + 1]
+    rules += structural_x_composition_rules(start, end, body)
+    rules += structural_y_composition_rules(start, end, body)
+
+# Multi-segment composition — all pairs spanning > 1 segment, per additive axis
+rules += structural_segment_composition_rules(phase_ids, body)
+# (the function internally iterates over _ADDITIVE_SEGMENTS and emits the
+#  spanning rules for each axis)
+
+# Cross-segment shared-quantity linking — only when `constant_acceleration_shared`
+# segments exist (per-frame, see IBD-2 Case 3 for partitioning)
+if len(flat_shared) >= 2:
+    rules += constant_segment_quantity_linking_rules(
+        "ax", "kinematics.constant_acceleration_link_x", flat_shared, body,
+    )
+if len(inclined_shared) >= 2:
+    rules += constant_segment_quantity_linking_rules(
+        "as", "kinematics.constant_acceleration_link_s", inclined_shared, body,
+    )
+```
+
+##### v2 reference
+
+v2 split this functionality across two modules:
+- `linking_laws.py` had state↔segment composition (`structural.state_segment_link_x` / `_y`) and `constant_segment_quantity_linking_rules`
+- `structural_laws.py` had multi-segment composition (`structural.segment_dt_composition` / `_dx_` / `_dy_`)
+
+The split was incremental, not designed: both files emitted `structural.*` families with overlapping responsibilities. v3 unifies them under one module with a clear ownership rule («within-body position/displacement composition») and a single canonical family naming scheme. Family names are renamed: v2's `structural.state_segment_link_x` → v3's `structural.x_composition`; v2's three `structural.segment_d*_composition` families → v3's single `structural.segment_composition` covering all axes.
+
+---
+
+#### `derived_shortcuts.py` — scalar↔vector identities at a phase
+
+Single-purpose module holding the **2D velocity magnitude identity**:
+
+```python
+# Family: kinematics.velocity_magnitude_2d  (per phase, unconditional)
+# Forward only:  vx, vy → vm           (vm = sqrt(vx² + vy²),  always ≥ 0)
+```
+
+Emitted for every phase of every body by `all_physics_rules()`. Required so that the energy chain `Ek → vm → vx/vy` can close on flat-frame motion — without this rule, the BFS has no path from kinematic components to the kinetic-energy definition (`Ek = ½·m·vm²`).
+
+##### Forward-only — no `vm → vx` or `vm → vy` inverses
+
+The inverse direction is **sign-ambiguous**: from `vm` and `vx`, the inverse `vy = ±sqrt(vm² − vx²)` has two solutions, and the canonicalizer cannot pick the right one without segment-context reasoning (which is the LLM's job in CoT, not the rule engine's).
+
+The signed value of `vy` at any post-launch phase is reachable through the **kinematic chain** (`vy_end = vy_start + ay·dt`) which is inherently signed-correct. The special case of `vy_impact` in under-constrained free-fall problems is covered by the `GROUND_IMPACT` event's signed fallback rule (`vy = −sqrt(vm² − vx²)`, always negative — see `events.py`). At the launch phase only, `projectile_launch_decomposition_rules` (in `core_laws.py`) provides the signed inverses because the launch direction makes the sign unambiguous.
+
+This three-place split (forward-only here, signed launch inverses in `core_laws.py`, signed impact fallback in `events.py`) is the same atomic-decomposition pattern that RQ-5 / OQ-1 set for energy reasoning: every signed derivation has an explicit physical context that justifies the sign, and there is no unsigned shortcut that could silently pick the wrong branch.
+
+##### What is NOT here
+
+- **Slope-frame `vm ↔ vs` bridge** (`vm = sqrt(vs²)` plus motion-direction-gated inverses): lives in `inclined_plane_laws.py` under `inclined_plane.velocity_magnitude_definition` / `velocity_sign_down` / `velocity_sign_up`. Same conceptual role but inclined-frame; placed in the inclined module because the gating tags (`sliding_down` / `sliding_up`) belong there.
+- **Force magnitude ↔ component bridges** (`fx, fy ↔ F, th_F`): live in `dynamics_laws.py` under `force_decomposition_rules`. Indexed per force, with a full 6-variant set; the sign issue does not apply because `F` is a magnitude (≥ 0 by definition) and `th_F` carries the direction.
+- **Square-of-velocity identity** (`vm² = vx² + vy²` directly without sqrt): not emitted as a separate rule — algebraically redundant with the magnitude rule above.
+
+##### v2 reference
+
+v2's `derived_shortcuts.py` held only `projectile_same_level_shortcuts(body)` which emitted a single rule `dt|p0|p2|b{body} = 2·vy|p0|b{body} / g` (family `projectile.same_level_shortcut_time`). This rule is **dropped in v3** for three reasons:
+
+1. Hardcoded phase names `p0`/`p2` — incompatible with v3's semantic phase naming (`launch_0`, `impact_2`, etc.).
+2. Monolithic shortcut combining apex symmetry + kinematic chain + same-level constraint — violates the v3 atomic-decomposition principle (RQ-5).
+3. The same numerical answer is reachable in v3 through the explicit chain `APEX event → vy_apex = 0 → kinematic chain → dt_launch_apex → SAME_LEVEL event → kinematic chain over full trajectory → dt_launch_impact = 2·vy_launch/g`. The longer chain is what v3 wants — every step has a named family and a physical justification, which is what the path-tree solver is for.
+
+The `vm = sqrt(vx² + vy²)` rule that replaces it is not a substitute for `dt = 2·vy/g`; it is a different identity that v2 happened not to express explicitly. v2 reached `vm` via `projectile_launch_decomposition_rules` (launch phase only, with angle); v3 generalises this to every phase via the angle-free Pythagorean form.
+
+---
+
+#### `linking_laws.py` — RESERVED for future cross-body coupling
+
+**STATUS: Empty in v3.0. Reserved as a slot for future cross-body coupling laws that do not fit into `interaction_rules.py` or `encounter_rules.py`.**
+
+The file exists in the directory tree so that future PRs adding rope/spring/Atwood mechanics have an obvious home. **No imports of this module from anywhere else in v3.0.** The module-level docstring states the reserved status and the future scope categories (rope tension across pulleys, spring coupling, Atwood machines) but contains no functions or rule families.
+
+**Why kept rather than deleted from the directory tree**: signalling. A reader who sees only `interaction_rules.py` and `encounter_rules.py` might wonder where rope physics would go; the reserved `linking_laws.py` slot answers that question by appearing in the same physics/domain neighbourhood as the cross-body modules.
+
+**Why not v3.0 scope**:
+- Rope across a pulley changes the direction of the tension vector at the pulley — it cannot be modelled as a symmetric `F_a = −F_b` N3 pair (which `interaction_rules.py` handles for collinear contact).
+- Spring coupling needs the relative-displacement law `F_spring = k·(x_b − x_a − L_0)`, which introduces a new quantity (spring constant `k`) and a new rule family that doesn't fit the existing `cross_body.*` taxonomy.
+- Atwood machines compose rope-over-pulley with N3 and are fundamentally different from collinear contact chains.
+
+These are deliberately out of scope for v3.0 (see "Cross-body limitations" in `interaction_rules.py`); the empty placeholder makes that scope decision visible at the file level rather than buried in design docs.
+
+**v2 reference**: v2 had a populated `linking_laws.py` doing state↔segment composition and shared-quantity linking — that functionality moves into `structural_laws.py` in v3 (see the `structural_laws.py` section above). The v3 `linking_laws.py` slot has different intended scope from v2's; it is a reuse of the file name, not a port.
+
+---
+
 #### `encounter_rules.py` — cross-body equality rules
 
 ```python
@@ -2236,8 +2462,9 @@ Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`,
 - `kinematics.const_accel` (per-axis kinematic chain, `v = v₀ + a·t` and friends)
 - `kinematics.uniform` (constant-velocity kinematics, `dx = v·dt`)
 - `kinematics.projectile_launch_decomposition` (6-variant `vm↔vx,vy` + `th` chain)
-- `kinematics.const_accel_link_x` (cross-segment `ax` equality when `constant_acceleration_shared` tag is present on ≥2 flat segments)
-- `kinematics.const_accel_link_s` (cross-segment `as` equality when `constant_acceleration_shared` tag is present on ≥2 inclined segments)
+- `kinematics.velocity_magnitude_2d` (forward-only `vm = sqrt(vx² + vy²)`, per phase, unconditional; lives in `derived_shortcuts.py`. Inverse direction is sign-ambiguous and is *not* emitted — signed `vy`/`vx` come from the kinematic chain or from `projectile_launch_decomposition` (launch phase only) or from the `GROUND_IMPACT` event signed-fallback rule.)
+- `kinematics.constant_acceleration_link_x` (cross-segment `ax` equality emitted when `constant_acceleration_shared` tag is present on ≥2 flat segments; produced by the generic `constant_segment_quantity_linking_rules` helper in `structural_laws.py`)
+- `kinematics.constant_acceleration_link_s` (cross-segment `as` equality emitted when `constant_acceleration_shared` tag is present on ≥2 inclined segments; same helper, different quantity name)
 
 **`dynamics.*`** — force balance and Newton's laws (flat world frame):
 - `dynamics.weight_magnitude` (`w = m·g`)
@@ -2275,8 +2502,10 @@ Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`,
 - `energy.work_applied_sum` (dynamic term list, indexed external forces only — `Σ W_Fi`)
 - `energy.work_net_sum` (dynamic term list, all forces — `W_gravity + W_friction + Σ W_Fi`)
 
-**`structural.*`** — displacement / time composition across segments:
-- `structural.segment_composition` (multi-segment displacement sum, all-pairs spanning)
+**`structural.*`** — within-body position/displacement composition (lives in `structural_laws.py`):
+- `structural.x_composition` (per-segment state↔segment for x: `dx = x_end − x_start` with 3 variants — forward + 2 inverses)
+- `structural.y_composition` (per-segment state↔segment for y: `dy = y_end − y_start` with 3 variants — forward + 2 inverses)
+- `structural.segment_composition` (multi-segment additive composition: `d{x,y,t,s}_whole = Σ d{x,y,t,s}_part`, all-pairs spanning over each body's `phase_ids`. One family covering all four additive segment quantities — `dt`, `dx`, `dy`, `ds`. The `ds` axis fires only when at least one segment in the spanning range carries the `inclined_plane` tag.)
 
 **`cross_body.*`** — multi-body linking:
 - `cross_body.encounter_linking` (positional/temporal: `same_x`, `same_y`, `same_dt`)
