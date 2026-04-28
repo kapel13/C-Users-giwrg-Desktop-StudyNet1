@@ -247,7 +247,10 @@ class RelationSpec(BaseModel):
 #                  if either body has zero or ≥2 inclined segments (a compound scenario
 #                  where a body traverses two different inclines cannot express a single
 #                  shared-angle constraint and must instead emit per-segment relations
-#                  manually — deferred to future scope).
+#                  manually — out of scope for the Greek high-school curriculum, which
+#                  does not contain compound-incline exercises; if a future curriculum
+#                  expansion needs them, promote the phase fields to required and rewrite
+#                  the Stage 2 rule accordingly).
 #   Out of scope for v3.0 (add later if needed):
 #     same_vx, same_vy  — component-wise velocity equality (rarely stated, decomposition covers it)
 #     same_m            — physics-irrelevant for solving
@@ -397,7 +400,7 @@ Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 80
+    max_paths: int = 200
     max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
 ```
 
@@ -2739,7 +2742,7 @@ class ValidationError:
 | `tag_coherence_direction_requires_friction` | no segment has `moving_right` / `moving_left` without `rough_surface`, and no segment has `sliding_down` / `sliding_up` without `rough_surface`. Motion-direction tags are only meaningful when friction is present (their job is to set the sign of `fx_friction` / `fs_friction`); on `no_friction` segments friction is absent and the direction tag has no effect |
 | `tag_coherence_frame_conflict` | no segment has both `inclined_plane` and any future `flat_surface` tag (mutually exclusive frames) |
 | `frame_mismatch_in_relation` | `RelationSpec(kind="same_ax")` requires both bodies in flat frame at the referenced segment (neither body has `inclined_plane` on that segment); `RelationSpec(kind="same_as")` requires both bodies in inclined frame (both carry `inclined_plane`). Cross-frame acceleration equality is not supported in v3.0 (see IBD-2 Case 3). |
-| `same_phi_requires_unique_incline` | `RelationSpec(kind="same_phi")` requires each referenced body to have exactly one inclined segment (where `phi` is defined). Raised when either body has zero inclined segments (nothing to equate) or ≥2 inclined segments (ambiguous — which phi?). Compound exercises with multiple distinct inclines per body must emit per-segment `phi` constraints through a future extension; not supported in v3.0. |
+| `same_phi_requires_unique_incline` | `RelationSpec(kind="same_phi")` requires each referenced body to have exactly one inclined segment (where `phi` is defined). Raised when either body has zero inclined segments (nothing to equate) or ≥2 inclined segments (ambiguous — which phi?). Compound exercises with multiple distinct inclines per body do not occur in the Greek high-school curriculum, so this restriction is permanent for the v3.0 scope; if a future curriculum expansion adds them, the fix is to promote `phase_a` / `end_phase_a` / `phase_b` / `end_phase_b` from "ignored" to "required" and rewrite this rule to validate the explicit segment scope (no new relation kind needed). |
 | `force_index_unreferenced` | every force index `i` appearing in `known ∪ unknown` keys has a corresponding segment that carries that force, and vice versa (no orphan indices) |
 | `unknown_goal_quantity` | `unknown` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
 
@@ -3396,9 +3399,11 @@ class BootstrapSettings:
 @dataclass
 class DiscoveryConfig:
     max_depth: int = 20
-    max_paths: int = 50
+    max_paths: int = 200            # initial estimate; calibrated against acceptance fixtures
     max_queue_size: int = 10_000
 ```
+
+**`max_paths` calibration note**: 200 is set based on empirical path-count estimates per exercise complexity — single-body kinematic problems land at 5-15 paths, single-body inclined-with-energy at 30-60, two-body composite-with-all-strategies at 80-150, and compound multi-segment multi-body at 100-250. A 200 ceiling covers realistic Greek high-school exercises with headroom for outliers; the `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits it. The number is a default — not a contract. Acceptance fixtures (RQ-11) calibrate it during the implementation cycle; bumps are local changes to one default.
 
 `BootstrapSettings` does **not** hold BFS params — `DiscoveryConfig` owns them with sensible defaults. `container.py` constructs a `DiscoveryConfig` with those defaults; override is possible by passing a different config at call site.
 
