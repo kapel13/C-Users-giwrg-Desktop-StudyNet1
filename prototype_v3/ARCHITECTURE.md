@@ -208,6 +208,12 @@ class BodyTimeline(BaseModel):
 class InteractionSpec(BaseModel):
     """High-level cross-body interaction as extracted by the LLM."""
     type: str                      # "encounter" | "overtake" | "collision"
+                                   # NOTE: "collision" is OUT OF SCOPE for v3.0 — see OQ-2.
+                                   # The LLM still emits it for genuine collision exercises
+                                   # (κρούση) so the system knows the exercise exists; the
+                                   # mapper produces no relations and Stage 3 emits a
+                                   # `collision_out_of_scope_v3` warning that surfaces the
+                                   # exercise as `needs_review`.
     body_phases: dict[int, str]    # body_index → phase_id at the interaction point
                                    # e.g. {1: "ground_2", 2: "meet_1"}
     axes: list[str]                # ["x"] | ["y"] | ["x", "y"]
@@ -1920,6 +1926,7 @@ fx1|b1 = (m|b1 + m|b2 + m|b3) · ax  →  30 = 10 · ax  →  ax = 3 m/s²
 | Incline ↔ flat interaction | `shared_axes` returns None — body_a uses (s,n), body_b uses (x,y), no common axis | Future: rotation matrix between frames |
 | Atwood / pulley rope | Rope changes force direction across the pulley — the two tension forces point in opposite directions in DIFFERENT axes on each body. Cannot model as collinear N3 pair. | Future: `rope_constraint_rules` that handles the direction change via rope-geometry rules |
 | Spring-coupled bodies | Spring force is proportional to relative displacement, not a fixed force index. No static F_i exists. | Future: `spring_laws` generator |
+| Collision (κρούση) | Requires impulse / momentum-conservation / coefficient-of-restitution physics. None of these are atomic rules in v3.0; the BFS has no concept of momentum as a conserved quantity across an instantaneous interaction. | Future: dedicated `collision_laws.py` introducing `p` (momentum) state quantity, conservation rule across the collision phase pair, and elastic / inelastic / perfectly-inelastic variants gated by tags. |
 | 3-body chains | Automatically supported by the connected-components algorithm — any number of bodies in a collinear chain forms a single component. No extra work. | Already works. |
 
 ---
@@ -2341,7 +2348,7 @@ Responsibilities:
    - `axes=["y"]` → `RelationSpec(kind="same_y", body_a=..., body_b=..., phase_a=phase_a, phase_b=phase_b)`
    - `shared_time_from` set → `RelationSpec(kind="same_dt", body_a=..., body_b=..., phase_a=shared_time_from[body_a], phase_b=shared_time_from[body_b], end_phase_a=phase_a, end_phase_b=phase_b)`
 
-   `collision` → no relations produced (laws not yet implemented).
+   `collision` → **out of scope for v3.0** (see OQ-2 and CD-5). The mapper drops the spec silently — no relations produced, no exception raised. The original `InteractionSpec(type="collision")` remains in `exercise.interactions` so Stage 3 can see it and emit `warning_codes += ("collision_out_of_scope_v3",)`, which classifies the outcome as `needs_review` and surfaces the exercise to the teacher UI as "v3.0 cannot solve collision exercises". The teacher decides whether to wait for v3.x or rewrite the statement as a non-collision encounter.
 
 2. Merge LLM-emitted `same_ax` / `same_as` / `same_vm` / `same_phi` `RelationSpec`s into `exercise.relations`. These are emitted directly by the LLM (not derived from `InteractionSpec`) and require no mapping — just validation:
    - `same_ax` / `same_as` / `same_vm`: referenced bodies exist, `phase_a` / `phase_b` (and `end_phase_a` / `end_phase_b` for the segment-scoped variants) appear in the corresponding body timelines.
@@ -2842,6 +2849,7 @@ class PreconditionReport:
 1. **Goal reachability**: build a producer graph of all candidate rules (`all_rules_for_exercise(parsed_exercise)`) and walk from `known` keys toward `unknown`. If no reachable rule chain exists, set `blocking_fields` to the quantities on the shortest-missing frontier.
 2. **Rules non-empty**: `len(all_rules_for_exercise(parsed_exercise)) > 0`. An empty rule set means segment regimes / tags failed to activate any family (LLM tagged the segments with unknown/inconsistent combinations). `warning_codes += ("empty_rule_set",)`.
 3. **Given consistency**: all `known` keys parse to `QuantityRef` with bodies/phases that exist. Anything stray becomes a `warning_codes` entry, not a block — the BFS ignores unknown inputs gracefully.
+4. **Out-of-scope interaction types**: any `InteractionSpec` in `exercise.interactions` with `type="collision"` triggers `warning_codes += ("collision_out_of_scope_v3",)`. Collision physics (momentum conservation, COR) is explicitly deferred (OQ-2, CD-5). The exercise is **not** blocked — the BFS still runs on whatever non-collision physics is reachable — but the warning surfaces it as `needs_review` so a teacher can rewrite the statement or hold the exercise back until v3.x adds collision laws. Forward-compat: when collision laws ship, this warning is removed and the same fixtures unlock automatically.
 
 Outcome:
 - `ok=True` and no warnings → `path_preparation.outcome_code="ready"`, BFS runs normally.
@@ -3041,7 +3049,9 @@ v2's version hardcoded `"p0"` as the start phase internally. The decomposition r
 
 ### OQ-2: Multi-body events — RESOLVED
 
-Multi-body constraints are not `PhysicsEvent`. They are expressed via `InteractionSpec` in `ParsedExercise.interactions` (LLM output), which the mapper converts to `RelationSpec` objects in `ParsedExercise.relations`. `PhysicsEvent` remains strictly single-body. Collision laws are not yet implemented — `interaction_type="collision"` produces no relations until then.
+Multi-body constraints are not `PhysicsEvent`. They are expressed via `InteractionSpec` in `ParsedExercise.interactions` (LLM output), which the mapper converts to `RelationSpec` objects in `ParsedExercise.relations`. `PhysicsEvent` remains strictly single-body.
+
+**Collision physics is explicitly out of scope for v3.0** (decision recorded here, surfaced operationally in CD-5, the cross-body limitations table, the mapper, and Stage 3). `interaction_type="collision"` is still a valid emission from the LLM — genuine collision exercises (κρούση) must be detectable by the system — but the mapper produces no relations from it, Stage 3 emits the `collision_out_of_scope_v3` warning code, and the resulting `outcome_code="needs_review"` surfaces the exercise to the teacher UI with a clear "cannot solve in v3.0" message. The exercise is **not** rejected — the BFS still runs and may find partial paths through whatever non-collision physics is reachable — but the teacher is told to either rewrite the statement as a non-collision encounter or hold the exercise until v3.x ships collision laws (`p` momentum quantity, momentum-conservation rule across the collision phase pair, elastic/inelastic variants gated by tags).
 
 ### OQ-3: `correction_store` key granularity — RESOLVED
 
@@ -3800,7 +3810,9 @@ Detects connected components of 2+ bodies linked by BOTH a `NewtonThirdLawPair` 
 
 ### CD-5: Scope
 
-v3.0 covers: collinear contact chains, rigid moving units, rope tension (collinear only). Out of scope: Atwood/pulley (direction change across pulley), spring-coupled systems, incline ↔ flat cross-frame interactions. 3-body+ chains are automatically supported by the connected-components algorithm — no extra work.
+v3.0 covers: collinear contact chains, rigid moving units, rope tension (collinear only). Out of scope: Atwood/pulley (direction change across pulley), spring-coupled systems, incline ↔ flat cross-frame interactions, **collision (κρούση) — momentum/impulse/COR physics is deferred to v3.x**. 3-body+ chains are automatically supported by the connected-components algorithm — no extra work.
+
+**Collision-specific note**: the LLM is allowed (and expected) to emit `InteractionSpec(type="collision")` for genuine collision exercises so the system knows the exercise exists. The mapper drops the spec silently; Stage 3 emits `collision_out_of_scope_v3` (warning, not blocker); the outcome is `needs_review`. See OQ-2 for the full resolution and the cross-body limitations table for the planned v3.x path.
 
 ---
 
