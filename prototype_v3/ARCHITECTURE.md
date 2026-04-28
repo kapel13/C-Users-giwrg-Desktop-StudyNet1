@@ -1880,6 +1880,37 @@ Final result: `ax = 4 m/s²`, `F_contact = 8 N`. Multiple paths found (via body2
 
 The composite sees: `external = {fx1|p0|p1|b2 = 20}`, `Σm = 5` → `ax = 20/5 = 4`. Identical result. The composite does not care which body carries the external force — it sums all external forces across the component.
 
+##### Worked example — 3-body chain (no extra rules needed)
+
+```
+ParsedExercise:
+  body_timelines: [
+    {body=1, phases=["p0","p1"], regimes=[{(p0,p1): [contact, no_friction, constant_acceleration]}]},
+    {body=2, phases=["p0","p1"], regimes=[{(p0,p1): [contact, no_friction, constant_acceleration]}]},
+    {body=3, phases=["p0","p1"], regimes=[{(p0,p1): [contact, no_friction, constant_acceleration]}]},
+  ]
+  known: {F1|p0|p1|b1: 30, th_F1|p0|p1|b1: 0, m|b1: 2, m|b2: 3, m|b3: 5}
+  unknown: ax|p0|p1|b1
+  relations: [
+    RelationSpec(kind=same_ax, body_a=1, body_b=2, end_phase_a=p1, end_phase_b=p1),
+    RelationSpec(kind=same_ax, body_a=2, body_b=3, end_phase_a=p1, end_phase_b=p1),
+  ]
+  newton_third_law_pairs: [
+    NewtonThirdLawPair(segment=(p0,p1), body_a=1, force_index_a=2, body_b=2, force_index_b=1),  # 1↔2 contact
+    NewtonThirdLawPair(segment=(p0,p1), body_a=2, force_index_a=2, body_b=3, force_index_b=1),  # 2↔3 contact
+  ]
+```
+
+The connected-components algorithm in `composite_system_newton_rules` picks up `{1, 2, 3}` as a single component (transitive closure of N3 + same_ax edges). Forces 1↔2 and 2↔3 are classified internal (both endpoints in component); only `F1` on body 1 is external. The composite emits one Newton equation per shared axis:
+
+```
+fx1|b1 = (m|b1 + m|b2 + m|b3) · ax  →  30 = 10 · ax  →  ax = 3 m/s²
+```
+
+`same_ax` linking propagates `ax` to bodies 2 and 3. Per-body Newton then derives the contact forces: `fx1|b2 = (m|b2 + m|b3) · ax = 8·3 = 24` (contact force from 1 on 2 propels both 2 and 3); `fx1|b3 = m|b3 · ax = 5·3 = 15` (contact force from 2 on 3 propels only 3). N3 linking confirms `fx2|b1 = -24`, `fx2|b2 = -15` as cross-checks.
+
+**No new rules needed beyond the 2-body case.** The algorithm scales to any chain length — the connected-components graph just gets bigger. The only constraint is the `composite_system_newton` axis-frame check: every body in the component must share the same frame at the segment (all flat or all inclined). Mixed-frame chains hit `ConfigurationError` per CD-2.
+
 ---
 
 ##### Cross-body limitations (v3.0 out of scope)
@@ -2559,6 +2590,15 @@ application contract for the CLI and any UI:
 
 Contract version strings (`teacher_statement_ingestion.v1`, `teacher_statement_path_flow.v1`) stay unchanged — the removals above are not wire-breaking, because downstream consumers read `parsed_exercise` directly and never relied on `ExerciseCandidate`.
 
+**DTO invariants** (apply to every dataclass in `dto.py`):
+
+- **Immutable**: every DTO is a `@dataclass(frozen=True)`. No setter paths. Mutation requires `dataclasses.replace`.
+- **JSON round-trip safe**: every field is one of `str`, `int`, `float`, `bool`, `None`, `tuple` of the above, or another DTO. No `dict` with non-string keys, no `set`, no callables, no `datetime` (use ISO strings). The Pydantic `ParsedExercise` embedded inside `PathPreparation` round-trips via `model_dump()` / `model_validate()`.
+- **Versioned**: top-level result DTOs (`TeacherStatementIngestionResult`, `TeacherStatementPathFlowResult`) carry `contract_version: str`. Field add/remove/rename in the same DTO bumps the version (`teacher_statement_ingestion.v1` → `.v2`). Adding a new optional field with a default value is **not** a version bump (backward-compat); removing or renaming **is**.
+- **No solver internals**: DTOs surface application-level outcomes (codes, summaries, parsed exercise, issues). They do **not** carry `RuleVariant`, `SolverState`, `PathTree`'s internal fingerprints, or `GapReport`. Those are debug artifacts (CLI `--diagnostic-report` flag, see Stage 4).
+
+CI guard: `tests/architecture/test_dto_serializable.py` instantiates each DTO with synthetic data, runs `dataclasses.asdict` → `json.dumps` → `json.loads` → reconstruct via the DTO's `__init__`, asserts equality. Catches accidentally-introduced non-serializable fields (e.g. a `set`, a `datetime`, a `Callable`) before they leak into the wire format.
+
 ### `subject_modules/physics/engine/` — numeric and student-side stubs
 
 The `physics/engine/` directory holds three files, only one of which is on the v3 teacher-side hot path.
@@ -2767,6 +2807,22 @@ class ValidationError:
 
 **Retry loop** (see `ingest_statement` pseudocode): on any Stage 2 failure, the error catalogue entries are formatted as bullet points and re-prompted to the LLM at Step 2 ("`validation_feedback` block" prepended to the extraction prompt). Up to 3 attempts. On the first retry the original wrong payload is stashed; on success with ≥1 retry, the (wrong, correct) pair is auto-harvested into `correction_store` with `source="auto_harvest"` and `harvest_stage="stage_2_cross_reference"`. On final-retry failure, the pipeline returns `_guarded_result` with the error list flattened into `IngestionIssue(severity="error")` entries.
 
+**Feedback bullet format** (canonical):
+
+```
+[<code>] <field>: <message>
+  Suggested: <suggestion>
+```
+
+Example:
+
+```
+[unknown_phase_in_event] body_timelines[0].phase_events.apex_2: phase 'apex_2' is not in body 1's phases ['launch_0', 'apex_1', 'impact_2']
+  Suggested: use 'apex_1' (the only apex phase declared in this body's timeline)
+```
+
+The `code` is one of the 23 catalogue codes above. The `field` follows Pydantic's dotted-path convention. The `suggestion` is generated by the validator alongside the error — each Stage 2 check that emits a code also emits a fix hint based on the available context (e.g. "use the phase id you already declared", "remove the orphan force index"). Per-code suggestion templates live in `physics/domain/parsed_exercise.py::_SUGGESTION_TEMPLATES` (a `dict[str, Callable[[ValidationError], str]]`, one entry per code). Concrete Greek/English wording is implementation-time work; the **format and existence** are fixed by this contract.
+
 ### Stage 3 — Solve-time precondition check (diagnostic)
 
 Runs in `check_solve_preconditions(parsed_exercise) -> PreconditionReport` (function in `physics/domain/parsed_exercise.py`). Called from `ingest_statement` right before DTO composition, and optionally again at the entry to `generate_path_tree` (belt and braces — cheap).
@@ -2802,6 +2858,25 @@ Outcome:
 | `fallback` | `ok=False` blocking fields, partial solve possible | Yes | Yes |
 | `guarded` | Stage 1/2 unrecoverable failure or LLM provider error | No | Yes (cannot proceed) |
 
+**`_classify_outcome` decision rules** (canonical):
+
+```python
+def _classify_outcome(report: PreconditionReport) -> str:
+    # Stage 3 only sees ok=True or ok=False reports — Stage 1/2 unrecoverable
+    # failures bypass this function entirely and produce "guarded" upstream
+    # via _guarded_result(). The "guarded" code is therefore not produced here.
+    if not report.ok:
+        if report.blocking_fields:
+            return "fallback"   # ok=False with concrete blockers
+        return "weak"            # ok=False but no specific blockers
+    # ok=True branch
+    if report.warning_codes:
+        return "needs_review"   # valid extraction, suspicious flags
+    return "ready"               # clean
+```
+
+The four codes form a strict partition (mutually exclusive, exhaustive); `_classify_outcome` is total over its `PreconditionReport` input domain. `guarded` is produced only by `_guarded_result()` upstream, never by this function.
+
 The `needs_review` code is the explicit hook for the future teacher-UI workflow where a teacher confirms or edits the `ParsedExercise` before it is published to students. v3.0 emits it but does not yet implement the UI — the field is reserved so consumers can already filter on it.
 
 Rationale for not raising: in practice the LLM sometimes produces a subtly incomplete `ParsedExercise` that still yields a usable PathTree (e.g. the goal is formally unreachable but the BFS finds an adjacent equivalent quantity). A strict gate would lose those successes.
@@ -2819,6 +2894,27 @@ class GapReport:
     unfired_rule_families: tuple[str, ...]  # families with ≥1 variant whose needs were never all known
     suggested_missing_givens: tuple[str, ...]  # quantities that, if known, would unfreeze the nearest unfired rule
 ```
+
+**`suggested_missing_givens` algorithm**: a single backward pass over the rule library after the BFS terminates. For each unfired rule (`rule.needs ⊄ reachable_quantities`), compute the missing input set `rule.needs − reachable_quantities`. Group by rule family; for each family, the suggestion set is the **smallest** missing-input set across that family's variants — a 2-input variant missing one quantity beats a 4-input variant missing three. Output is the union of those smallest sets.
+
+```python
+def _suggested_missing_givens(
+    rules: tuple[RuleVariant, ...],
+    reachable: set[str],         # render() strings reached by BFS
+) -> tuple[str, ...]:
+    by_family: dict[str, list[set[str]]] = defaultdict(list)
+    for rule in rules:
+        needs_strs = {ref.render() for ref in rule.needs}
+        if needs_strs <= reachable:
+            continue   # already firable, not unfired
+        by_family[rule.family].append(needs_strs - reachable)
+    suggestions: set[str] = set()
+    for miss_lists in by_family.values():
+        suggestions |= min(miss_lists, key=len)
+    return tuple(sorted(suggestions))
+```
+
+The function deliberately does **not** prune by transitive goal-reachability — a full reverse-BFS from `goal` through `produces` would be precise but costly, and the consumer (gap-report renderer) can rank by surface heuristics (quantity name match against `goal`, segment proximity). The set is small in practice (≤ 5 entries for typical Greek high-school exercises) so over-reporting is harmless.
 
 When 0 paths were found, the report points at the gap: "`as_p1_p2` is unreachable; to produce it you would need `phi` or `gs_p1_p2`; the rule family `inclined_plane.newton_slope` never fired because `m` and one of `{fns_p1_p2, gs_p1_p2}` were missing."
 
@@ -3483,7 +3579,12 @@ For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures
 
 1. `<id>.statement.txt` — the Greek problem statement, verbatim.
 2. `<id>.parsed_exercise.json` — the expected `ParsedExercise` JSON (the Step 2 output the LLM should produce on this statement, by hand if necessary).
-3. `<id>.expected_paths.json` — `{"min_paths_per_strategy": {"newton": 2, "energy": 1, ...}, "must_contain_rule_families": [...], "must_not_contain_rule_families": [...]}`.
+3. `<id>.expected_paths.json` — JSON object with the following fields:
+   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in the dict.
+   - `must_contain_rule_families: list[str]` — every family ID listed here must appear in at least one `PathStep` across the produced PathTree. Catches "the BFS reached the goal but skipped the architectural decision under test" regressions (e.g. a fixture that exists to test `inclined_plane.gravity_decomposition` must not pass if no path used that family).
+   - `must_not_contain_rule_families: list[str]` — no family ID listed here may appear in any `PathStep`. Catches "v2 shortcut crept back in" regressions, e.g. `["rough_surface.constraint_normal_horizontal", "rough_surface.constraint_horizontal_net_force"]` for any flat-surface fixture.
+   - `expected_goal_value: float` — the numerical answer the BFS must produce for the goal quantity, taken from any path's final `produced_value`. Pinned with a tolerance so the fixture catches sign-convention bugs that `min_paths_per_strategy` cannot (a fixture that produces `+24.5` when the answer is `-24.5` would otherwise pass silently). Sign matters — for free-fall `vy_impact` the value is negative.
+   - `tolerance: float` (default `1e-3`) — absolute tolerance for `expected_goal_value` comparison. Override per-fixture only when numerical instability is unavoidable (e.g. an exercise that derives the goal through a long chain with intermediate divisions).
 
 The 6 exercises (minimum coverage):
 
