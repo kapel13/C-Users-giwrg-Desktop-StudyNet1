@@ -3393,14 +3393,14 @@ class BootstrapSettings:
 
 `llm_provider` and `llm_model` are fully decoupled from the solver — they are only used by `container.py` when instantiating the `LLMAdapter`. The solver and physics domain never see them.
 
-**`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`):
+**`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`). Authoritative definition is in the `path_discovery/engines/numerical_bfs/` section above (lines ~395-405); reproduced here for the bootstrap reader:
 
 ```python
-@dataclass
+@dataclass(frozen=True)
 class DiscoveryConfig:
-    max_depth: int = 20
+    max_depth: int = 10
     max_paths: int = 200            # initial estimate; calibrated against acceptance fixtures
-    max_queue_size: int = 10_000
+    max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
 ```
 
 **`max_paths` calibration note**: 200 is set based on empirical path-count estimates per exercise complexity — single-body kinematic problems land at 5-15 paths, single-body inclined-with-energy at 30-60, two-body composite-with-all-strategies at 80-150, and compound multi-segment multi-body at 100-250. A 200 ceiling covers realistic Greek high-school exercises with headroom for outliers; the `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits it. The number is a default — not a contract. Acceptance fixtures (RQ-11) calibrate it during the implementation cycle; bumps are local changes to one default.
