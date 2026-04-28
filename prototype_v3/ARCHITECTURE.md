@@ -6,6 +6,7 @@
 2. **Event-driven constraints** — a scenario is described by *what happens at each phase checkpoint* and *what physics regime applies between phases*, not by a hardcoded list of rule families per scenario id.
 3. **Self-contained exercise representation** — the LLM output is a `ParsedExercise` that fully describes the problem. No registry lookup needed at solve time.
 4. **Per-segment rule gating** — rule families are activated per segment, not globally across the whole exercise. This eliminates a known correctness bug in v2 where a `no_friction` tag on one segment excluded friction families from all other segments.
+5. **Strict layer responsibilities** — the solver produces physics rigorously and does not carry student-style shortcuts. Granularity normalization (collapsing N atomic BFS steps to 1 student step) and symbol equivalence (`v ↔ vy/vm/vs` depending on context) are responsibilities of the recognizer/matcher layer (deferred student-side modules), never of the solver. The atomic-decomposition principle in `energy_laws.py` (RQ-5) and the absence of `n=w`/`fnx=fx−f` shortcuts (RQ-4) are direct consequences of this rule.
 
 ---
 
