@@ -2673,6 +2673,25 @@ The canonical family list above lives in this architecture document for design-d
 - `families.md` is *operational data* — it changes when curriculum mapping evolves, when Greek terminology is refined, when a family graduates from `reserved` to `active`. These changes happen at a different cadence and by different reviewers (curriculum SMEs vs architects).
 - The file is consumable by tooling. The teacher UI can read `families.md` directly to populate filter dropdowns; the gap-report renderer can pull the Greek name when explaining why a path is missing.
 
+**Format**: the per-family record is **YAML** (one document per family, separated by `---`), not free-form Markdown. Despite the `.md` filename (kept for reviewer familiarity and to render acceptably in GitHub), the actual content is a YAML stream wrapped in a single fenced block, parseable by `yaml.safe_load_all`. Rationale: the matcher, teacher UI, and gap-report renderer all consume this file programmatically. A Markdown table or `**bold**` field labels would force every consumer to ship its own ad-hoc parser, with each one diverging on edge cases (escaped quotes, multi-line descriptions, Greek text). YAML supports comments (curriculum SMEs annotate without breaking parsers), multi-line strings (the «Φυσική περιγραφή» field is occasionally 2-3 sentences), and round-trips cleanly through `ruamel.yaml` for tooling that needs to preserve formatting on edits. Schema example:
+
+```yaml
+- id: inclined_plane.slope_force_sum
+  greek_name: Άθροισμα δυνάμεων κατά μήκος του κεκλιμένου
+  description: >
+    Net force along the slope is the algebraic sum of slope-aligned gravity,
+    friction (signed), and slope components of external forces.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active                  # active | reserved | deprecated
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::slope_force_sum_rules
+---
+- id: energy.work_energy_theorem
+  ...
+```
+
+The `defined_in` field is `<file>::<generator_function>` so a reader can jump directly to the rule generator (one file holds many families). A small CI test (`tests/architecture/test_families_md.py`) validates that every family ID emitted at runtime by `all_rules_for_exercise()` across the acceptance fixtures has a corresponding entry in `families.md`, and conversely that no `active` entry references a non-existent generator.
+
 **Authoritative source rule**: when this architecture document and `families.md` disagree on a family ID's meaning or naming, **the architecture document wins** for v3.0 (since it predates the operational artifact). After v3.0 ships, the relationship inverts: `families.md` becomes authoritative for runtime and this document becomes historical record. Until then, every PR that adds or renames a family must update both files in the same commit.
 
 ---
@@ -3681,3 +3700,120 @@ Detects connected components of 2+ bodies linked by BOTH a `NewtonThirdLawPair` 
 ### CD-5: Scope
 
 v3.0 covers: collinear contact chains, rigid moving units, rope tension (collinear only). Out of scope: Atwood/pulley (direction change across pulley), spring-coupled systems, incline ↔ flat cross-frame interactions. 3-body+ chains are automatically supported by the connected-components algorithm — no extra work.
+
+---
+
+## Teacher → Matcher Contract (forward-compat)
+
+This section documents the contract between the v3.0 teacher-side pipeline (which produces a `PathTree` per exercise) and the future student-side matcher (out of scope for v3.0; will be redesigned from scratch — see RQ-6). The contract is recorded **now**, not later, because two architectural decisions on the teacher side depend on it: what `PathTree` carries (and what stays out), and which artefacts the teacher pipeline must persist or expose. Without this contract pinned down, the teacher side could ship a `PathTree` shape that locks the matcher into an impossible design, and the matcher cycle would have to either re-architect the teacher or carry a migration burden.
+
+### Context — the "off-goal valid step" requirement
+
+The system goal explicitly accepts student steps that are physically valid but do **not** advance toward the stated unknown: a student who applies a correct kinematic identity at an intermediate phase, even one that produces a quantity not on any goal-reaching path, must not be marked wrong. Concretely: in a constant-acceleration exercise that asks for `dx`, a student who first writes `v = v₀ + a·dt` (deriving `v`, which the goal does not need) is doing legitimate physics. The current `PathTree` is **goal-directed** — `discover_paths` records a path only when `state.has(goal)`. Side branches that fire valid rules but never reach the goal are pruned by `max_depth` / `max_paths` budget management. A tree-only matcher would therefore see the student's step as "not in any teacher path" and incorrectly flag it as off-path.
+
+Three options were considered:
+
+| Option | Verdict |
+|---|---|
+| **Goal-directed tree only** (current shape) | Rejected. Cannot validate physically valid off-goal moves — silently breaks the system's stated acceptance criterion. |
+| **Full reachability tree** (BFS continues past goal hits, captures every reachable rule firing) | Rejected. Branching factor explodes — every state can fire dozens of rules — and `max_paths` / `max_queue_size` budgets become meaningless. The reachability tree is essentially the rule-firing closure of the initial state, which is not bounded by goal reachability and grows combinatorially with segment count. Memory and persistence costs are prohibitive. |
+| **Hybrid** | **Adopted.** Tree stays goal-directed (cheap, bounded, already implemented). Matcher uses tree as a fast oracle for happy-path matching, then falls back to **single-rule on-demand validation** for steps that don't appear in the tree. The fallback is cheap (one rule fire), captures every valid off-goal move, and does not bloat the tree. |
+
+### The TeacherOracle bundle
+
+The matcher consumes **two** artefacts per exercise, not one:
+
+```python
+@dataclass(frozen=True)
+class TeacherOracle:
+    path_tree: PathTree                    # goal-directed; for fast happy-path matching
+    rule_library: tuple[RuleVariant, ...]  # full rule set; for off-tree single-rule validation
+```
+
+`rule_library` is exactly the output of `all_rules_for_exercise(exercise)` — the same tuple that feeds the BFS. No new generator, no separate computation, no parallel rule registry. The teacher-side promise is simply: "the matcher gets the same rule set the BFS got." Persistence policy below.
+
+### Matcher algorithm (sketch — full design deferred to student-side cycle)
+
+Per parsed student step (the recognizer has already produced a candidate `(variant_id, bindings, expected_value)` triple — recognizer contract is separate):
+
+```
+1. Tree match
+   For each path P in path_tree.paths:
+     For each PathStep S in P.steps:
+       if S.variant_id == student.variant_id
+          and S.produced_value ≈ student.expected_value (within tolerance):
+         → MATCHED  (the student is on a known good path; record P as the
+                    "closest" path and continue from S)
+
+2. Off-tree fallback (only when no tree match found, OR when path_tree.paths_saturated)
+   a. Build accumulated_state: SolverState by replaying preceding accepted student steps
+      (each accepted step has a known variant_id whose produced QuantityRef and
+      produced_value can be folded into state).
+   b. Look up the candidate rule:  rule = next(r for r in rule_library if r.id == student.variant_id)
+        miss → UNRECOGNIZED  (the recognizer matched something that isn't in the library —
+                              recognizer bug, surfaces as a hard error to the recognizer cycle)
+   c. Precondition check: rule.needs ⊆ accumulated_state
+        miss → INAPPROPRIATE  (the formula does not apply at this point — the student
+                               wrote a correct rule but its prerequisites are not yet derived)
+   d. Numerical fire:  produced = rule.compute_fn(**student.bindings)
+        produced is finite, value ≈ student.expected_value  → VALID_OFF_GOAL ✓
+        produced is finite, value ≠ student.expected_value  → ARITHMETIC_ERROR
+                                                              (right reasoning, wrong number)
+        compute_fn raised, or produced non-finite           → INAPPROPRIATE
+                                                              (rule fires but math degenerate —
+                                                               typically division by an unknown
+                                                               that bound to zero)
+```
+
+The fallback path is what carries the "off-goal valid step" semantics. Every legitimate physics step a student writes corresponds to one rule fire (or, for student shortcuts, a future tagged shortcut rule — see "Forward-compat: student shortcuts" below). The matcher does not need to enumerate side-branch paths in advance; it validates them lazily, one rule at a time, only for steps the student actually wrote.
+
+### Persistence policy — `rule_library` is recomputed, not stored
+
+Two persistence shapes were considered:
+
+- **Persist rules**: store `rule_library` alongside `PathTree` in the database as a serialized blob. Pros: matcher reads atomically. Cons: doubles storage; rules become stale if a future deploy adds a new family (e.g. v3.1 ships a new energy rule), since persisted oracles still reflect the old rule set even though the `ParsedExercise` is unchanged. A migration job would have to re-run all stored exercises to refresh.
+- **Recompute on demand**: store `ParsedExercise` (already persisted as the canonical exercise representation) and call `all_rules_for_exercise(exercise)` whenever the matcher needs the bundle. Pros: free; auto-refreshes when the family set evolves; no schema migration on rule changes. Cons: small CPU cost per matcher session.
+
+**Decision: recompute on demand.** Rule generation is pure Python over a small `ParsedExercise` (no I/O, no LLM); the cost is dominated by Python overhead and is negligible against the matcher's other work. The staleness avoidance is a real benefit — when v3.x adds a new rule family, every existing exercise immediately participates without a backfill job. The matcher constructs the `TeacherOracle` lazily:
+
+```python
+def load_oracle(exercise: ParsedExercise, path_tree: PathTree) -> TeacherOracle:
+    return TeacherOracle(
+        path_tree=path_tree,
+        rule_library=all_rules_for_exercise(exercise),
+    )
+```
+
+Cache lifetime is per-matcher-session — once a student starts working on an exercise, the same oracle instance is reused across their step submissions.
+
+### Implications for v3.0 (teacher side) — what this contract pins down NOW
+
+These follow directly from the contract; recording them keeps the teacher side honest and prevents silent drift:
+
+1. **`PathTree` stays goal-directed.** No change to `discover_paths`. The BFS terminates per the existing `max_paths` / queue-empty / `max_depth` conditions; no extension to capture side branches, no second pass after goal hit. The rejection of the "full reachability tree" option above is binding for v3.0.
+
+2. **`PathTree.paths_saturated` is load-bearing for matcher correctness.** When `paths_saturated=True`, the matcher **must** run the off-tree fallback even for steps that *appear* to match the tree, because the tree is incomplete and a "matching" step might be in the unexplored remainder under a different (more correct) classification. A naive tree-only matcher would silently misclassify saturated cases. The flag is already specified (line ~433); this contract pins down its operational semantics rather than leaving them to matcher implementer discretion.
+
+3. **`PathStep.tags` propagation must be preserved engine-side, even though v3.0 emits no tags.** The forward-compat tagging field (line ~162-173, ~419) is the channel through which the future matcher classifies matches as `textbook_form`, `student_shortcut`, `skill:*`, etc. v3.0 emits `tags=()` from every generator, but the engine-level propagation contract (`PathStep` copies `RuleVariant.tags` verbatim, no transformation, no filtering) is mandatory now — retrofitting it later would touch every persisted PathTree. This contract makes the propagation requirement explicit instead of leaving it as an inferred property of the field's existence.
+
+4. **`all_rules_for_exercise(exercise)` becomes public API.** It was previously documented as the BFS feeder; this contract elevates it to a stable public entry point consumed by both the BFS and the future matcher. Signature changes require a contract version bump. The function lives in `subject_modules/physics/domain/skill_rules.py` and is accessible via the package's public namespace.
+
+5. **`families.md` is required for matcher feedback rendering, not optional.** The matcher classifies steps as `MATCHED` / `VALID_OFF_GOAL` / `INAPPROPRIATE` / `ARITHMETIC_ERROR` / `UNRECOGNIZED`, but rendering Greek feedback ("Δεν εφάρμοσες σωστά την οικογένεια Χ") requires the Greek family names. The `families.md` companion artifact (Companion artifact section, ~line 2656) is a **hard dependency** of the matcher cycle. It is listed there as forward-compat infrastructure; this contract makes the dependency explicit so the operational artifact is not deprioritized.
+
+### Forward-compat: student shortcuts
+
+The atomic-decomposition principle (RQ-5) keeps the solver's rule library "honest" — no `Ek = ½·m·vy²` shortcut for free fall, no `n = w` shortcut for flat surfaces, no `dx = ½·a·t²` collapse when `v₀ = 0`. But students *do* write shortcuts, and a high-quality matcher must accept them. Three resolutions are possible, all matcher-side; listed here so v3.0 doesn't accidentally close the door on any:
+
+- **Tagged shortcut rules** (most likely): the student-side phase adds rule variants tagged `student_shortcut` that collapse a multi-step atomic chain into a single rule fire. They are **not** added to `all_rules_for_exercise()` — the BFS's rule library stays atomic — but they are added to a parallel matcher-only library that the off-tree fallback consults *after* trying the atomic library. The `tags` field on `RuleVariant` is precisely the infrastructure that makes this clean.
+- **Chain recognition**: the matcher detects that a student step corresponds to a *chain* of atomic rules in the existing library, fires them in sequence with a single binding, validates the cumulative result. More flexible (no shortcut maintenance), more complex (recognizer must produce chain-aware output).
+- **Hybrid (recognizer-driven)**: explicit shortcut rules for the common ~20 textbook forms, chain recognition for the long tail.
+
+This decision is **deferred** to the student-side cycle. It does not affect any v3.0 contract — the forward-compat hooks (`tags` field on `RuleVariant` and `PathStep`, separate matcher library, recompute-on-demand persistence) are sufficient for any of the three resolutions to be implemented later without touching the teacher pipeline.
+
+### What is NOT in this contract
+
+- The **recognizer** (Greek text → `(variant_id, bindings, expected_value)`) is a separate problem with its own contract; this section assumes it produces a candidate triple and treats `UNRECOGNIZED` as a recognizer-side concern. Recognizer architecture is part of the student-side cycle.
+- **Feedback message generation** (Greek explanations of why a step is wrong, suggested corrections, hint laddering) is downstream of classification and depends on `families.md` plus per-classification message templates. Out of scope for this contract — defined when the matcher is built.
+- **Multi-step "skill" classifications** (e.g. `skill:newton_2_x_axis` covering a 3-step chain that the curriculum treats as one taught skill) are encoded in `PathStep.tags` and consumed by graders, not by the matcher per se. The matcher passes tags through; graders interpret.
+- **Partial-credit scoring** (how many steps wrong before the answer is "wrong overall", how to weight `VALID_OFF_GOAL` vs `MATCHED` in a final grade) is pedagogical policy, not a matcher concern.
+- **v3.0 does not implement the matcher.** This section documents the contract the v3.0 teacher pipeline **must satisfy** so the matcher can be implemented later without re-architecting the teacher side.
