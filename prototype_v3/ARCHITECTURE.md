@@ -79,7 +79,7 @@ prototype_v3/
 │   │       ├── correction_store.py    ← physics wrapper: CorrectionExample, build_lookup_key(), query()
 │   │       └── application/
 │   │           └── use_cases/
-│   └── math/                      ← placeholder
+│   └── math/                      ← out of scope (no v3.x plan)
 │
 ├── bootstrap/
 ├── student_input_parser/
@@ -2425,6 +2425,8 @@ class CorrectionExample:
 
 **Persistence ordering**: writes are atomic (write to `corrections.json.tmp`, `os.replace`). The file is UTF-8, 2-space indented, with `ensure_ascii=False` so Greek statements stay readable in PRs.
 
+**v2 corrections — discarded, not migrated.** The v3 `corrections.json` starts **empty**. Any corrections accumulated in v2 (whether from ad-hoc `correction_store.py` entries or any other channel) are **not** ported. Rationale: v2's correction format is coupled to `scenario_id` lookup keys and ambiguous symbol normalisation that no longer exists in v3 (see RQ-1, RQ-13, OQ-5). Migrating them would require translating each v2 correction into the v3 `(statement, regime_tags, phase_counts, phase_events)` schema — a per-entry manual exercise that is not worth the effort given the v2 store's small size and the fact that v3 auto-harvest will repopulate the store organically as Stage 2 retries succeed. Cost of discarding: a few weeks of slightly-less-helpful corrections during early v3 deployment until auto-harvest catches up. Cost of migrating: SME translation work that produces lower-quality entries than auto-harvest will. Discard wins.
+
 #### `ingest_statement` use case — orchestration
 
 ```python
@@ -2620,7 +2622,9 @@ Both student-side stubs are kept as placeholders so the v3 directory tree mirror
 
 ### `subject_modules/math/`
 
-Empty placeholder. Future math module would provide its own `domain/` with math rules and `ingestion/` with a math-specific prompt builder. It would reuse `shared_kernel` types and `path_discovery/engines/` directly.
+**Out of scope. No v3.x plan.** The directory exists in the tree purely as a structural reminder that the architecture is multi-subject by design (path_discovery and llm_core have zero physics imports — see Dependency Graph). It is **not** a roadmap commitment. A math (or any non-physics) subject module is a real design exercise that has not been undertaken: identifying which `shared_kernel` types are genuinely subject-agnostic vs which carry hidden physics assumptions (e.g. is `RuleVariant.compute_fn: Callable[..., float]` general enough for symbolic-algebra rules that would naturally produce expressions, not floats?), what the math equivalent of `ParsedExercise` looks like, what events/regimes mean for a non-physics domain. None of that is decided. Adding any actual math content here without doing that design work first would lock the v3 architecture into shapes that may not generalize.
+
+If a future cycle picks up math (or any other subject), it starts with a `Subject Protocol` design doc, a tiny end-to-end fixture, and a re-evaluation of `shared_kernel` boundaries — not by filling this directory.
 
 ---
 
@@ -3702,6 +3706,19 @@ def _precompute_correction_key(statement: str) -> frozenset[str]:
 
 **Placement rationale**: injecting as a standalone `user_msg` before the problem statement (not inside the system prompt) keeps the system prompt static and cacheable across requests — important for API cost optimization. Dynamic content (corrections, which change per-problem) always goes in the user turn.
 
+**Why keyword findings are NOT passed to the LLM as direct hints** (considered, rejected):
+
+A natural-looking extension of `_precompute_correction_key` is to feed the derived tag set straight into the Step 1 prompt as a hypothesis ("this exercise looks like it involves: `inclined_plane`, `rough_surface`, `sliding_down` — start your reasoning from there"). This was considered and **rejected**. The keyword scan is used **exclusively** for correction-store lookup; its output never reaches the LLM directly. Four reasons:
+
+1. **Anchor bias.** LLMs latch onto suggested classifications. If the keyword scan suggests `free_flight` for an exercise that says «οριζόντια ρίψη με ταχύτητα 5m/s» (which is `projectile_launch`, not `free_flight`), the LLM is more likely to ignore the «οριζόντια» qualifier because it has already been handed an answer. Without the hint, the LLM reads the full statement and gets it right.
+2. **Polysemy.** «ρίψη» can mean `projectile_launch` or `free_flight`. «εκτοξεύεται» can mean either, plus simple initial velocity on flat. The keyword matcher picks one; the LLM, seeing it, may stop searching for alternatives.
+3. **False positives propagate.** Statements like «λείο τμήμα στην αρχή, τραχύ μετά» activate both `no_friction` and `rough_surface` keywords. As a hint, this would suggest "both tags everywhere" — wrong; the correct extraction is per-segment. The keyword scan is shallow; pushing its findings to the LLM amplifies its shallowness.
+4. **Reduced LLM autonomy.** Step 1 (CoT) exists so the LLM does physics reasoning from the raw statement (design goal #2). Hand-feeding tags shifts work back to a brittle keyword matcher and undermines the structural-reasoning purpose of the CoT call.
+
+The correction-lookup channel is **immune** to these risks because the keyword set selects past *examples*, not present *classifications*. Examples teach by analogy ("here's how the LLM erred on a similar exercise, here's the fix"); classifications anchor by suggestion. False positives in the lookup just mean a few irrelevant correction examples appear in the prompt — annoying, not biasing. The LLM is free to disregard examples that don't match the current exercise; it is much less free to disregard a tag list it has been told represents the exercise.
+
+This decision survives revisiting only if real-world Stage 2 retries fail systematically for reasons that a keyword-derived hint would have prevented — and even then, a safer middle path exists (frame keyword findings as **observations** not conclusions, only on the 3rd retry where Step 1 is re-run with structural feedback per RQ-16). Premature; not in v3.0.
+
 ---
 
 ### RQ-16: Stage 2 retry escalation strategy — RESOLVED
@@ -3930,3 +3947,47 @@ This decision is **deferred** to the student-side cycle. It does not affect any 
 - **Multi-step "skill" classifications** (e.g. `skill:newton_2_x_axis` covering a 3-step chain that the curriculum treats as one taught skill) are encoded in `PathStep.tags` and consumed by graders, not by the matcher per se. The matcher passes tags through; graders interpret.
 - **Partial-credit scoring** (how many steps wrong before the answer is "wrong overall", how to weight `VALID_OFF_GOAL` vs `MATCHED` in a final grade) is pedagogical policy, not a matcher concern.
 - **v3.0 does not implement the matcher.** This section documents the contract the v3.0 teacher pipeline **must satisfy** so the matcher can be implemented later without re-architecting the teacher side.
+
+---
+
+## Deferred Features (post-v3.0)
+
+Items recorded as conscious deferrals — not implementation gaps. Each has a clear future-work shape; none blocks v3.0 shipping. Listed here so they don't get re-discovered as "open questions" on every architecture re-read.
+
+### DF-1: Stage 2 error message strings (×23)
+
+**What**: per-error-code Greek/English `message` and `suggestion` templates for the `_SUGGESTION_TEMPLATES` dict in `physics/domain/parsed_exercise.py`. The **format** is contractually fixed (Stage 2 section, "Feedback bullet format"); the **content** — the actual phrasing for each of the 23 catalogue codes (`unknown_phase_in_event`, `timeline_gap`, `tag_coherence_*`, `frame_mismatch_in_relation`, etc.) — is open.
+
+**Why deferred**: linguistic work, not architectural. Each template needs nuance (helpful without giving away the answer; bilingual where the LLM-facing text is English and student-facing text is Greek). Best done by someone who has read enough Stage 2 retry logs to know which phrasings actually unblock the LLM.
+
+**Cost when picked up**: ~1 day for someone fluent in both the architecture and Greek physics terminology. ~46 strings (23 × 2).
+
+**When to do**: after the first batch of Stage 2 retries hits production data. The retry logs will show which codes fire most often and which phrasings the LLM responds to best — without that data, templates written upfront are guesses.
+
+### DF-2: Greek keyword → tag map for `_precompute_correction_key` (×50–80 entries)
+
+**What**: exhaustive map of Greek surface phrases to regime tags, used by `_precompute_correction_key(statement)` to build the lookup key for the correction store (see RQ-15). The current map is partial (~10 entries, ends in `# ... etc.`).
+
+**Why deferred**: SME work. The shape is decided (the map is `dict[str, str]`, value is one of 13 known regime tags), but the entries require physics-curriculum judgment: which Greek paraphrases of "rough surface" should match `rough_surface` (obvious: «τραχύ», «τριβή»; less obvious: «επιφάνεια με τριβή», «μη λεία»); which «ρίψη» variants are `projectile_launch` vs `free_flight` (context-dependent — handled by polysemy-tolerant entries that match both); whether implicit-direction phrases like «αφήνεται από ηρεμία στο κεκλιμένο» should infer `sliding_down` (judgment call: yes if precision matters, no if precision is left to the LLM in CoT).
+
+**Cost when picked up**: ~1–2 days SME work. ~50–80 entries with judgment per entry.
+
+**When to do**: after the first ~50 real-world exercises have been ingested. Real statements reveal which phrasings actually appear; a map written upfront over-fits to imagined statements.
+
+**Risk if delayed**: the correction store accumulates auto-harvested entries but `query_by_text` (Jaccard fallback) is less precise than `query(exercise)` with a good keyword key. Concretely: corrections fire less often, the LLM repeats more mistakes, Stage 2 retry rate stays higher than necessary. Annoying, not blocking.
+
+### DF-3: `corrections.json` future schema versioning policy
+
+**What**: when the JSON schema of `corrections.json` evolves in a future v3.x (e.g. add a `confidence: float` field, rename `harvest_stage` → `harvested_in_stage`), how do existing entries migrate?
+
+**Why deferred**: small strategic decision, not needed until the first schema change actually happens. Three options:
+
+1. **Sequential `schema_version: int` + migrate-on-load**. Loader has a chain of small `_migrate_v1_to_v2`, `_migrate_v2_to_v3` functions. Atomic field-level transforms. Simple.
+2. **Semver `schema_version: "1.2.0"`**. Major bump = breaking, minor = additive, patch = bug-fix. Heavier ceremony; useful if the schema branches (rare for an internal artifact).
+3. **No version, soft migration**. Loader fills missing fields with defaults; renamed fields read both old and new names for one release. Lowest ceremony; silent migrations are risky if the SME doesn't realise their old corrections are now interpreted differently.
+
+**Recommendation**: Option 1 (sequential + migrate-on-load) when first needed. Cheapest, most explicit, most reviewable in PRs.
+
+**When to do**: at the moment of the first schema change, not before. Picking now is premature optimisation; the first schema change will reveal which option fits the actual delta best.
+
+---
