@@ -2413,6 +2413,25 @@ def ingest_statement(
     attempts = max_validation_retries if extraction_payload is None else 1
 
     for attempt_index in range(attempts):
+        # Tiered retry escalation (RQ-16): on the last attempt, re-run Step 1 (CoT)
+        # with the validation feedback so a structurally wrong CoT can be re-reasoned
+        # rather than band-aid patched at Step 2. Earlier attempts use the original
+        # CoT — many Stage 2 errors are surface-level and re-running Step 2 alone
+        # is enough.
+        if (attempt_index > 0
+                and attempt_index == attempts - 1
+                and extraction_payload is None
+                and not skip_cot
+                and retry_feedback):
+            cot_messages = build_cot_prompt(
+                statement_text,
+                corrections=corrections,
+                structural_feedback=retry_feedback,
+            )
+            cot_reasoning = llm_adapter.parse_structured(
+                cot_messages, CotReasoningModel,
+            ).reasoning
+
         if extraction_payload is None:
             extraction_messages = build_extraction_prompt(
                 statement_text, cot_reasoning,
@@ -2493,7 +2512,13 @@ def ingest_statement(
 
 **Cached/fixture mode (`skip_cot=True`, `extraction_payload != None`)**: Step 1 is bypassed and `cot_reasoning` stays empty on the snapshot. Step 2 runs exactly once — no retry loop, because the fixture is what it is; failures surface as a `_guarded_result`. This is the test-suite hot path — deterministic, zero LLM cost.
 
-**Stage 2 retry loop** (live mode only): when `validate_parsed_exercise` returns cross-reference errors, the error messages are folded into a `validation_feedback` block prepended to the Step 2 prompt on retry ("On your previous attempt you referenced phase p3 which is not in the phases list. Please fix."). Up to `max_validation_retries=3` attempts. See the "Validation strategy" section below for the full stage layout and the error catalogue that drives the feedback format.
+**Stage 2 retry loop — tiered escalation** (live mode only, RQ-16): when `validate_parsed_exercise` returns cross-reference errors, the error messages are folded into a `validation_feedback` block prepended to the Step 2 prompt on retry ("On your previous attempt you referenced phase p3 which is not in the phases list. Please fix."). The retry schedule across `max_validation_retries=3` attempts is:
+
+- **Attempt 1** (initial): Step 1 (CoT) + Step 2 with the original `cot_reasoning`. No validation feedback yet.
+- **Attempt 2** (1st retry): Step 2 only, with `validation_feedback`. Original CoT preserved. Catches surface-level errors (typos in regime entries, wrong force indices, key normalization mistakes) without paying for a second CoT call.
+- **Attempt 3** (2nd retry, last): **re-runs Step 1** with the validation feedback as `structural_feedback` parameter on `build_cot_prompt`, then Step 2 from the new CoT. Catches structural CoT mistakes (timeline gaps, frame mismatches, regime/event coherence errors) that no amount of Step 2 feedback alone can fix because the underlying reasoning is wrong.
+
+Cost profile: most successful extractions land at attempt 1. Most retries clear at attempt 2. The Step 1 re-run only fires in the rare case both attempts 1 and 2 failed — bounded extra cost, surgical when needed. See the "Validation strategy" section below for the full stage layout and the error catalogue that drives the feedback format.
 
 #### Application layer — ingestion orchestrators
 
@@ -3541,6 +3566,56 @@ def _precompute_correction_key(statement: str) -> frozenset[str]:
 ```
 
 **Placement rationale**: injecting as a standalone `user_msg` before the problem statement (not inside the system prompt) keeps the system prompt static and cacheable across requests — important for API cost optimization. Dynamic content (corrections, which change per-problem) always goes in the user turn.
+
+---
+
+### RQ-16: Stage 2 retry escalation strategy — RESOLVED
+
+**Problem identified**: the original `ingest_statement` retry loop re-ran **Step 2 only** with `validation_feedback`, keeping the Step 1 CoT fixed across all attempts. This works for surface-level errors (regime entry typos, force index typos, key normalization) but fails for **structural CoT mistakes**: when the LLM misread the problem in Step 1 (e.g. invented a phase that doesn't exist, chose the wrong frame for a body, claimed two distinct inclines for a single body), Step 2 retries with the same wrong CoT either reproduce the same error or produce band-aid fixes that don't reflect the underlying physics.
+
+The Stage 2 error catalogue mixes both kinds:
+
+| Error code | Likely source |
+|---|---|
+| `unknown_force_index_in_n3_pair` | Step 2 (typo in index) |
+| `unknown_phase_in_event` (well-formed phase list, mistyped event ref) | Step 2 |
+| `timeline_gap` | Step 1 (failed to identify intermediate phase) |
+| `frame_mismatch_in_relation` | Step 1 (didn't realize bodies are in different frames) |
+| `tag_coherence_inclined_free_flight` | Step 1 (misread what body does in segment) |
+| `same_phi_requires_unique_incline` | Step 1 (extracted multiple inclines for one body) |
+| `unknown_phase_in_regime` | Either |
+
+**Decision**: tiered escalation instead of straight Step 2 loop.
+
+```
+Attempt 1 (initial):
+  Step 1 (CoT) → Step 2 (structured)
+  → If Stage 2 errors: retry
+
+Attempt 2 (1st retry):
+  Step 2 only with validation_feedback (original CoT preserved)
+  → Catches surface-level errors cheaply
+  → If Stage 2 errors: retry
+
+Attempt 3 (last retry):
+  Step 1 with structural_feedback parameter → Step 2 with validation_feedback
+  → Catches structural CoT mistakes by re-reasoning from scratch
+  → If Stage 2 errors: _guarded_result
+```
+
+The total attempt budget stays at `max_validation_retries=3`. Only the rare case that hits attempt 3 pays for an extra Step 1 call — most retries clear at attempt 2.
+
+**Implementation**:
+- `build_cot_prompt(statement_text, *, corrections, structural_feedback=None)` — new optional `structural_feedback` parameter. When provided, prepends a `user_msg` to the CoT prompt explaining: «Στην προηγούμενη ερμηνεία σου του προβλήματος εντοπίστηκαν τα ακόλουθα structural inconsistencies. Σκέψου ξανά τη δομή της άσκησης από την αρχή.» followed by the formatted feedback bullet list.
+- The `corrections` parameter still supplies the keyword-matched correction examples per RQ-15. On the Step 1 re-run, both `corrections` and `structural_feedback` are passed — the LLM gets prior-misreading hints **and** specific feedback on what just went wrong.
+- The new CoT **replaces** the original `cot_reasoning` for the final Step 2 call. No accumulation of contradictory reasoning traces.
+- `skip_cot=True` (cached/fixture mode) bypasses both retry strategies — the fixture is what it is, single attempt only.
+
+**Why not always re-run Step 1**: 95%+ of extractions either succeed at attempt 1 or recover at attempt 2 with cheap Step 2 feedback. Re-running Step 1 every retry doubles cost for negligible benefit, and risks the second CoT diverging in new ways from a previously-mostly-correct first pass.
+
+**Why not error-class-based routing** (Step-1-fixable vs Step-2-fixable): several error codes are genuinely ambiguous (`unknown_phase_in_regime` could be either). A static classifier would mis-route edge cases. The tiered approach lets the LLM's response itself prove which level the fix needs — if Step 2 retry clears, surface error; if not, the deeper CoT pass takes over.
+
+**Auto-harvest interaction**: the `correction_store.harvest()` call in `ingest_statement` runs after the loop succeeds, with `original_wrong_payload` captured at attempt 1. Whether the success came at attempt 2 (Step 2 retry) or attempt 3 (Step 1 re-run), the recorded correction example pairs the **original wrong extraction** with the **final correct extraction** — giving the correction store a useful (wrong, correct) pair for similar future statements regardless of which retry tier produced the fix.
 
 ---
 
