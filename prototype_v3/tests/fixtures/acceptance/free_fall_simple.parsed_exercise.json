@@ -1,0 +1,29 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["drop_0", "impact_1"],
+      "phase_events": {
+        "drop_0": "FREE_FALL_DROP",
+        "impact_1": "GROUND_IMPACT"
+      },
+      "segment_regimes": [
+        {
+          "from_phase": "drop_0",
+          "to_phase": "impact_1",
+          "tags": ["free_flight", "constant_acceleration"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "y|drop_0|b1": 30,
+    "vx|drop_0|b1": 0
+  },
+  "unknown": "vy|impact_1|b1",
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}
