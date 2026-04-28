@@ -134,7 +134,7 @@ The canonicalizer maps teacher-facing symbols to core quantity names. Key rules:
 
 ### RuleVariant — `shared_kernel/domain/rule_variant.py`
 
-One deterministic, fully-scoped rule. Identical to v2's `physics/domain/rule_models.py::RuleVariant`, moved here.
+One deterministic, fully-scoped rule. Carried over from v2's `physics/domain/rule_models.py::RuleVariant`, moved here, with the addition of an optional `tags` field for forward-compat with the future student-side recognizer/matcher (see "Forward-compat: rule and step tagging" below).
 
 ```python
 @dataclass(frozen=True)
@@ -146,7 +146,30 @@ class RuleVariant:
     compute_fn: ComputeFn          # Callable[..., float]
     formula_text: str = ""
     input_names: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()     # free-form labels (textbook_form, student_shortcut, skill:*, ...)
 ```
+
+#### `compute_fn` kwargs convention
+
+`compute_fn` is called as `compute_fn(**kw)`. The keys in `kw` follow this rule, in priority order:
+
+1. If `input_names` is non-empty, `kw` keys are exactly `input_names` (one per entry of `needs`, same order). This is the convention used by every per-body rule (`core_laws`, `dynamics_laws`, `inclined_plane_laws`, `energy_laws`, `structural_laws`, `derived_shortcuts`, `events`).
+2. If `input_names` is empty, `kw` keys are `QuantityRef.render()` strings of the corresponding `needs` entries. This is the fallback used by **multi-body rules** in `interaction_rules.py` (`composite_system_newton_rules`) where the same symbol (`m`, `fx1`) appears for different bodies and a flat `m`/`fx1` keyword would collide. The `_inverse_force_compute` / `_inverse_mass_compute` factories in `interaction_rules.py` rely on this fallback explicitly.
+
+A `RuleVariant` constructor must pick exactly one of the two — never mix. The BFS engine builds the kwargs dict from `needs` using whichever rule applies and is unaware of the choice.
+
+#### Forward-compat: rule and step tagging
+
+`tags` is a free-form `tuple[str, ...]` defaulting to `()`. v3.0 emits no tags from any rule generator — every rule reaching the BFS has `tags=()`. The field is reserved for the student-side cycle (recognizer/matcher), where individual rule generators will be retroactively annotated with labels like:
+
+- `"textbook_form"` — the rule expresses a Greek-textbook short form a student is likely to write directly (e.g. `K = ½mv²` as one step).
+- `"student_shortcut"` — the rule collapses what is otherwise a multi-step BFS chain into a single derivation (e.g. `Ek = ½·m·vy²` for free fall, currently rejected by atomic-decomposition policy in RQ-5; could be added as a tagged shortcut later without breaking the chain).
+- `"skill:<name>"` — curriculum-level skill ID (e.g. `"skill:newton_2_x_axis"`) for grading rubrics and curriculum filters.
+- `"derivation:chain"` / `"derivation:direct"` — solution-style classification.
+
+`tags` is propagated to `PathStep.tags` by the BFS unchanged (see `PathStep` definition below). The matcher reads tags off `PathStep` directly without touching the rule registry — `PathTree` is self-contained.
+
+The reason for adding the field now even though no v3.0 generator uses it: retrofitting an extra field onto `RuleVariant` later would require touching every rule generator's constructor call (dozens of files) and breaks any persisted PathTree that omitted the field. Cost of adding now = one field with default; cost of adding later = whole-codebase migration.
 
 ### SolverState — `shared_kernel/domain/solver_state.py`
 
@@ -245,16 +268,23 @@ class NewtonThirdLawPair(BaseModel):
 
 class ParsedExercise(BaseModel):
     body_timelines: list[BodyTimeline]     # one per body; replaces flat phases/phase_events/segment_regimes
-    body_count: int = 1
     known: dict[str, float]        # QuantityRef.render() → value
     unknown: str                   # QuantityRef.render() of the goal
     interactions: list[InteractionSpec] = []                # LLM-level, mapper converts to relations
     relations: list[RelationSpec] = []                      # populated by mapper, plus LLM-emitted same_ax/same_as
     newton_third_law_pairs: list[NewtonThirdLawPair] = []   # cross-body N3 pairs, LLM-extracted
 
+    @computed_field
+    @property
+    def body_count(self) -> int:
+        """Derived from body_timelines length — never carried as a separate field.
+        Eliminates the v2-style drift where body_count and len(body_timelines) could
+        disagree and force a redundant cross-check validator."""
+        return len(self.body_timelines)
+
     @model_validator(mode="after")
     def validate_structure(self) -> "ParsedExercise":
-        # 1. len(body_timelines) == body_count, all body indices unique and ≤ body_count
+        # 1. body_timelines non-empty; body indices unique and form 1..body_count
         # 2. Per timeline: all phase_events keys must be in that timeline's phases
         # 3. Per timeline: all segment from_phase/to_phase must be in that timeline's phases
         # 4. Per timeline: all segment tags must be in KNOWN_REGIME_TAGS
@@ -369,6 +399,39 @@ class DiscoveryConfig:
     max_paths: int = 80
     max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
 ```
+
+#### `PathStep` / `Path` / `PathTree` — `path_discovery/domain/`
+
+Carried over from v2 (`path_discovery/domain/path_step.py`, `path.py`, `path_tree.py`) with two v3 additions: `PathStep.tags` (forwarded from `RuleVariant.tags` for matcher forward-compat) and `PathTree.paths_saturated` (saturation reporting so the matcher can distinguish complete enumerations from `max_paths`-truncated samples).
+
+```python
+@dataclass(frozen=True)
+class PathStep:
+    variant_id: str
+    family: str
+    produced: QuantityRef
+    produced_value: float
+    formula_text: str = ""
+    tags: tuple[str, ...] = ()       # ← NEW: forwarded from RuleVariant.tags
+
+@dataclass(frozen=True)
+class Path:
+    steps: tuple[PathStep, ...] = field(default_factory=tuple)
+
+    @property
+    def signature(self) -> str:
+        return " -> ".join(step.variant_id for step in self.steps)
+
+@dataclass(frozen=True)
+class PathTree:
+    paths: tuple[Path, ...] = field(default_factory=tuple)
+    dedup_activated: bool = False
+    paths_saturated: bool = False    # ← NEW: True if max_paths hit and BFS exited early
+```
+
+**`paths_saturated` semantics**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit (i.e. there were more candidate paths to explore but the cap stopped enumeration). Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested. The matcher uses this to decide whether "this student step does not appear in the path tree" is a real negative or a possible truncation.
+
+`PathStep` propagation rule for `tags`: when the BFS fires a rule and constructs a `PathStep`, it copies `rule.tags` verbatim — no transformation, no filtering. v3.0 always produces `tags=()`. The propagation logic is unconditional so that future tagged rules flow through without engine changes.
 
 #### Symbolic engine placeholder
 
@@ -1424,21 +1487,25 @@ Holds the rules that bridge **state quantities** (`x`, `y` at a phase) with **se
 
 **Module organization principle**: every rule in this file expresses a **purely structural identity** about coordinates — no physics content, no regime gating. The identities hold by definition of the quantities (`dy = y_end − y_start` is true regardless of whether the segment is inclined, has friction, or anything else). All rules are emitted unconditionally.
 
-##### State↔segment composition (per-segment, 3 variants per axis)
+##### State↔segment composition (all-pairs, 3 variants per axis per pair)
 
 ```python
-# Family: structural.x_composition  (per segment, unconditional)
-# x_start, x_end → dx                  (dx = x_end − x_start)
-# x_start, dx → x_end                  (x_end = x_start + dx)
-# x_end, dx → x_start                  (x_start = x_end − dx)
+# Family: structural.x_composition  (all-pairs, unconditional)
+# For every ordered pair (phases[i], phases[j]) with j > i:
+#   x_i, x_j → dx_ij                  (dx_ij = x_j − x_i)
+#   x_i, dx_ij → x_j                  (x_j = x_i + dx_ij)
+#   x_j, dx_ij → x_i                  (x_i = x_j − dx_ij)
 
-# Family: structural.y_composition  (per segment, unconditional)
-# y_start, y_end → dy                  (dy = y_end − y_start)
-# y_start, dy → y_end                  (y_end = y_start + dy)
-# y_end, dy → y_start                  (y_start = y_end − dy)
+# Family: structural.y_composition  (all-pairs, unconditional)
+# For every ordered pair (phases[i], phases[j]) with j > i:
+#   y_i, y_j → dy_ij                  (dy_ij = y_j − y_i)
+#   y_i, dy_ij → y_j                  (y_j = y_i + dy_ij)
+#   y_j, dy_ij → y_i                  (y_i = y_j − dy_ij)
 ```
 
 These are the bridges that let energy reasoning reach `y_start`/`y_end` from `dy` (and vice versa) — see `energy_laws.py` → `energy.work_gravity` for the use case.
+
+**Why all-pairs, not just consecutive** (system-goal pull-through): a student who knows endpoint coordinates `x_A` and `x_C` writes the total displacement directly as `dx_AC = x_C − x_A` in a single step, without reaching for the intermediate `x_B`. v2 (`linking_laws.py:100-129`) emitted state↔segment for every `(i, j)` pair — preserving this student-natural derivation. An earlier v3 draft restricted emission to consecutive pairs `(phase_ids[i], phase_ids[i+1])` and pushed multi-segment spans onto `structural.segment_composition`. That restriction breaks the common case where intermediate state values are unknown: `dx_AC = dx_AB + dx_BC` requires both per-segment dxs, which both require the unknown `x_B`. Restoring all-pairs costs O(n²) extra rules per body (with n ≤ ~5 phases in practice → ≤ 30 extra rules), zero memory pressure, and keeps the BFS able to reproduce the most natural student step. The fingerprint-based dedup (see BFS section) collapses paths that don't use the new rules, so path counts on simple problems are unchanged.
 
 **No `structural.s_composition` in v3.0.** The slope-frame state position `s` is not introduced as a quantity. Inclined exercises reach `ds` either through kinematic chains (`ds = vs·dt + ½·as·dt²`) or through `inclined_plane.path_geometry` (`ds ↔ dy` via `phi`). If a future exercise needs absolute slope position `s` at phase checkpoints, the family can be added without affecting any other rule.
 
@@ -1459,7 +1526,19 @@ Per body, per additive axis, all-pairs over the body's `phase_ids`. Lets the sol
 
 **Additive segment names** are the inline constant `_ADDITIVE_SEGMENTS = ("dt", "dx", "dy", "ds")` — only segment quantities that compose by addition across consecutive sub-intervals. Magnitudes (`vm`, `f`) and segment quantities that depend on the segment endpoints (`W_*`) are **not** additive and must not be in this list.
 
-**`ds` gating**: the `ds` axis is included in the family but the rule generation skips it when no segment in the spanning range carries the `inclined_plane` tag — there is no `ds` quantity for non-inclined segments, so emitting the rule would just add dead BFS branches.
+**`ds` gating** (per-span, not per-tag-presence): `ds` exists as a quantity only on segments tagged `inclined_plane`. The spanning rule `ds|p_i|p_j = ds|p_i|p_{i+1} + … + ds|p_{j-1}|p_j` references each per-segment `ds` term directly — so the rule is well-formed only when **every** intermediate segment in the span `(phases[i], …, phases[j])` carries `inclined_plane`. A span that mixes flat and inclined segments would reference an undefined `ds` on the flat sub-segment and produce a broken rule.
+
+The generator therefore checks the full span:
+
+```python
+def _ds_span_is_inclined(phases, segment_rule_families, i, j):
+    return all(
+        "inclined_plane" in segment_rule_families.get((phases[k], phases[k + 1]), set())
+        for k in range(i, j)
+    )
+```
+
+If any segment in the span is non-inclined, the `ds` spanning rule for `(phases[i], phases[j])` is skipped. `dt`, `dx`, `dy` have no such gate — they exist on every segment regardless of frame.
 
 ##### Cross-segment shared-quantity linking (generic helper)
 
@@ -1483,16 +1562,16 @@ Per-frame partitioning (flat vs inclined) lives in the caller, not here — see 
 ##### Integration with `all_physics_rules()`
 
 ```python
-# Per-segment composition — unconditional
-for i in range(len(phase_ids) - 1):
-    start, end = phase_ids[i], phase_ids[i + 1]
-    rules += structural_x_composition_rules(start, end, body)
-    rules += structural_y_composition_rules(start, end, body)
+# State↔segment composition — all-pairs, unconditional
+for i in range(len(phase_ids)):
+    for j in range(i + 1, len(phase_ids)):
+        rules += structural_x_composition_rules(phase_ids[i], phase_ids[j], body)
+        rules += structural_y_composition_rules(phase_ids[i], phase_ids[j], body)
 
-# Multi-segment composition — all pairs spanning > 1 segment, per additive axis
-rules += structural_segment_composition_rules(phase_ids, body)
-# (the function internally iterates over _ADDITIVE_SEGMENTS and emits the
-#  spanning rules for each axis)
+# Multi-segment additive composition — all pairs spanning > 1 segment, per additive axis.
+# Internally iterates over _ADDITIVE_SEGMENTS = ("dt", "dx", "dy", "ds") and emits the
+# spanning rules for each axis. The ds axis is gated per-span (see _ds_span_is_inclined).
+rules += structural_segment_composition_rules(phase_ids, body, segment_rule_families)
 
 # Cross-segment shared-quantity linking — only when `constant_acceleration_shared`
 # segments exist (per-frame, see IBD-2 Case 3 for partitioning)
@@ -1505,6 +1584,8 @@ if len(inclined_shared) >= 2:
         "as", "kinematics.constant_acceleration_link_s", inclined_shared, body,
     )
 ```
+
+The all-pairs state↔segment generation and the additive multi-segment generation are independent layers: the first lets the BFS reach `dx|p_i|p_j` directly from `x|p_i` and `x|p_j` (one rule fire); the second lets it reach the same `dx|p_i|p_j` by summing per-segment dxs (multiple rule fires through ad­ditive composition). The two paths are intentionally redundant — different student strategies use different chains, and both should appear in the PathTree.
 
 ##### v2 reference
 
@@ -2032,6 +2113,8 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 4. **Prompt responsibility**: the prompt explicitly tells the LLM "do not emit `x=0, y=0` at the first phase of body 1 — the system injects it automatically when no other absolute position is given". This avoids the LLM double-emitting the origin and also tells it that omitting the origin is the correct default.
 
+5. **Consequence on `Ug` reference level**: when auto-injection sets `y|<phase_0>|b1 = 0`, the gravitational potential energy at that phase is `Ug|<phase_0>|b1 = m·g·0 = 0` by construction — that phase becomes the chosen reference level for `Ug` throughout the exercise. The prompt explicitly tells the LLM: «Όταν το statement δεν δίνει απόλυτο ύψος και ζητάει "δυναμική ενέργεια στο σημείο εκκίνησης", η απάντηση είναι 0 by construction (η αρχική θέση γίνεται αυτόματα reference level). Μην εκπέμπεις `Ug` ως unknown σε αυτή την περίπτωση — εκπέμπεις απευθείας `Ug|<phase_0>|b1 = 0` ως known εάν χρειάζεται.» When the statement does give an absolute height (e.g. «από ύψος 30m»), the LLM emits the explicit `y` value, no auto-injection happens, and `Ug` derives normally with the statement's chosen reference.
+
 **Rules that remain in v3 prompt (kept from v2):**
 
 - Greek terminology priority: `λείο/λεία/χωρίς τριβές → no_friction`, `τριβή/τραχύ → rough_surface`. The `no_friction` tag is NOT just "no friction force" — it is also the signal that the solver may apply mechanical-energy conservation on that segment (provided no external applied forces act on the body). Always emit `no_friction` on smooth contact segments, even if the exercise does not explicitly ask for energy — the BFS may still need it to close an energy path.
@@ -2146,7 +2229,12 @@ SAFE_ALIASES = {
     "W_β": "W_gravity", "W_βάρους": "W_gravity", "W_w": "W_gravity",
     "W_τ": "W_friction", "W_τριβής": "W_friction",
     "W_ολ": "W_net", "W_ολικό": "W_net", "W_total": "W_net",
-    "W_F": "W_applied", "W_εξ": "W_applied", "W_F_total": "W_applied",
+    # NOTE: bare "W_F" is intentionally NOT aliased — it visually collides with
+    # the indexed forms W_F1, W_F2, ... (single-force work). An LLM regression
+    # to "W_F" meaning "sum of external-force works" would be silently rewritten
+    # to W_applied while the LLM may have intended single-force W_F1. Reject as
+    # ambiguous; force the LLM to use one of the explicit forms below.
+    "W_εξ": "W_applied", "W_F_total": "W_applied",
     "W_F_ολ": "W_applied", "W_applied_total": "W_applied", "W_F_sum": "W_applied",
 }
 
@@ -2160,6 +2248,8 @@ AMBIGUOUS_FORBIDDEN = {
     "fx",       # applied (fx1) vs net (fnx) ?
     "fy",       # idem
     "F",        # F1 / F2 / ... ?  (must be indexed)
+    "W_F",      # single-force W_F<i> vs sum-of-applied W_applied?
+                # visually identical to indexed forms; force explicit form.
 }
 
 def canonicalize(symbol: str) -> str:
@@ -2195,6 +2285,7 @@ def canonicalize(symbol: str) -> str:
 **Forbidden-list reclassifications vs the previous draft**:
 - `W_F_ολ` was previously listed as forbidden ("semantic nonsense") but is now mapped to `W_applied`. The new canonical `W_applied` (sum of works of all indexed external forces — see `energy_laws.py`) is precisely what the Greek phrase «ολικό έργο των δυνάμεων F» refers to.
 - `W_total` was previously forbidden but is now mapped to `W_net`. The English form is unambiguous.
+- Bare `W_F` (without suffix) is **rejected** (added to `AMBIGUOUS_FORBIDDEN`). It collides visually with the indexed `W_F1`, `W_F2`, … forms and an LLM emission of `W_F` could mean either "single-force work" (intent: `W_F1` etc.) or "sum of applied" (intent: `W_applied`). The disambiguation must happen in Step 1 (CoT); the canonicalizer refuses to guess.
 
 **Principle**: the canonicalizer maps **unambiguous** known aliases (`θ → th`, `K → Ek`, `W_βάρους → W_gravity`, `W_F_ολ → W_applied`) but never guesses **context-dependent** symbol meaning from regime tags. If the LLM outputs `v0`, `a`, `fx`, or any other ambiguous form, it is an error that must be retried with explicit canonical disambiguation in the LLM's CoT.
 
@@ -2366,9 +2457,9 @@ def ingest_statement(
 
     # Stage 3 — solve-time precondition check (diagnostic, not fail-fast).
     precondition_report = check_solve_preconditions(parsed_exercise)
-    path_preparation_outcome = (
-        "ready" if precondition_report.ok else "fallback"
-    )
+    path_preparation_outcome = _classify_outcome(precondition_report)
+    # _classify_outcome returns one of: "ready", "needs_review", "weak", "fallback".
+    # See "Outcome code list" table in the Stage 3 section for the rules.
 
     # DTO composition.
     snapshot = StatementExtractionSnapshot(
@@ -2381,7 +2472,7 @@ def ingest_statement(
     )
     return TeacherStatementIngestionResult(
         contract_version="teacher_statement_ingestion.v1",
-        outcome_code="ready" if precondition_report.ok else "weak",
+        outcome_code=path_preparation_outcome,
         summary="...",
         statement_text=statement_text,
         extraction_snapshot=snapshot,
@@ -2410,7 +2501,19 @@ application contract for the CLI and any UI:
 
 - **`generate_paths_from_statement(statement_text, extraction_payload, *, container, discovery_config=None)`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_tree(parsed_exercise)` → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
 
-- **`generate_paths_from_live_statement(statement_text, *, container, discovery_config=None)`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature. Any exception during the LLM call returns a well-formed `TeacherStatementPathFlowResult(outcome_code="guarded", ...)` with a single `IngestionIssue(code="llm_provider_failure")`.
+- **`generate_paths_from_live_statement(statement_text, *, container, discovery_config=None)`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature.
+
+  **Exception scope** (narrow, not blanket): only **provider-level exceptions** are caught and converted to a `TeacherStatementPathFlowResult(outcome_code="guarded", ...)` with a single `IngestionIssue(code="llm_provider_failure")`. The set is:
+
+  ```python
+  PROVIDER_EXCEPTIONS = (
+      LLMProviderError,            # baseline class on llm_core.llm_adapter (see below)
+      httpx.HTTPError,             # network / timeout / connection
+      asyncio.TimeoutError,        # explicit timeout
+  )
+  ```
+
+  Programmer errors (mapper bugs, validator logic mistakes, `KeyError` on container, `AttributeError` on a malformed `ParsedExercise`, `ValueError` from `QuantityRef.from_render` on corrupt data) are **not** caught — they bubble up so they surface in tests and dev logs instead of being silently downgraded to "guarded". The `LLMAdapter` Protocol exposes a `class LLMProviderError(Exception)` baseline that every adapter (`openai_adapter`, future `anthropic_adapter`, `gemini_adapter`) raises in place of provider-specific exceptions, so the catch list does not need to know which provider is in use.
 
 **Why two entry points and not one parameterized function**: the "will this call the LLM?" distinction is a first-class concern — it determines cost, latency, and determinism of the call site. Surfacing it in the function name (rather than a `live=True` flag) makes the intent visible at every consumer and makes test mocking trivial.
 
@@ -2507,9 +2610,9 @@ Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`,
 - `energy.work_net_sum` (dynamic term list, all forces — `W_gravity + W_friction + Σ W_Fi`)
 
 **`structural.*`** — within-body position/displacement composition (lives in `structural_laws.py`):
-- `structural.x_composition` (per-segment state↔segment for x: `dx = x_end − x_start` with 3 variants — forward + 2 inverses)
-- `structural.y_composition` (per-segment state↔segment for y: `dy = y_end − y_start` with 3 variants — forward + 2 inverses)
-- `structural.segment_composition` (multi-segment additive composition: `d{x,y,t,s}_whole = Σ d{x,y,t,s}_part`, all-pairs spanning over each body's `phase_ids`. One family covering all four additive segment quantities — `dt`, `dx`, `dy`, `ds`. The `ds` axis fires only when at least one segment in the spanning range carries the `inclined_plane` tag.)
+- `structural.x_composition` (all-pairs state↔segment for x: `dx_ij = x_j − x_i` with 3 variants — forward + 2 inverses — for every ordered phase pair `(phases[i], phases[j])` with `j > i`)
+- `structural.y_composition` (all-pairs state↔segment for y: `dy_ij = y_j − y_i` with 3 variants — forward + 2 inverses — for every ordered phase pair `(phases[i], phases[j])` with `j > i`)
+- `structural.segment_composition` (multi-segment additive composition: `d{x,y,t,s}_whole = Σ d{x,y,t,s}_part`, all-pairs spanning over each body's `phase_ids`. One family covering all four additive segment quantities — `dt`, `dx`, `dy`, `ds`. The `ds` axis is emitted per-span only when **every** segment in the span carries the `inclined_plane` tag.)
 
 **`cross_body.*`** — multi-body linking:
 - `cross_body.encounter_linking` (positional/temporal: `same_x`, `same_y`, `same_dt`)
@@ -2520,6 +2623,28 @@ Examples: `kinematics.const_accel`, `dynamics.newton_axis`, `flat.fy_force_sum`,
 - `cross_body.composite_system_newton` (`Σ F_external = (Σ m_i) · a_common` for rigid-unit components)
 
 **Addition rule**: new families must pick an existing domain if the physics fits. A new `<domain>` is introduced only for a genuinely new axis of description (e.g. `rotation.*` when angular dynamics is added). Every new family id must be added to this list in the same PR that introduces the rule.
+
+### Companion artifact: `subject_modules/physics/domain/families.md`
+
+The canonical family list above lives in this architecture document for design-discussion purposes. For runtime tooling (curriculum filters, skill mapping, the future student-side recognizer/matcher, teacher-UI exercise tagging, gap-report renderer), the same data needs a structured, machine-readable form with stable IDs. That form is `families.md`, a separate file checked into the physics-domain directory.
+
+`families.md` content per family:
+
+| Field | Example |
+|---|---|
+| Stable family ID | `inclined_plane.slope_force_sum` |
+| Greek name | «Άθροισμα δυνάμεων κατά μήκος του κεκλιμένου» |
+| Φυσική περιγραφή (1 πρόταση) | «Net force along the slope is the algebraic sum of slope-aligned gravity, friction (signed), and slope components of external forces.» |
+| Σχολικό κεφάλαιο | «Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο» |
+| Status | `active` \| `reserved` \| `deprecated` |
+| First-introduced version | `v3.0` |
+
+**Why a separate file instead of inlining here**:
+- This document is a *design artifact* — it changes when architectural decisions change.
+- `families.md` is *operational data* — it changes when curriculum mapping evolves, when Greek terminology is refined, when a family graduates from `reserved` to `active`. These changes happen at a different cadence and by different reviewers (curriculum SMEs vs architects).
+- The file is consumable by tooling. The teacher UI can read `families.md` directly to populate filter dropdowns; the gap-report renderer can pull the Greek name when explaining why a path is missing.
+
+**Authoritative source rule**: when this architecture document and `families.md` disagree on a family ID's meaning or naming, **the architecture document wins** for v3.0 (since it predates the operational artifact). After v3.0 ships, the relationship inverts: `families.md` becomes authoritative for runtime and this document becomes historical record. Until then, every PR that adds or renames a family must update both files in the same commit.
 
 ---
 
@@ -2615,8 +2740,21 @@ class PreconditionReport:
 3. **Given consistency**: all `known` keys parse to `QuantityRef` with bodies/phases that exist. Anything stray becomes a `warning_codes` entry, not a block — the BFS ignores unknown inputs gracefully.
 
 Outcome:
-- `ok=True` → `path_preparation.outcome_code="ready"`, BFS runs normally.
-- `ok=False` → `path_preparation.outcome_code="fallback"` (or `"weak"` for warnings only), BFS **still runs** — it may find partial paths that illuminate the gap. The DTO carries `blocking_fields` / `warning_codes` so the CLI/UI can explain to the user what was missing.
+- `ok=True` and no warnings → `path_preparation.outcome_code="ready"`, BFS runs normally.
+- `ok=True` but `warning_codes` non-empty (e.g. `empty_rule_set`, soft inconsistency) → `path_preparation.outcome_code="needs_review"`. BFS still runs, but the DTO signals the teacher UI that the extraction has suspicious flags worth a manual review before this exercise is shown to students. Used for cases where the LLM produced a syntactically valid `ParsedExercise` but Stage 3 detected likely-misinterpreted physics (e.g. zero rules activated → tags don't form a coherent regime).
+- `ok=False` → `path_preparation.outcome_code="fallback"` (blocking fields present) or `"weak"` (warnings only, goal probably reachable), BFS **still runs** — it may find partial paths that illuminate the gap. The DTO carries `blocking_fields` / `warning_codes` so the CLI/UI can explain to the user what was missing.
+
+**Outcome code list (canonical):**
+
+| Code | Meaning | BFS runs? | Teacher review expected? |
+|---|---|---|---|
+| `ready` | Clean extraction, no warnings | Yes | No |
+| `needs_review` | Valid extraction, suspicious flags (e.g. empty rule set, weak regime tagging) | Yes | **Yes** — surface to UI |
+| `weak` | `ok=False` warnings only, goal likely reachable | Yes | Optional |
+| `fallback` | `ok=False` blocking fields, partial solve possible | Yes | Yes |
+| `guarded` | Stage 1/2 unrecoverable failure or LLM provider error | No | Yes (cannot proceed) |
+
+The `needs_review` code is the explicit hook for the future teacher-UI workflow where a teacher confirms or edits the `ParsedExercise` before it is published to students. v3.0 emits it but does not yet implement the UI — the field is reserved so consumers can already filter on it.
 
 Rationale for not raising: in practice the LLM sometimes produces a subtly incomplete `ParsedExercise` that still yields a usable PathTree (e.g. the goal is formally unreachable but the BFS finds an adjacent equivalent quantity). A strict gate would lose those successes.
 
@@ -2657,6 +2795,76 @@ Standalone script (`scripts/validate_fixtures.py`) that runs Stages 1–3 on eve
 | 3 | `check_solve_preconditions` in `parsed_exercise.py` | `ingest_statement`, `generate_path_tree` | `fallback` outcome, BFS still runs |
 | 4 | `build_gap_report` in `path_discovery/engines/numerical_bfs/diagnostics.py` | `generate_path_tree` | diagnostic artifact for CLI |
 | Fixtures | `scripts/validate_fixtures.py` | CI | fails the build |
+
+---
+
+## Architecture invariants enforced by CI
+
+The dependency graph and module-boundary rules in this document are not just documentation — they are **CI-enforced invariants**. Drift from these rules in a future PR is the most common way clean architectures rot, so each is encoded as a single test that runs on every commit. The tests live in `tests/architecture/` and run as part of the regular pytest suite (no extra tooling).
+
+### `tests/architecture/test_import_graph.py`
+
+Three import-direction guards:
+
+```python
+# Guard 1: path_discovery never imports from physics (subject-agnostic solver).
+FORBIDDEN_FROM_SOLVER = {"prototype_v3.subject_modules.physics"}
+SOLVER_MODULES = [
+    "prototype_v3.path_discovery.engines.numerical_bfs.discovery_engine",
+    "prototype_v3.path_discovery.engines.numerical_bfs.cycle_detection",
+    "prototype_v3.path_discovery.engines.numerical_bfs.goal_reaching",
+    "prototype_v3.path_discovery.engines.numerical_bfs.path_tree_builder",
+    "prototype_v3.path_discovery.application.use_cases.generate_path_tree",
+    "prototype_v3.path_discovery.domain.path",
+    "prototype_v3.path_discovery.domain.path_step",
+    "prototype_v3.path_discovery.domain.path_tree",
+]
+# (test asserts: no transitive import from any SOLVER_MODULE into FORBIDDEN_FROM_SOLVER.)
+
+# Guard 2: llm_core never imports physics.
+FORBIDDEN_FROM_LLM_CORE = {"prototype_v3.subject_modules.physics"}
+LLM_CORE_MODULES = [
+    "prototype_v3.llm_core.llm_adapter",
+    "prototype_v3.llm_core.openai_adapter",
+    "prototype_v3.llm_core.correction_store",
+]
+
+# Guard 3: solve-path teacher modules never import scenario.py or the student-side stubs.
+FORBIDDEN_FROM_TEACHER_HOTPATH = {
+    "prototype_v3.subject_modules.physics.domain.scenario",
+    "prototype_v3.subject_modules.physics.engine.rule_selector",
+    "prototype_v3.subject_modules.physics.engine.target_resolution",
+}
+TEACHER_HOTPATH = [
+    "prototype_v3.subject_modules.physics.domain.skill_rules",
+    "prototype_v3.subject_modules.physics.domain.core_laws",
+    "prototype_v3.subject_modules.physics.domain.dynamics_laws",
+    "prototype_v3.subject_modules.physics.domain.inclined_plane_laws",
+    "prototype_v3.subject_modules.physics.domain.energy_laws",
+    "prototype_v3.subject_modules.physics.domain.structural_laws",
+    "prototype_v3.subject_modules.physics.domain.encounter_rules",
+    "prototype_v3.subject_modules.physics.domain.interaction_rules",
+    "prototype_v3.subject_modules.physics.ingestion.engine.mappers",
+    "prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry",
+    "prototype_v3.subject_modules.physics.ingestion.engine.scoped_quantity_builder",
+    "prototype_v3.subject_modules.physics.ingestion.application.use_cases.ingest_statement",
+]
+```
+
+Implementation: a tiny AST walker collects `import …` and `from … import …` statements transitively from each entry point, and asserts no overlap with the forbidden set. ~80 lines, no external deps.
+
+**Why these three guards specifically**:
+- Guard 1 protects design goal #1 (multi-subject). A future math module would fail to load if `path_discovery` had silently grown a physics import.
+- Guard 2 protects `llm_core` reusability for non-physics subjects.
+- Guard 3 protects the v2 → v3 fix from regressing — `scenario.py` is the source of the registry-coupling that v3 deliberately removed; `rule_selector.py` / `target_resolution.py` carry student-side state that doesn't exist yet in v3 and would corrupt the teacher pipeline if linked.
+
+### `tests/architecture/test_trig_imports.py`
+
+Forbids direct `math.sin` / `math.cos` / `math.tan` / `math.asin` / `math.acos` / `math.atan` / `math.atan2` imports inside `subject_modules/physics/domain/`. Every angle-using rule must go through `physics/domain/_trig.py` (see IBD-3). One AST scan, ~20 lines.
+
+### `tests/architecture/test_rule_kwargs_contract.py`
+
+Asserts that every `RuleVariant` in the global rule library either (a) declares non-empty `input_names` matching `len(needs)` exactly, or (b) declares empty `input_names` and is in the explicit allowlist of multi-body rule generators (currently only `interaction_rules.py:composite_system_newton_rules`). Catches the late-binding closure-capture bug pattern documented in `interaction_rules.py` before it reaches runtime.
 
 ---
 
@@ -2819,6 +3027,53 @@ if len(inclined_shared) >= 2:
 **Case 4 — Empty `segment_regimes` with multiple phases**
 
 If `timeline.phases` has ≥ 2 entries but `timeline.segment_regimes` is empty, this is a **`ValidationError`** in `ParsedExercise.validate_structure`. A body with multiple phases must declare at least one regime segment. Rationale: a timeline with phases but no regimes is an LLM extraction failure — it means the model identified checkpoints but forgot to describe the motion between them. Fail fast at validation rather than silently generating zero rules.
+
+---
+
+### IBD-3: Angle units convention — RESOLVED
+
+**Problem**: angles appear in three different roles (`th` projectile velocity angle, `th_F<i>` external-force angle, `phi` incline angle) and in many trig formulas (`gs = g·sin(phi)`, `fxi = Fi·cos(th_Fi)`, `phi = atan(gs/gn)`). Python's `math.sin`/`math.cos`/`math.tan` accept radians; `math.asin`/`math.acos`/`math.atan` return radians. The Greek high-school convention — and what the LLM produces from statements like «γωνία 30°» — is degrees. Without a single explicit decision, individual rule authors can disagree on whether the value stored in `known` is radians or degrees, silently producing wrong numbers.
+
+**Decision**: **Degrees at the data boundary, radians inside `compute_fn`.**
+
+- The LLM emits angles in degrees. `scoped_quantity_builder.py` does not transform — `known["phi|p0|p1|b1"] = 30.0` means 30 degrees.
+- `quantities.py` documents (in module docstring + per-quantity helper) that all angle quantities (`th`, `th_F<i>`, `phi`, plus `an_perp` if it acquires units later) are **stored and exchanged in degrees**. The unit is not encoded in the type (would over-engineer a single-unit system); it is a documented contract enforced by code review.
+- All `compute_fn` implementations call `math.radians(value)` before passing to `math.sin/cos/tan`, and call `math.degrees(...)` on `math.asin/acos/atan` outputs. This is enforced by a single helper module so that no rule generator imports `math.sin` directly.
+
+**`physics/domain/_trig.py`** — single source of trig with degree contracts:
+
+```python
+import math
+
+def sin_deg(x_deg: float) -> float:
+    return math.sin(math.radians(x_deg))
+
+def cos_deg(x_deg: float) -> float:
+    return math.cos(math.radians(x_deg))
+
+def tan_deg(x_deg: float) -> float:
+    return math.tan(math.radians(x_deg))
+
+def asin_deg(x: float) -> float:
+    return math.degrees(math.asin(x))
+
+def acos_deg(x: float) -> float:
+    return math.degrees(math.acos(x))
+
+def atan_deg(x: float) -> float:
+    return math.degrees(math.atan(x))
+
+def atan2_deg(y: float, x: float) -> float:
+    return math.degrees(math.atan2(y, x))
+```
+
+Every rule generator that needs trig imports from `_trig.py`. Direct `math.sin/cos/...` calls inside `physics/domain/` are forbidden — enforced by a CI lint rule (`tests/architecture/test_trig_imports.py`).
+
+**Boundary safety**: at the rendering layer (PathTree → human-readable), angle values are displayed with a `°` suffix to match LLM/student convention. No conversion is performed — values flow through unchanged.
+
+**Why not radians-throughout**: the LLM and the student both think in degrees. Storing radians would require a degrees↔radians conversion at both LLM ingestion (incoming) and PathTree rendering (outgoing), with two more places where the conversion can be forgotten. Storing degrees pushes the conversion to the single place that absolutely must do it (numeric trig), which is also the place that already imports math anyway.
+
+**Scope of the contract**: applies to every angle quantity in `quantities.py`. If a future quantity (e.g. `omega` angular velocity) needs different units (rad/s for angular velocity is more natural), it is documented at that quantity's helper and gets its own `_trig.py` companion. The general principle: each quantity declares its unit at definition time; conversions live in named helpers, never inline.
 
 ---
 
@@ -3168,16 +3423,40 @@ Unknown event names raise `ValueError` (fail fast). An event name that doesn't m
 
 ---
 
-### RQ-11: Test strategy and fixtures — DEFERRED
+### RQ-11: Test strategy and fixtures — PARTIALLY RESOLVED (acceptance fixtures required pre-implementation)
 
-**Status**: deferred to the step immediately before implementation begins. Not an architecture question — a test-planning question. Will be specified as a separate document (`tests/FIXTURES.md` or inline in `tests/conftest.py`) once the acceptance exercises are finalised alongside the implementation plan.
+**Status**: the broader test strategy (mocking patterns, golden files, snapshot diffs) remains deferred to the implementation phase. **However**, the 6 acceptance fixtures themselves are required as a **pre-implementation deliverable**, not a parallel artifact — they are the only thing that gives the validation stages, the rule generators, and the BFS a concrete "definition of done".
+
+**Required pre-implementation deliverables** (must exist before module work begins):
+
+For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures/acceptance/`:
+
+1. `<id>.statement.txt` — the Greek problem statement, verbatim.
+2. `<id>.parsed_exercise.json` — the expected `ParsedExercise` JSON (the Step 2 output the LLM should produce on this statement, by hand if necessary).
+3. `<id>.expected_paths.json` — `{"min_paths_per_strategy": {"newton": 2, "energy": 1, ...}, "must_contain_rule_families": [...], "must_not_contain_rule_families": [...]}`.
+
+The 6 exercises (minimum coverage):
+
+| ID | Scenario | Tests |
+|---|---|---|
+| `free_fall_simple` | Body dropped from height | `free_flight`, `GROUND_IMPACT`, energy conservation, `vy` sign at impact |
+| `projectile_45deg` | Angled launch, range/apex/impact | `projectile_launch_decomposition`, `APEX`, `SAME_LEVEL`, multi-segment energy conservation |
+| `inclined_smooth` | Body sliding down smooth incline, find `vs_end` | `inclined_plane`, `no_friction`, `sliding_down`, slope-frame kinematics, energy conservation on slope |
+| `inclined_rough_up` | Body launched up rough incline, find stopping point | `inclined_plane`, `rough_surface`, `sliding_up`, friction work, work-energy theorem |
+| `multi_segment_friction` | Flat segment with friction → smooth segment, find `vx_final` | per-segment gating (the v2 `no_friction` global-exclude bug), `moving_right`, mixed regimes |
+| `two_body_contact_flat` | Body A pushes body B on smooth flat surface, find `ax`, find contact force | `composite_system_newton`, `newton_third_law`, `same_ax`, force indices 1/2 |
+
+**Why these 6 specifically**: each exercises a distinct architectural decision that has no v2 precedent. If any fails to produce the expected `ParsedExercise` (extraction) or `min_paths_per_strategy` (solver), the corresponding architectural decision is invalidated and must be revisited before further implementation.
+
+**Stub LLM**: an `LLMAdapter` test double that returns the fixture's `parsed_exercise.json` for a matching `statement.txt` — lets the full pipeline (`generate_paths_from_live_statement` → ingest → mapper → BFS → PathTree) run end-to-end without a live LLM. This is the canonical integration test runner.
+
+**Out-of-scope for pre-implementation**: golden-file PathTree diffs, regression snapshot tests, mutation testing — those come after the first green run.
 
 **Pre-decided** (not requiring further discussion):
 - Solver tests use handcrafted `ParsedExercise` objects — no LLM calls in tests.
-- Ingestion tests (if written) use recorded JSON fixtures.
+- Ingestion tests use the stub LLM adapter described above.
 - Path count assertions use `len(paths) >= MIN_EXPECTED` (minimum, not exact).
-- Test locations: `tests/physics/` for solver, `tests/ingestion/` for LLM pipeline.
-- The 6 acceptance exercises from the implementation plan (free fall, projectile, inclined plane, multi-segment gating, two-body contact) serve as the minimum set.
+- Test locations: `tests/physics/` for solver-only, `tests/ingestion/` for LLM pipeline, `tests/fixtures/acceptance/` for the 6 fixtures, `tests/architecture/` for import-graph and trig-import lint rules.
 
 ---
 
