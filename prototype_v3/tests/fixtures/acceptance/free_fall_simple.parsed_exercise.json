@@ -4,7 +4,6 @@
       "body": 1,
       "phases": ["drop_0", "impact_1"],
       "phase_events": {
-        "drop_0": "FREE_FALL_DROP",
         "impact_1": "GROUND_IMPACT"
       },
       "segment_regimes": [
@@ -20,7 +19,8 @@
     "m|b1": 2,
     "g": 10,
     "y|drop_0|b1": 30,
-    "vx|drop_0|b1": 0
+    "vx|drop_0|b1": 0,
+    "vy|drop_0|b1": 0
   },
   "unknown": "vy|impact_1|b1",
   "interactions": [],

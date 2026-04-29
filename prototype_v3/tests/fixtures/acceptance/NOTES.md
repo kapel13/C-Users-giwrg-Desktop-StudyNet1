@@ -12,19 +12,29 @@ alone.
 
 ## Cross-cutting conventions
 
-### `vx = 0` is emitted explicitly when motion is vertical-only
+### Initial conditions are emitted to `known`, not via events
 
-When the Greek statement says «αφήνεται» / «ρίχνεται κατακόρυφα» (vertical
-release / vertical drop / vertical throw), the LLM must emit `vx|<phase_0>|b1
-= 0` as a known. The `FREE_FALL_DROP` event sets `vy_launch_phase = 0` but
-does NOT constrain `vx` (events.py spec). Without explicit `vx = 0`, the BFS
-cannot derive `vm = sqrt(vx² + vy²)` at the launch phase, which blocks both
-the energy-conservation chain (needs `Ek_drop = ½·m·vm²`) and the
-`GROUND_IMPACT` signed-`vy` fallback (needs `vm` and `vx` at impact).
+For motion restricted to a single axis at the launch phase, the LLM emits
+the zero (or fixed) components in `known` directly. There is **no**
+`HORIZ_LAUNCH` or `FREE_FALL_DROP` event — these were removed from
+`PhysicsEvent` (see ARCHITECTURE.md "v2 Reference Notes — Why `HORIZ_LAUNCH`
+and `FREE_FALL_DROP` are not in `PhysicsEvent`").
 
-This is by design — `FREE_FALL_DROP` is a y-axis-only event. Multi-axis
-constraints belong in the `known` dictionary, extracted by the LLM from
-the surface text.
+Concrete cases:
+- Vertical drop («αφήνεται», «ρίχνεται κατακόρυφα»):
+  emit `vx|<launch>|b1 = 0` AND `vy|<launch>|b1 = 0`.
+- Vertical throw with initial speed `v₀`:
+  emit `vx|<launch>|b1 = 0` AND `vy|<launch>|b1 = ±v₀` (sign follows direction).
+- Horizontal launch with speed `v₀`:
+  emit `vy|<launch>|b1 = 0` AND `vx|<launch>|b1 = v₀`.
+- Oblique launch (handled separately): emit `vm|<launch>|b1` and
+  `th|<launch>|b1`; `projectile_launch_decomposition_rules` derives `vx`
+  and `vy` automatically.
+
+Without these explicit emissions, the BFS cannot derive `vm = sqrt(vx² + vy²)`
+at launch (blocks the energy chain) and the `GROUND_IMPACT` signed-`vy`
+fallback `vy = -sqrt(vm² − vx²)` cannot fire (blocks the ballistic-impact
+closure).
 
 ### `expected_goal_value` sign conventions
 
@@ -53,6 +63,8 @@ accidentally re-introduced fires across multiple fixtures.
 **Numerical answer**: `vy_impact = -sqrt(2 · g · y_drop) = -sqrt(2 · 10 · 30) = -sqrt(600) ≈ -24.494897…`
 
 **Sign rationale**: at impact, the body is descending (negative y-velocity in the +y-up convention). The kinematic chain `vy_end = vy_start − g · dt` produces this sign naturally (vy_start = 0, g = 10 > 0, dt > 0 → vy_end < 0). The `GROUND_IMPACT` signed fallback `vy = -sqrt(vm² − vx²)` produces the same sign by construction (always negative).
+
+**Initial conditions emission**: `vx|drop_0|b1 = 0` AND `vy|drop_0|b1 = 0` are both emitted in `known`. There is no `FREE_FALL_DROP` event (removed — see D-3). The phase id `drop_0` is a semantic name following the `<descriptor>_<index>` convention; the descriptor does not need to map to a `PhysicsEvent` value.
 
 **Path counting** (estimate, will be refined post-implementation):
 
@@ -87,31 +99,57 @@ accidentally re-introduced fires across multiple fixtures.
 (Entries here represent feedback from fixture-writing that may indicate a
 spec gap or ambiguity. Each is a candidate for a follow-up architecture PR.)
 
-### D-1: `vx = 0` extraction discipline for vertical drops
+### D-1: Initial conditions emit to `known`, not via events — RESOLVED
 
-The current prompt_builder spec (line ~2186-2233) does not explicitly
-instruct the LLM to emit `vx = 0` for vertical-drop / vertical-throw
-exercises. The LLM may correctly infer this from «αφήνεται» but the spec
-should make it a hard rule, since the energy path and the `GROUND_IMPACT`
-signed fallback both depend on `vx` being available.
+**Original observation**: prompt_builder did not explicitly require
+`vx = 0` emission for vertical drops; the LLM might correctly infer it,
+but the spec did not enforce it.
 
-**Suggested doc update**: add a bullet to prompt_builder "Rules that remain
-in v3 prompt": *"For vertical-only motion («αφήνεται», «ρίχνεται
-κατακόρυφα», «εκτοξεύεται κατακόρυφα»), emit `vx|<launch_phase>|b1 = 0`
-as a known. The `FREE_FALL_DROP` / `HORIZ_LAUNCH` events constrain `vy`
-only — `vx` is the LLM's responsibility to extract from the surface text."*
+**Strengthened during review**: the user pointed out that `FREE_FALL_DROP`
+and `HORIZ_LAUNCH` were redundant events (both produced `vy_launch = 0`,
+the same constraint, achievable by direct `known` emission). Removed both
+from `PhysicsEvent`.
 
-### D-2: Strategy bucketing rule for paths spanning event families
+**Resolution**: prompt_builder now requires direct `known` emission for
+all initial-condition components (full bullet folded into "Rules that
+remain in v3 prompt"). `PhysicsEvent` is reserved for observable physical
+events during motion (`APEX`, `GROUND_IMPACT`, `SAME_LEVEL`).
+
+**Architecture changes**: see ARCHITECTURE.md
+- `events.py — PhysicsEvent enum and constraints` (enum trimmed)
+- `prompt_builder.py — Rules that remain in v3 prompt` (new bullet)
+- `v2 Reference Notes — Why HORIZ_LAUNCH and FREE_FALL_DROP are not in PhysicsEvent` (rationale)
+
+### D-2: Strategy bucketing rule for paths spanning event families — RESOLVED
 
 The RQ-11 `min_paths_per_strategy` definition specifies bucketing by
 "the highest-prefix family", but `events.*` is not in the canonical domain
-list (line ~2615: `kinematics, dynamics, flat, inclined_plane, energy,
-structural, cross_body`). Paths that include event-family steps (e.g. the
-`GROUND_IMPACT` signed `vy` fallback) need an explicit bucketing rule.
+list. Paths that include event-family steps (e.g. the `GROUND_IMPACT`
+signed-`vy` fallback) need an explicit bucketing rule.
 
-**Resolution adopted in this fixture**: event family steps are bucketed
-with the path's dominant non-event family. **Suggested doc update**: add
-this rule to the strategy-bucketing description in RQ-11.
+**Resolution**: event-family steps are passed through transparently and
+the path is bucketed by its dominant non-event family. A path that closes
+via `GROUND_IMPACT` after deriving `vm` from energy conservation is an
+*energy* path that happens to use an event-based final step, not a separate
+"events" strategy.
+
+**Architecture change**: see ARCHITECTURE.md `RQ-11 expected_paths.json
+schema` description, `min_paths_per_strategy` field clarification.
+
+### D-3: `HORIZ_LAUNCH` / `FREE_FALL_DROP` removed from `PhysicsEvent` — RESOLVED
+
+**Observation** (raised by user during fixture review of `free_fall_simple`):
+`FREE_FALL_DROP` and `HORIZ_LAUNCH` produced the **same** constraint
+(`vy_launch_phase = 0`) and were structurally indistinguishable from
+emitting that quantity in `known` directly. They were initial-condition
+markers dressed up as events. Real events (`APEX`, `GROUND_IMPACT`,
+`SAME_LEVEL`) name observable physical moments with constraints the BFS
+would otherwise be unable to derive — these two named neither.
+
+**Resolution**: removed both from `PhysicsEvent`. Initial conditions emit
+directly to `known`. See D-1 for the LLM-side discipline. The fix tightens
+the `PhysicsEvent` abstraction (events are now genuinely "things that
+happen during motion") and removes a v2-era redundancy.
 
 ---
 
