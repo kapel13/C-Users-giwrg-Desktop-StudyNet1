@@ -289,6 +289,60 @@ Listing both in `must_contain` forces the BFS to fire **different** kinematic ru
 
 ---
 
+## `two_body_contact_flat` — notes
+
+**Numerical answers**:
+- α: `ax|start_0|end_1|b1 = 4.0 m/s²`
+- β: `F1|start_0|end_1|b2 = 8.0 N`
+
+These match the worked example in ARCHITECTURE.md lines 1869-1914 verbatim — this fixture is the executable form of that documented example.
+
+**Force-index convention (the architectural decision under test)** — per ARCHITECTURE.md line 2204:
+- `F1|...|b1` = the **external applied force** on A (the «hand push» in physical terms): magnitude 20 N, angle 0° (horizontal, in `+x`).
+- `F2|...|b1` = the **interaction force** that B exerts on A (Newton-third reaction): magnitude unknown (BFS solves), angle 180° (horizontal, opposing motion). Pre-emitting `th_F2|b1 = 180` is essential — without the angle the BFS cannot decompose `F2` into `fx2`, and the body-A Newton equation cannot close.
+- `F1|...|b2` = the **interaction force** that A exerts on B: magnitude unknown (= goal β), angle 0° (horizontal, along motion). On B, this is `F1` (not `F2`) because B has no external applied force — the interaction is its only force, and per ARCHITECTURE.md line 2204 «if a body has ONLY an interaction force, that force is index 1».
+- Note that `F1` and `F2` are **per-body indices** — `F1|b1` ≠ `F1|b2`. They are different scoped quantities. The N3 pair `force_index_a=2, force_index_b=1` links `F2|b1` to `F1|b2` by matching index slots, not by a global force registry.
+
+**Why `interactions: []` and not an `InteractionSpec`**: per the canonical taxonomy, `InteractionSpec(kind="encounter"/"overtake"/"collision")` describes **discrete events** at a specific phase checkpoint — bodies meeting, passing, colliding. Sustained contact pushing is **not** an encounter; it is a coupling that holds across an entire segment. The right encoding for sustained contact is the combination `RelationSpec(kind="same_ax", ...)` + `NewtonThirdLawPair(...)`, both covering the same segment. This is the **two-edge condition** documented in ARCHITECTURE.md line 1791-1794: composite-Newton emission requires both an N3 pair AND a `same_ax`/`same_as` relation on the same segment. Either alone is insufficient.
+
+**Why both `BodyTimeline`s have identical phase names (`start_0`, `end_1`)**: per Stage 2 validator rule #9 (ARCHITECTURE.md line 1782-1784), the `segment` tuple in a `NewtonThirdLawPair` must appear in both `body_a`'s and `body_b`'s timelines. Bodies are allowed independent phase names (per OD-4) but in this fixture they share — this is the simplest schema that satisfies the validator and matches the physical situation (both bodies at the same checkpoints in time).
+
+**Why `same_ax` and not `same_as`**: per ARCHITECTURE.md line 1711-1712, `same_ax` is the world-frame (flat) version, `same_as` the slope-frame version. Both bodies are on flat horizontal ground ⇒ `same_ax`. Using `same_as` would be a frame mismatch (no inclined plane present) and would fail the connected-component detection.
+
+**Numerical derivation (the worked example)**:
+- **Composite system detection**: bodies {1, 2} form a connected component because (i) the N3 pair `(start_0, end_1, body_a=1, body_b=2)` covers the segment, AND (ii) the `same_ax` relation covers the same segment with body_a=1, body_b=2. Both edge conditions met ⇒ `composite_system_newton_rules` emits the composite Newton equation.
+- **External-vs-internal classification** (per ARCHITECTURE.md line 1865-1866): any force whose `force_index` appears in an N3 pair where both bodies are in the component is **internal**. Here `F2|b1` and `F1|b2` are linked by the N3 pair ⇒ both internal (cancel in composite). `F1|b1` is **not** in any N3 pair ⇒ external. Result: `external_forces = {F1|b1 = 20 N at 0°}`, `Σm = 3 + 2 = 5 kg`.
+- **Goal α**: `dynamics.force_decomposition` on b1: `fx1|b1 = F1·cos(0°) = +20`. `cross_body.composite_system_newton` (representative body = min(component) = b1): `ax|...|b1 = sum(external_fx) / Σm = 20/5 = 4 m/s²` ✓.
+- **Goal β** (chain through body 2):
+  - `cross_body.shared_acceleration` (from `same_ax`): `ax|...|b2 = ax|...|b1 = 4`.
+  - `dynamics.newton_axis` on b2: `fnx|b2 = m_B · ax|b2 = 2·4 = 8`.
+  - `dynamics.collinear_force_sum` on b2 (no friction, only F1): `fnx|b2 = fx1|b2` ⇒ `fx1|b2 = 8`.
+  - `dynamics.force_decomposition` inverse on b2: `F1|b2 = fx1|b2 / cos(th_F1|b2) = 8/1 = 8 N` ✓.
+
+**Cross-check via body 1 isolation** (an independent path also generates β):
+- `dynamics.newton_axis` on b1: `fnx|b1 = m_A · ax|b1 = 3·4 = 12`.
+- `dynamics.collinear_force_sum` on b1: `fnx|b1 = fx1|b1 + fx2|b1` ⇒ `fx2|b1 = 12 − 20 = −8` (signed, opposing motion as expected).
+- `dynamics.force_decomposition` inverse on b1: `F2|b1 = fx2|b1 / cos(th_F2|b1) = −8 / cos(180°) = −8/(−1) = +8 N` ✓.
+- N3 pair sanity: `fx_action + fx_reaction = fx1|b2 + fx2|b1 = 8 + (−8) = 0` ✓.
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α: composite Newton path uses `cross_body.composite_system_newton` + `dynamics.force_decomposition`. Bucket coverage: `cross_body` (from `cross_body.*`) AND `newton` (from `dynamics.*`) per RQ-11 D-2 double-bucketing. `min_paths_per_strategy = {"cross_body": 1, "newton": 1}` is met by this single path.
+- β: there are **two** independent paths, both bucketed in `cross_body` and `newton`:
+  1. **Composite + body-2 isolation**: composite ⇒ `ax|b1` ⇒ `cross_body.shared_acceleration` ⇒ `ax|b2` ⇒ `dynamics.newton_axis` on b2 ⇒ `fx1|b2` ⇒ `dynamics.force_decomposition` ⇒ `F1|b2`. Mix of `cross_body.*` and `dynamics.*` ⇒ both buckets.
+  2. **Body-1 isolation + N3 link**: composite ⇒ `ax|b1` ⇒ `dynamics.newton_axis` on b1 (with N3-derived `fx2|b1`) ⇒ `cross_body.newton_third_law` linking ⇒ `fx1|b2 = −fx2|b1 = 8` ⇒ `dynamics.force_decomposition` ⇒ `F1|b2`. Mix of `cross_body.*` (`composite_system_newton`, `newton_third_law`) and `dynamics.*` ⇒ both buckets.
+
+  The two paths are independently valid and the BFS should find both. `min_paths_per_strategy = {"cross_body": 1, "newton": 1}` is the conservative minimum (1 path, double-counted).
+
+**`must_contain` rationale (different per goal)**:
+- **α** lists only `cross_body.composite_system_newton` and `dynamics.force_decomposition`. The `cross_body.shared_acceleration` family is **deliberately omitted** here: that rule fires `ax|b2 = ax|b1` only **after** `ax|b1` is found, so it is not in the path **leading to** the α goal. Per RQ-11 contract («every family ID listed here must appear in at least one PathStep across **this goal's** PathTree»), including it would cause a false failure even when the test correctly passes. The `cross_body.newton_third_law` family is similarly omitted — it's used in path #2 of β (cross-checking through body 1), not in α's path.
+- **β** lists the full chain: `cross_body.composite_system_newton` (to derive `ax`), `cross_body.shared_acceleration` (to propagate `ax|b1 → ax|b2`), `cross_body.newton_third_law` (the alternative chain through body 1), `dynamics.newton_axis` (Newton's 2nd law on the per-body level), `dynamics.collinear_force_sum` (sum of fx components), `dynamics.force_decomposition` (the F↔fx,fy bridge). All six are demonstrably in at least one of β's two paths.
+
+**Open question for implementer review** (non-blocking): the `flat.fy_force_sum` + `flat.fy_equilibrium` families fire on both bodies' segments (`contact` tag is present, `inclined_plane` is absent). They derive `n|b1` and `n|b2` (the normal forces from the floor on each body), but neither `n` value is needed for either goal — the segments are smooth, so friction is not in the chain. The BFS will compute these as side-effects. Listing them in `must_contain` is **not** strictly required (they don't lead to α or β), but a stricter regression test could include them to verify the y-axis force-balance machinery fires correctly even on multi-body setups. Decision: omit, matching the convention of α-side `must_contain` (lists only families on the goal-leading path). Verify on first green run.
+
+**Open question for implementer review** (non-blocking, broader): does `cross_body.composite_system_newton` produce a single rule variant or multiple (e.g. one per body in the component, with each body able to be the "representative")? ARCHITECTURE.md line 1832-1847 indicates the composite emits one Newton equation `Σf_external = Σm · a_ref` keyed to the representative body (= min body id in component). If the implementation emits per-body variants, this fixture's `min_paths_per_strategy.cross_body ≥ 1` still passes (1 of N variants is sufficient). No fixture change needed.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -391,4 +445,4 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | DRAFT — needs author review |
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | DRAFT — needs author review |
 | `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | DRAFT — needs author review |
-| `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | TODO |
+| `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | DRAFT — needs author review |

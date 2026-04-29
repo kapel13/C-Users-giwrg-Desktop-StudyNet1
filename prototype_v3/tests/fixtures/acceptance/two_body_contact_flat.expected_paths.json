@@ -1,0 +1,40 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "cross_body": 1,
+      "newton": 1
+    },
+    "must_contain_rule_families": [
+      "cross_body.composite_system_newton",
+      "dynamics.force_decomposition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
+    ],
+    "expected_goal_value": 4.0,
+    "tolerance": 0.001
+  },
+  "beta": {
+    "min_paths_per_strategy": {
+      "cross_body": 1,
+      "newton": 1
+    },
+    "must_contain_rule_families": [
+      "cross_body.composite_system_newton",
+      "cross_body.newton_third_law",
+      "cross_body.shared_acceleration",
+      "dynamics.newton_axis",
+      "dynamics.collinear_force_sum",
+      "dynamics.force_decomposition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
+    ],
+    "expected_goal_value": 8.0,
+    "tolerance": 0.001
+  }
+}

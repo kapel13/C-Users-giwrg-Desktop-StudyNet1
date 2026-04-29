@@ -1,0 +1,72 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["start_0", "end_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "start_0",
+          "to_phase": "end_1",
+          "tags": ["contact", "no_friction", "constant_acceleration"]
+        }
+      ]
+    },
+    {
+      "body": 2,
+      "phases": ["start_0", "end_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "start_0",
+          "to_phase": "end_1",
+          "tags": ["contact", "no_friction", "constant_acceleration"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 3,
+    "m|b2": 2,
+    "g": 10,
+    "F1|start_0|end_1|b1": 20,
+    "th_F1|start_0|end_1|b1": 0,
+    "th_F2|start_0|end_1|b1": 180,
+    "th_F1|start_0|end_1|b2": 0
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "κοινή επιτάχυνση",
+      "quantity": "ax|start_0|end_1|b1",
+      "extra_known": {}
+    },
+    {
+      "id": "beta",
+      "label": "δύναμη επαφής μεταξύ Α και Β",
+      "quantity": "F1|start_0|end_1|b2",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [
+    {
+      "kind": "same_ax",
+      "body_a": 1,
+      "body_b": 2,
+      "phase_a": "start_0",
+      "phase_b": "start_0",
+      "end_phase_a": "end_1",
+      "end_phase_b": "end_1"
+    }
+  ],
+  "newton_third_law_pairs": [
+    {
+      "segment": ["start_0", "end_1"],
+      "body_a": 1,
+      "force_index_a": 2,
+      "body_b": 2,
+      "force_index_b": 1
+    }
+  ]
+}
