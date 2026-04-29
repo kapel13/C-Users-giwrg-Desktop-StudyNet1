@@ -69,16 +69,18 @@ Control flow:
 
     4. Compose outcome_code via _flow_outcome_code(...) and human-readable
        summary via _summary(...). Both helpers are copied from v2 and
-       unchanged in logic — they embody the stable
-       "teacher_statement_path_flow.v1" contract.
+       unchanged in logic — they embody the
+       "teacher_statement_path_flow.v2" contract (bumped from v1 in the
+       multi-goal migration: see ARCHITECTURE.md §"Multi-goal exercises"
+       and the DTO change table for the full delta).
 
     5. return TeacherStatementPathFlowResult(
-           contract_version="teacher_statement_path_flow.v1",
+           contract_version="teacher_statement_path_flow.v2",
            outcome_code=...,
            summary=...,
            path_generation_executed=path_generation_executed,
            ingestion=ingestion,
-           teacher_paths=teacher_paths,
+           path_trees=path_trees,           # dict[goal_id, PathTree] from generate_path_trees
        )
 
 Outcome-code state machine (unchanged from v2):

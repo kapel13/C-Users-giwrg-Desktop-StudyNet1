@@ -77,12 +77,12 @@ Control flow:
        summary via _summary(...) — same helpers as the cached orchestrator.
 
     5. return TeacherStatementPathFlowResult(
-           contract_version="teacher_statement_path_flow.v1",
+           contract_version="teacher_statement_path_flow.v2",
            outcome_code=...,
            summary=...,
            path_generation_executed=path_generation_executed,
            ingestion=ingestion,
-           teacher_paths=teacher_paths,
+           path_trees=path_trees,           # dict[goal_id, PathTree] from generate_path_trees
        )
 
 Relationship to generate_paths_from_statement:

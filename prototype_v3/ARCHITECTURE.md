@@ -2582,7 +2582,7 @@ def ingest_statement(
         cot_reasoning=cot_reasoning,
     )
     return TeacherStatementIngestionResult(
-        contract_version="teacher_statement_ingestion.v1",
+        contract_version="teacher_statement_ingestion.v2",
         outcome_code=path_preparation_outcome,
         summary="...",
         statement_text=statement_text,
@@ -4070,7 +4070,7 @@ This section documents the contract between the v3.0 teacher-side pipeline (whic
 
 ### Context — the "off-goal valid step" requirement
 
-The system goal explicitly accepts student steps that are physically valid but do **not** advance toward the goal that the current sub-question is asking about: a student who applies a correct kinematic identity at an intermediate phase, even one that produces a quantity not on any goal-reaching path for `path_trees[goal_id]`, must not be marked wrong. Concretely: in a constant-acceleration exercise whose sub-question α asks for `dx`, a student who first writes `v = v₀ + a·dt` (deriving `v`, which `path_trees["alpha"]` does not need) is doing legitimate physics. The current `path_trees[goal_id]` is **goal-directed** for that specific goal — `discover_paths` records a path only when `state.has(goal_quantity)`. Side branches that fire valid rules but never reach the goal are pruned by `max_depth` / `max_paths` budget management. A tree-only matcher would therefore see the student's step as "not in any teacher path for this sub-question" and incorrectly flag it as off-path. Note also that in multi-goal exercises, the same student step may be off-tree for the active sub-question's goal but on-tree for a different sub-question's goal — the optional cross-goal check (algorithm step 3, below) handles this case explicitly.
+The system goal explicitly accepts student steps that are physically valid but do **not** advance toward the goal that the current sub-question is asking about: a student who applies a correct kinematic identity at an intermediate phase, even one that produces a quantity not on any goal-reaching path for `path_trees[goal_id]`, must not be marked wrong. Concretely: in a constant-acceleration exercise whose sub-question α asks for `dx`, a student who first writes `v = v₀ + a·dt` (deriving `v`, which `path_trees["alpha"]` does not need) is doing legitimate physics. The current `path_trees[goal_id]` is **goal-directed** for that specific goal — `discover_paths` records a path only when `state.has(goal_quantity)`. Side branches that fire valid rules but never reach the goal are pruned by `max_depth` / `max_paths` budget management. A tree-only matcher would therefore see the student's step as "not in any teacher path for this sub-question" and incorrectly flag it as off-path.
 
 Three options were considered:
 
@@ -4127,19 +4127,11 @@ The student answers each sub-question separately; the matcher classifies each su
                                                               (rule fires but math degenerate —
                                                                typically division by an unknown
                                                                that bound to zero)
-
-3. Optional cross-goal check (only when step #1 and #2 both classify as
-   off-tree-not-yet-validated — disambiguates "did the student answer the wrong
-   sub-question?" from "is the step inappropriate?")
-   For each other_goal_id in path_trees if other_goal_id != goal_id:
-     Run step 1 against path_trees[other_goal_id]
-     If it MATCHES there → MATCHED_WRONG_GOAL (student solved a different sub-question)
-   If none match → fall through to step 2's INAPPROPRIATE classification.
 ```
 
 The fallback path is what carries the "off-goal valid step" semantics — and it is per-sub-question, since each sub-question has its own `goal_id` and its own accumulated_state replay. Every legitimate physics step a student writes corresponds to one rule fire (or, for student shortcuts, a future tagged shortcut rule — see "Forward-compat: student shortcuts" below). The matcher does not need to enumerate side-branch paths in advance; it validates them lazily, one rule at a time, only for steps the student actually wrote.
 
-The optional cross-goal check (step 3) is a forward-compat hook for grading — it lets the system distinguish "the student wrote something irrelevant" from "the student answered β instead of α". For v3.0 the matcher itself is out of scope, but recording this distinction now means the recognizer / grader has a clear signal to consume when it ships.
+**Cross-goal classification (e.g. "the student answered β instead of α") is out of scope for v3.0** — neither the matcher contract nor the recognizer contract attempts to detect "wrong-sub-question" answers. The two cases that would require it ("student wrote nonsense" vs "student wrote a correct answer for a different sub-question") collapse into the same `INAPPROPRIATE` / fallback classification in v3.0. If a future cycle wants the distinction, it can layer a separate cross-goal check on top of the per-goal classification — the necessary inputs (per-goal `path_trees[goal_id]`, the recognizer's `goal_id` assignment) are already in the contract. No v3.0 spec change is needed to enable that future layer; what is excluded is the normative requirement that the matcher implement it.
 
 ### Persistence policy — `rule_library` is recomputed, not stored
 

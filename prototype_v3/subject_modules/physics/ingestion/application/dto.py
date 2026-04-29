@@ -73,9 +73,12 @@ v3 dataclasses (all @dataclass(frozen=True)):
           `IngestionIssue(severity="error")` entries on `issues`. The v2
           half-ready `ExerciseCandidate` path was rarely useful and leaked
           LLM error states into downstream code.
-        - `contract_version` stays "teacher_statement_ingestion.v1" for
-          stable consumer wiring; the removal of ExerciseCandidate is not
-          a breaking wire change (consumers read parsed_exercise directly).
+        - `contract_version` is "teacher_statement_ingestion.v2" — the
+          ParsedExercise.unknown → goals: list[GoalSpec] schema migration
+          and the StatementExtractionSnapshot.goal (singular) → goals
+          (tuple) reshape are wire-breaking field renames, so the contract
+          bumps from v1 to v2. ExerciseCandidate was removed in the same
+          cycle; consumers read parsed_exercise + goals directly.
         Properties preserved: `is_usable`, `requires_review`,
         `path_generation_ready`.
 
