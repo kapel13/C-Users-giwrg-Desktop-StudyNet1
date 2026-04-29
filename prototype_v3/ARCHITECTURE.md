@@ -3442,7 +3442,7 @@ def discover_paths(
 ) -> PathTree:
 ```
 
-This makes it fully subject-agnostic. The caller (`generate_path_tree` use case) handles `ParsedExercise` → primitives conversion.
+This makes it fully subject-agnostic. The caller (`generate_path_trees` use case) handles `ParsedExercise` → primitives conversion, calling `discover_paths` once per `GoalSpec` in `exercise.goals`.
 
 The `active_rule_families` filter inside the BFS loop is **removed**. In v3, rules are pre-filtered per-segment by `all_rules_for_exercise()` before being passed to the BFS. The BFS runs every rule it receives — no family check needed.
 
@@ -3740,7 +3740,7 @@ The 6 exercises (minimum coverage):
 
 ### RQ-12: `DiscoveryConfig` placement — RESOLVED
 
-**Decision**: Keep `DiscoveryConfig` in `discovery_engine.py`, co-located with the BFS engine (its only consumer). It is an implementation detail of the BFS algorithm, not a domain concept. The `generate_path_tree` use case can construct it from `BootstrapSettings` at call time if needed.
+**Decision**: Keep `DiscoveryConfig` in `discovery_engine.py`, co-located with the BFS engine (its only consumer). It is an implementation detail of the BFS algorithm, not a domain concept. The `generate_path_trees` use case can construct it from `BootstrapSettings` at call time if needed; the same `DiscoveryConfig` instance is reused across all per-goal BFS invocations within an exercise.
 
 ---
 
