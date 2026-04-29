@@ -4,7 +4,7 @@
     "energy": 1
   },
   "must_contain_rule_families": [
-    "kinematics.projectile_vertical_motion",
+    "kinematics.const_accel",
     "energy.mechanical_conservation",
     "energy.kinetic_definition",
     "energy.gravitational_pe_definition"
