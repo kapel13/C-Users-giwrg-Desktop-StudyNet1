@@ -1,1 +1,1 @@
-"""CLI tool: evaluate_submission. STATUS: Unchanged from prototype_v2. Import fixes."""
+"""CLI tool: evaluate_submission. STATUS: Deferred — student-side, requires v3-specific redesign (RQ-6)."""

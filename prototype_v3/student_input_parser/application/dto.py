@@ -1,1 +1,1 @@
-"""Student input parser DTOs. STATUS: Unchanged from prototype_v2."""
+"""Student input parser DTOs. STATUS: Deferred — requires v3-specific redesign. Placeholder only (RQ-6)."""

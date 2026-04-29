@@ -504,7 +504,7 @@ class PathTree:
 ```
 
 **What is persisted**:
-- `variant_id` — the deterministic `RuleVariant.id` string (stable across runs, format `"family::scope::body"` per the existing convention used by BFS cycle dedup at line 1212).
+- `variant_id` — the deterministic `RuleVariant.id` string (stable across runs, format `"family::scope::body"` per the existing convention used by BFS cycle dedup — see `_derivation_fingerprint` in the BFS section above).
 - `family` — for fast bucketing without re-parsing `variant_id`.
 - `produced` — `QuantityRef.render()` string (round-trips via `QuantityRef.from_render`).
 - `produced_value` — float. NaN/Inf cannot occur (BFS rejects via `is_finite_number`).
@@ -624,16 +624,19 @@ Both `kinematics_1d_const_accel_core_laws` and `kinematics_1d_uniform_core_laws`
 def _kinematics_1d_const_accel(
     start: str, end: str, body: int,
     vel: str, acc: str, disp: str,
+    family: str,
 ) -> tuple[RuleVariant, ...]:
     vel_start = state(vel, start, body)
     vel_end   = state(vel, end, body)
     acc_ref   = segment(acc, start, end, body)
     disp_ref  = segment(disp, start, end, body)
     # identical rule structure (v=v₀+at, s=v₀t+½at², v²=v₀²+2as, etc.)
+    # every emitted RuleVariant carries `family=family` (caller-supplied)
 
 def _kinematics_1d_uniform(
     start: str, end: str, body: int,
     vel: str, disp: str,
+    family: str,
 ) -> tuple[RuleVariant, ...]:
     vel_start = state(vel, start, body)
     vel_end   = state(vel, end, body)
@@ -642,19 +645,32 @@ def _kinematics_1d_uniform(
     # disp = vel_start · dt   (and 2 inverses)
     # vel_end = vel_start     (constant velocity — needed so BFS can derive vel_end)
     # vel_start = vel_end     (reverse)
+    # every emitted RuleVariant carries `family=family` (caller-supplied)
 
 def kinematics_1d_const_accel_core_laws(start, end, body):
-    return _kinematics_1d_const_accel(start, end, body, vel="vx", acc="ax", disp="dx")
+    return _kinematics_1d_const_accel(
+        start, end, body, vel="vx", acc="ax", disp="dx",
+        family="kinematics.const_accel",
+    )
 
 def kinematics_1d_uniform_core_laws(start, end, body):
-    return _kinematics_1d_uniform(start, end, body, vel="vx", disp="dx")
+    return _kinematics_1d_uniform(
+        start, end, body, vel="vx", disp="dx",
+        family="kinematics.uniform",
+    )
 
 # in inclined_plane_laws.py:
 def inclined_kinematics_const_accel_laws(start, end, body):
-    return _kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")
+    return _kinematics_1d_const_accel(
+        start, end, body, vel="vs", acc="as", disp="ds",
+        family="inclined_plane.kinematics_const_accel",
+    )
 
 def inclined_kinematics_uniform_laws(start, end, body):
-    return _kinematics_1d_uniform(start, end, body, vel="vs", disp="ds")
+    return _kinematics_1d_uniform(
+        start, end, body, vel="vs", disp="ds",
+        family="inclined_plane.kinematics_uniform",
+    )
 ```
 
 Same mathematical structure, different QuantityRef names. The inclined variants live in `inclined_plane_laws.py` and operate on the inclined-frame kinematic quantities: `vs` (state), `as` (segment), `ds` (segment) — distinct from `vx`/`ax`/`dx` (standard horizontal frame).
@@ -4282,13 +4298,13 @@ These follow directly from the contract; recording them keeps the teacher side h
 
 1. **`PathTree` stays goal-directed.** No change to `discover_paths`. The BFS terminates per the existing `max_paths` / queue-empty / `max_depth` conditions; no extension to capture side branches, no second pass after goal hit. The rejection of the "full reachability tree" option above is binding for v3.0.
 
-2. **`PathTree.paths_saturated` is load-bearing for matcher correctness, and is per-goal.** When `path_trees[goal_id].paths_saturated=True`, the matcher **must** run the off-tree fallback for **that specific goal** even on steps that appear to match its tree, because the tree is incomplete and a "matching" step might be in the unexplored remainder under a different (more correct) classification. Saturation in one goal's tree does **not** affect the matcher's confidence in another goal's tree (each is independently bounded by `max_paths`). A naive tree-only matcher would silently misclassify saturated cases. The flag is already specified (line ~433); this contract pins down its operational semantics rather than leaving them to matcher implementer discretion.
+2. **`PathTree.paths_saturated` is load-bearing for matcher correctness, and is per-goal.** When `path_trees[goal_id].paths_saturated=True`, the matcher **must** run the off-tree fallback for **that specific goal** even on steps that appear to match its tree, because the tree is incomplete and a "matching" step might be in the unexplored remainder under a different (more correct) classification. Saturation in one goal's tree does **not** affect the matcher's confidence in another goal's tree (each is independently bounded by `max_paths`). A naive tree-only matcher would silently misclassify saturated cases. The flag is already specified in the `PathTree` dataclass (see `path_discovery/domain/` section); this contract pins down its operational semantics rather than leaving them to matcher implementer discretion.
 
-3. **`PathStep.tags` propagation must be preserved engine-side, even though v3.0 emits no tags.** The forward-compat tagging field (line ~162-173, ~419) is the channel through which the future matcher classifies matches as `textbook_form`, `student_shortcut`, `skill:*`, etc. v3.0 emits `tags=()` from every generator, but the engine-level propagation contract (`PathStep` copies `RuleVariant.tags` verbatim, no transformation, no filtering) is mandatory now — retrofitting it later would touch every persisted PathTree. This contract makes the propagation requirement explicit instead of leaving it as an inferred property of the field's existence.
+3. **`PathStep.tags` propagation must be preserved engine-side, even though v3.0 emits no tags.** The forward-compat tagging field (see `RuleVariant.tags` in Core Data Structures and `PathStep.tags` in `path_discovery/domain/`) is the channel through which the future matcher classifies matches as `textbook_form`, `student_shortcut`, `skill:*`, etc. v3.0 emits `tags=()` from every generator, but the engine-level propagation contract (`PathStep` copies `RuleVariant.tags` verbatim, no transformation, no filtering) is mandatory now — retrofitting it later would touch every persisted PathTree. This contract makes the propagation requirement explicit instead of leaving it as an inferred property of the field's existence.
 
 4. **`all_rules_for_exercise(exercise)` becomes public API.** It was previously documented as the BFS feeder; this contract elevates it to a stable public entry point consumed by both the BFS and the future matcher. Signature changes require a contract version bump. The function lives in `subject_modules/physics/domain/skill_rules.py` and is accessible via the package's public namespace.
 
-5. **`families.md` is required for matcher feedback rendering, not optional.** The matcher classifies steps as `MATCHED` / `VALID_OFF_GOAL` / `INAPPROPRIATE` / `ARITHMETIC_ERROR` / `UNRECOGNIZED`, but rendering Greek feedback ("Δεν εφάρμοσες σωστά την οικογένεια Χ") requires the Greek family names. The `families.md` companion artifact (Companion artifact section, ~line 2656) is a **hard dependency** of the matcher cycle. It is listed there as forward-compat infrastructure; this contract makes the dependency explicit so the operational artifact is not deprioritized.
+5. **`families.md` is required for matcher feedback rendering, not optional.** The matcher classifies steps as `MATCHED` / `VALID_OFF_GOAL` / `INAPPROPRIATE` / `ARITHMETIC_ERROR` / `UNRECOGNIZED`, but rendering Greek feedback ("Δεν εφάρμοσες σωστά την οικογένεια Χ") requires the Greek family names. The `families.md` companion artifact (see §"Companion artifact: families.md" earlier in this doc) is a **hard dependency** of the matcher cycle. It is listed there as forward-compat infrastructure; this contract makes the dependency explicit so the operational artifact is not deprioritized.
 
 ### Forward-compat: student shortcuts
 
@@ -4308,7 +4324,8 @@ Decision-state for the recognizer/matcher cycle, frozen here so the teacher-side
 
 | Pinned | Where in this doc |
 |---|---|
-| `PathTree` is goal-directed and persisted as JSON keyed by `variant_id` | §"PathTree persistence format" |
+| `PathTree` stays goal-directed (no full reachability tree) | §"Implications for v3.0" #1 |
+| `PathTree` persists as JSON keyed by `variant_id` (B1) | §"PathTree persistence format" |
 | `paths_saturated` flag is per-goal and operational for matcher correctness | §"Implications for v3.0" #2 |
 | `PathStep.tags` propagation is engine-side, verbatim, even when empty | §"Implications for v3.0" #3 |
 | `RuleVariant.id` is a deterministic pure function of `(family, scope, body, named-direction)` | §"PathTree persistence format" — `variant_id` stability contract |
