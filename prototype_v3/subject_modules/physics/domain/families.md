@@ -508,4 +508,362 @@ yet been mapped to a chapter use `curriculum: TBD`.
 # (zero-impulse runs). Collisions also require new collision events in
 # `events.py` (ELASTIC, INELASTIC, PERFECTLY_INELASTIC). Until that
 # work lands, exercises in this chapter cannot be solved by the v3 BFS.
+
+# ───────────────────────────────────────────────────────────────────────
+# Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+# ───────────────────────────────────────────────────────────────────────
+
+---
+
+- id: inclined_plane.gravity_decomposition
+  greek_name: Ανάλυση του βάρους σε άξονες κεκλιμένου επιπέδου
+  description: >
+    Per-segment scalar↔vector bridge between gravitational acceleration
+    and its slope-frame components: gs = g·sin(phi), gn = g·cos(phi),
+    plus inverses solving for any of g, phi, gs, gn (8 variants total).
+    Foundation of slope-frame physics — feeds slope_force_sum and
+    perp_force_sum.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_gravity_decomposition_rules
+
+---
+
+- id: inclined_plane.path_geometry
+  greek_name: Γεωμετρία διαδρομής στο κεκλιμένο επίπεδο
+  description: >
+    Per-segment geometric bridge between slope-frame and world-frame
+    displacements via the incline angle: ds, dn ↔ dx, dy through phi
+    (6 variants). Lets the BFS reach world-frame y from slope-frame
+    distance (and vice-versa), required by the energy chain on inclines
+    (W_gravity needs dy, mechanical conservation needs y).
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_path_geometry_rules
+
+---
+
+- id: inclined_plane.perp_force_sum
+  greek_name: Σύνθεση δυνάμεων κατά την κάθετο στο κεκλιμένο επίπεδο
+  description: >
+    Per-segment net perpendicular-axis force on the slope:
+    fnn = n − m·gn + Σ fni (signed, +n away from slope). Term list
+    computed at rule-generation time from the segment's force indices.
+    Slope-frame analogue of flat.fy_force_sum.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_perp_force_sum_rules
+
+---
+
+- id: inclined_plane.perp_equilibrium
+  greek_name: Ισορροπία κατά την κάθετο στο κεκλιμένο επίπεδο
+  description: >
+    Zero-argument perpendicular-axis equilibrium fnn = 0, always active
+    when the segment carries the inclined_plane tag (body stays on the
+    surface). Combines with inclined_plane.perp_force_sum to derive the
+    normal force n. Slope-frame analogue of flat.fy_equilibrium.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_perp_equilibrium_rules
+
+---
+
+- id: inclined_plane.newton_perp
+  greek_name: 2ος νόμος Νεύτωνα κατά την κάθετο στο κεκλιμένο επίπεδο
+  description: >
+    Perpendicular-axis Newton's 2nd law on the slope: fnn = m·an_perp.
+    Reserved for future scenarios where the body lifts off the surface
+    (an_perp ≠ 0) — analogous to the role flat.newton_y plays for the
+    flat-surface y-axis. v3.0 exercises always have perpendicular
+    equilibrium so this family rarely fires; it exists for completeness
+    and forward compatibility.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_newton_perp_rules
+
+---
+
+- id: inclined_plane.slope_force_sum
+  greek_name: Άθροισμα δυνάμεων κατά μήκος του κεκλιμένου
+  description: >
+    Per-segment net force along the slope: fns = m·gs + fs_friction
+    (signed, gated) + Σ fsi. The gravity term gs is always included
+    (gravity always acts along the slope); fs_friction is included only
+    when sliding_down or sliding_up gates one of inclined_plane.fs_
+    friction_{down,up}; indexed slope force terms are added per force
+    present in the segment.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_slope_force_sum_rules
+
+---
+
+- id: inclined_plane.newton_slope
+  greek_name: 2ος νόμος Νεύτωνα κατά μήκος του κεκλιμένου
+  description: >
+    Slope-axis Newton's 2nd law: fns = m·as. Plus inverses for m or as.
+    Always active when the segment carries the inclined_plane tag.
+    Closes the slope-frame dynamics chain together with
+    inclined_plane.slope_force_sum.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_newton_slope_rules
+
+---
+
+- id: inclined_plane.slope_force_decomposition
+  greek_name: Ανάλυση εξωτερικής δύναμης σε άξονες κεκλιμένου επιπέδου
+  description: >
+    Per force index i, per-segment scalar↔vector bridge between an
+    external force's magnitude/angle and its slope-frame components:
+    fsi, fni ↔ Fi, th_Fi (6 variants). Slope-frame analogue of
+    dynamics.force_decomposition; feeds slope_force_sum and
+    perp_force_sum on inclined segments.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_frame_force_decomposition_rules
+
+---
+
+- id: inclined_plane.fs_friction_down
+  greek_name: Σήμανση τριβής όταν το σώμα ολισθαίνει προς τα κάτω
+  description: >
+    Tag-gated by sliding_down: fs_friction = +f (friction opposes
+    downward slope motion → positive along the +s convention).
+    Slope-frame analogue of flat.fx_friction_moving_left.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_fs_friction_down_rules
+
+---
+
+- id: inclined_plane.fs_friction_up
+  greek_name: Σήμανση τριβής όταν το σώμα ολισθαίνει προς τα πάνω
+  description: >
+    Tag-gated by sliding_up: fs_friction = −f. Mirror of
+    inclined_plane.fs_friction_down. Mutually exclusive — exactly one
+    of the two is emitted per inclined rough-surface segment.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_fs_friction_up_rules
+
+---
+
+- id: inclined_plane.kinematics_const_accel
+  greek_name: Ομαλά μεταβαλλόμενη κίνηση κατά μήκος του κεκλιμένου
+  description: >
+    Per-segment slope-frame constant-acceleration kinematic chain on
+    (vs, as, ds): vs = vs0 + as·dt, ds = vs0·dt + ½·as·dt², vs² = vs0² +
+    2·as·ds, plus inverses. Same physical content as
+    kinematics.const_accel reparametrised onto the slope axis.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_kinematics_const_accel_laws
+
+---
+
+- id: inclined_plane.kinematics_uniform
+  greek_name: Ομαλή κίνηση κατά μήκος του κεκλιμένου
+  description: >
+    Per-segment slope-frame uniform-velocity kinematics: ds = vs · dt
+    with vs_end = vs_start. Slope-frame analogue of kinematics.uniform.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_kinematics_uniform_laws
+
+---
+
+- id: inclined_plane.velocity_magnitude_definition
+  greek_name: Μέτρο ταχύτητας στο κεκλιμένο (vm = sqrt(vs²))
+  description: >
+    Per-phase forward-only identity vm = sqrt(vs²) on inclined motion.
+    The body is constrained to the slope, so total speed equals the
+    absolute value of the slope-frame signed velocity (no perpendicular
+    component, guaranteed by inclined_plane.perp_equilibrium). Closes
+    the energy chain on inclines — without it, Ek ← vm has no path to
+    reach vs.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_velocity_magnitude_definition_rules
+
+---
+
+- id: inclined_plane.velocity_sign_down
+  greek_name: Πρόσημο ταχύτητας στο κεκλιμένο (κίνηση προς τα κάτω)
+  description: >
+    Tag-gated by sliding_down: vs = +vm (with the +s-down convention).
+    Provides the inverse direction vm → vs unambiguously when motion
+    direction is known. Required so the energy chain can flow both ways
+    between vm and vs.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_velocity_sign_down_rules
+
+---
+
+- id: inclined_plane.velocity_sign_up
+  greek_name: Πρόσημο ταχύτητας στο κεκλιμένο (κίνηση προς τα πάνω)
+  description: >
+    Tag-gated by sliding_up: vs = −vm. Mirror of
+    inclined_plane.velocity_sign_down; the two are mutually exclusive.
+  curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/inclined_plane_laws.py::inclined_velocity_sign_up_rules
+
+# ───────────────────────────────────────────────────────────────────────
+# Cross-segment / multi-body linking — δεν ανήκουν σε ένα κεφάλαιο
+# ───────────────────────────────────────────────────────────────────────
+#
+# These families do not teach a new physical law; they encode structural
+# linking between segments of the same body or between bodies that share
+# an axis. They are activated by exercise structure (RelationSpec
+# entries, NewtonThirdLawPair entries, multi-segment shared-acceleration
+# tags), not by a curriculum chapter. Multiple chapters reuse them
+# («Δυναμική στο επίπεδο» for two-body contact, «Διατήρηση της Ορμής»
+# for collision linking once the momentum domain ships, «Δυναμική στο
+# κεκλιμένο» for shared-incline pairs, etc.). They are tagged
+# `curriculum: TBD` so the curriculum-filter UI can either group them
+# under a meta-section or assign them per consuming chapter at runtime.
+
+---
+
+- id: cross_body.composite_system_newton
+  greek_name: 2ος νόμος Νεύτωνα στο σύνθετο σύστημα σωμάτων
+  description: >
+    For each connected component of bodies linked by both a
+    NewtonThirdLawPair and a same_ax (or same_as) RelationSpec on the
+    same segment, sums the external forces of all bodies in the
+    component and emits Σ F_external = (Σ m_i) · a_common (plus
+    solve-for-one-unknown inverses). Internal action/reaction forces
+    are excluded from the sum. Primary deadlock-breaker for two-body
+    contact problems where per-body Newton equations are circularly
+    coupled.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/interaction_rules.py::composite_system_newton_rules
+
+---
+
+- id: cross_body.encounter_linking
+  greek_name: Δεσμοί συνάντησης (ίδια θέση / ίδιος χρόνος)
+  description: >
+    Bidirectional value-copy rules for positional / temporal RelationSpec
+    kinds: same_x (x[body_a, phase_a] = x[body_b, phase_b]), same_y,
+    same_dt. Generated per RelationSpec so the BFS can propagate the
+    equality in either direction. Used by encounter / catch-up scenarios.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
+
+---
+
+- id: cross_body.shared_acceleration
+  greek_name: Κοινή επιτάχυνση μεταξύ σωμάτων
+  description: >
+    Bidirectional value-copy rules from same_ax (flat axis) or same_as
+    (slope axis) RelationSpec entries: ax / as is equated across two
+    bodies on the indicated segments. Also consumed by the composite
+    Newton generator as the second edge condition for rigid-unit motion.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
+
+---
+
+- id: cross_body.shared_speed
+  greek_name: Κοινό μέτρο ταχύτητας μεταξύ σωμάτων
+  description: >
+    Bidirectional value-copy rule from same_vm RelationSpec: vm[body_a,
+    phase_a] = vm[body_b, phase_b]. Used in scenarios where two bodies
+    arrive with the same speed at a common phase (e.g. perfectly
+    inelastic collision endpoint, once the momentum domain ships).
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
+
+---
+
+- id: cross_body.shared_incline
+  greek_name: Κοινή γωνία κεκλιμένου επιπέδου μεταξύ σωμάτων
+  description: >
+    Bidirectional value-copy rule from same_phi RelationSpec: phi is
+    equated between each body's unique inclined segment. Stage 2
+    guarantees each referenced body has exactly one inclined segment so
+    the lookup is unambiguous; the restriction is intentional for v3.0
+    scope and matches the Greek-curriculum reality.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
+
+---
+
+- id: kinematics.constant_acceleration_link_x
+  greek_name: Ισότητα οριζόντιας επιτάχυνσης σε διαδοχικά τμήματα
+  description: >
+    Cross-segment ax equality emitted when the constant_acceleration_
+    shared tag is present on ≥2 flat segments of the same body: ax is
+    equated pairwise across all segments in the shared run. Lets the
+    BFS propagate a single computed acceleration value to every
+    segment that physically shares it.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/structural_laws.py::constant_segment_quantity_linking_rules
+
+---
+
+- id: kinematics.constant_acceleration_link_s
+  greek_name: Ισότητα επιτάχυνσης κατά μήκος κεκλιμένου σε διαδοχικά τμήματα
+  description: >
+    Cross-segment as equality emitted when the constant_acceleration_
+    shared tag is present on ≥2 inclined segments of the same body.
+    Slope-frame mirror of kinematics.constant_acceleration_link_x;
+    same generator helper, different quantity name.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/structural_laws.py::constant_segment_quantity_linking_rules
+
+# ───────────────────────────────────────────────────────────────────────
+# Reserved families (no current curriculum mapping)
+# ───────────────────────────────────────────────────────────────────────
+
+---
+
+- id: flat.newton_y
+  greek_name: 2ος νόμος Νεύτωνα κατά y σε επίπεδη επιφάνεια
+  description: >
+    Per-segment vertical Newton's 2nd law on a flat surface:
+    fny = m·ay. Reserved for future scenarios where the body lifts off
+    the horizontal surface (vertical_motion tag — e.g. a ball on a
+    spring board, a body launched vertically while still in contact).
+    No v3.0 acceptance exercise activates this family; it is documented
+    here so the operational artifact mirrors the canonical list 1-to-1
+    and so future curriculum work can flip the status to chapter-mapped
+    `active` without renaming.
+  curriculum: TBD
+  status: reserved
+  introduced_in: v3.0
+  defined_in: physics/domain/dynamics_laws.py::flat_newton_y_rules
 ```
