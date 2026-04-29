@@ -165,6 +165,29 @@ All exact: `vx_launch = vy_launch = vm·cos(45°) = 10·sqrt(2)`. APEX gives `vy
 
 ---
 
+## `inclined_smooth` — notes
+
+**Numerical answer**: `vs|base_1|b1 = +sqrt(40) ≈ 6.324555320336759 m/s`
+
+**Sign rationale** (critical for this fixture): `vs` is the **signed** slope-frame velocity. OD-2 fixes `+s` as down the slope, so a body sliding down the slope must have `vs > 0`. The `expected_goal_value` is therefore `+6.3246`, **not** the unsigned magnitude `6.3246` (which would be the value of `vm|base_1|b1`). A regression that flipped the sign of `inclined_plane.velocity_sign_down` (the `vs = +vm` rule, gated by `sliding_down` per ARCHITECTURE.md line 1169) would surface here as a failed `expected_goal_value` check while `min_paths_per_strategy` still passes — exactly the kind of bug the pinned signed value catches.
+
+**Why both `y|top_0|b1 = 2` and `y|base_1|b1 = 0` are in `known`**: the energy strategy for goal α requires `Ug` at both phases. `h = ds·sin(phi) = 4·sin(30°) = 2 m` is the height of the top above the base; choosing the base as the `y = 0` reference plants `y|top_0 = +2` and `y|base_1 = 0`. Per `energy.gravitational_pe_definition` (ARCHITECTURE.md line 1289), the LLM is responsible for emitting `y` values at each phase using the stated reference level. Without these emissions, `Em|top_0` cannot be computed and the energy strategy bucket is empty — collapsing the test to a single newton-only path.
+
+**Why `vs|top_0|b1 = 0` and not `vx`/`vy`**: on `inclined_plane` segments, the v3 architecture uses slope-frame state quantities (`vs`, `as`, `ds`) and explicitly excludes the world-frame horizontal kinematic families (per ARCHITECTURE.md line 1995, `kinematics.const_accel` is in the `inclined_plane` tag's `excludes` set). The slope-frame counterpart is `inclined_plane.kinematics_const_accel`. Emitting `vx` or `vy` at top would be wrong-frame for this regime and would not feed any rule in this segment.
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α has two independent paths, both bucketed (and double-counting allowed when buckets co-occur per RQ-11 D-2):
+  1. **Newton path** — `inclined_plane.gravity_decomposition` (gs = g·sin(phi) = 5, gn = g·cos(phi)) + `inclined_plane.slope_force_sum` (fns = m·gs = 10, no friction term, no external indexed forces) + `inclined_plane.newton_slope` (as = fns/m = 5) + `inclined_plane.kinematics_const_accel` (vs² = vs0² + 2·as·ds = 40) + `inclined_plane.velocity_magnitude_definition` and `inclined_plane.velocity_sign_down` for sign closure (vs = +sqrt(40)). All families are `inclined_plane.*` ⇒ `newton` bucket per RQ-11 strategy bucketing rules.
+  2. **Energy path** — `energy.kinetic_definition` (Ek_top = 0 from vm_top = 0 via `inclined_plane.velocity_magnitude_definition` forward `vm = sqrt(vs²) = 0`) + `energy.gravitational_pe_definition` (Ug_top = m·g·y_top = 40) + `energy.mechanical_definition` (Em_top = 40) + `energy.mechanical_conservation` (segment is `no_friction` AND has no external indexed forces — both gating conditions met per ARCHITECTURE.md lines 2110-2114) + `energy.gravitational_pe_definition` and `energy.mechanical_definition` inverse for Ek_base = 40 + `energy.kinetic_definition` inverse (vm_base = sqrt(40)) + `inclined_plane.velocity_sign_down` (vs_base = +vm_base). Co-occurring `energy.*` and `inclined_plane.*` ⇒ counts in both `energy` and `newton` buckets per RQ-11 D-2.
+
+**`must_contain` rationale**: lists the architecturally significant families that the BFS **must** exercise — the slope-frame Newton chain (`gravity_decomposition` + `path_geometry` + `kinematics_const_accel` + `velocity_magnitude_definition`) and the full atomic energy decomposition (`mechanical_conservation` + `kinetic_definition` + `gravitational_pe_definition` + `mechanical_definition`). The `slope_force_sum` and `newton_slope` families are **not** listed — leaving room for a future shortcut (e.g. "smooth incline ⇒ as = g·sin(phi) directly") to land without breaking the test.
+
+**`must_not_contain` notes**: the cross-cutting v2-shortcut guards (`rough_surface.*`, `energy.gravity_conservation`) suffice. We do **not** add `energy.mechanical_conservation` to the deny-list — this segment is genuinely conservative (smooth + free of external indexed forces), so the conservation rule **should** fire. That guard is reserved for dissipative-segment fixtures (`inclined_rough_up`, `multi_segment_friction` segment 1).
+
+**Open question for implementer review** (non-blocking): does `inclined_plane.velocity_sign_down` need to appear in `must_contain`? Without it, the BFS could in principle reach `vm|base_1` via energy and stop there, never producing the signed `vs|base_1`. But the goal quantity is `vs|base_1|b1` — the BFS **must** produce that exact symbol or the goal isn't reached, which forces the sign rule to fire. So omitting it from `must_contain` is correct — the goal-quantity check already enforces it. Verify on first green run.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -264,7 +287,7 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | `free_fall_simple` | `free_flight` regime, `GROUND_IMPACT` signed fallback, atomic energy decomposition (no `Ek = ½·m·vy²` shortcut), `dy`-via-y-composition chain | DRAFT — needs author review |
 | `multi_goal_simple` | Multi-goal architecture: single ParsedExercise → 3 GoalSpecs (α: vy, β: dt, γ: Ek), 3 independent PathTrees, shared rule library, expected_paths.json keyed by goal_id, `Ek` emission as goal | DRAFT — needs author review |
 | `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | DRAFT — needs author review |
-| `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | TODO |
+| `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | DRAFT — needs author review |
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | TODO |
 | `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | TODO |
 | `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | TODO |

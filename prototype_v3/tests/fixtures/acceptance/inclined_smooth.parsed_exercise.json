@@ -1,0 +1,36 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["top_0", "base_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "top_0",
+          "to_phase": "base_1",
+          "tags": ["inclined_plane", "no_friction", "constant_acceleration", "sliding_down"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "phi|top_0|base_1|b1": 30,
+    "ds|top_0|base_1|b1": 4,
+    "vs|top_0|b1": 0,
+    "y|top_0|b1": 2,
+    "y|base_1|b1": 0
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "ταχύτητα στη βάση του κεκλιμένου",
+      "quantity": "vs|base_1|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}

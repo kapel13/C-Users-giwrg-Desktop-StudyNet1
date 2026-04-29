@@ -1,0 +1,25 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "newton": 1,
+      "energy": 1
+    },
+    "must_contain_rule_families": [
+      "inclined_plane.gravity_decomposition",
+      "inclined_plane.path_geometry",
+      "inclined_plane.kinematics_const_accel",
+      "inclined_plane.velocity_magnitude_definition",
+      "energy.mechanical_conservation",
+      "energy.kinetic_definition",
+      "energy.gravitational_pe_definition",
+      "energy.mechanical_definition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
+    ],
+    "expected_goal_value": 6.324555320336759,
+    "tolerance": 0.001
+  }
+}
