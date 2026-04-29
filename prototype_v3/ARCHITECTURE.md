@@ -467,6 +467,98 @@ class PathTree:
 
 `PathStep` propagation rule for `tags`: when the BFS fires a rule and constructs a `PathStep`, it copies `rule.tags` verbatim — no transformation, no filtering. v3.0 always produces `tags=()`. The propagation logic is unconditional so that future tagged rules flow through without engine changes.
 
+#### PathTree persistence format
+
+**Decision**: JSON with `variant_id`-keyed steps (option α). The persisted shape is a thin envelope around `Path`/`PathStep`/`PathTree` that contains *no Python callables, no closures, no class references* — only stable identifiers and primitive values. The runtime `RuleVariant` (with its `compute_fn`) is reconstructed at matcher-load time via `all_rules_for_exercise(exercise)` (recompute-on-demand, see §"Persistence policy" in the Teacher → Matcher Contract).
+
+**Wire schema** (one file per exercise, keyed by exercise id; one JSON per goal embedded in `path_trees`):
+
+```json
+{
+  "schema_version": 1,
+  "exercise_id": "<stable id, separately keyed in storage>",
+  "path_trees": {
+    "alpha": {
+      "paths": [
+        {
+          "steps": [
+            {
+              "variant_id": "kinematics.const_accel::vy_end_from_vy_start::launch_0::impact_1::b1",
+              "family": "kinematics.const_accel",
+              "produced": "vy|impact_1|b1",
+              "produced_value": -24.494897427831779,
+              "formula_text": "v = v₀ + a·t",
+              "tags": []
+            }
+            /* ... more steps ... */
+          ]
+        }
+        /* ... more paths ... */
+      ],
+      "dedup_activated": false,
+      "paths_saturated": false
+    },
+    "beta": { /* ... */ }
+  }
+}
+```
+
+**What is persisted**:
+- `variant_id` — the deterministic `RuleVariant.id` string (stable across runs, format `"family::scope::body"` per the existing convention used by BFS cycle dedup at line 1212).
+- `family` — for fast bucketing without re-parsing `variant_id`.
+- `produced` — `QuantityRef.render()` string (round-trips via `QuantityRef.from_render`).
+- `produced_value` — float. NaN/Inf cannot occur (BFS rejects via `is_finite_number`).
+- `formula_text` — string (UI display).
+- `tags` — list of strings (empty in v3.0 per the propagation rule above; populated by future student-side cycle).
+
+**What is NOT persisted**:
+- `compute_fn` (Python callable, won't pickle stably across deploys — recompute via the `variant_id → RuleVariant` lookup that the matcher does anyway).
+- `needs` tuple of `QuantityRef`s (derivable from the rule library at load time — same source as `compute_fn`).
+- The full `RuleVariant` object — only its `id` is needed to find it in the recomputed library.
+
+**Why JSON over pickle / protobuf**:
+- **Cross-version stable**: a v3.0 PathTree must still load in v3.4 even after rule generators evolved. JSON's text shape decouples from Python class definitions; pickle binds to import paths and would break on every refactor.
+- **Diffable in PRs**: when fixtures grow `expected_paths.json`-style golden files, reviewers can read them. Pickle and protobuf are opaque.
+- **Greek text round-trips cleanly**: `formula_text` may contain Greek (e.g. «έργο βάρους»); UTF-8 JSON with `ensure_ascii=False` keeps it readable.
+- **Small enough**: a typical `PathTree` has 5–60 paths × 3–10 steps × ~6 small fields per step → 50–500 KB per exercise per goal serialized. SQLite/Postgres `JSONB` storage is happy at that size; bulk-import of 10K exercises stays under 5 GB. Migration to a binary format if scale ever warrants is a local change.
+
+**Schema versioning**: the top-level `schema_version: int` field follows the same DF-3 sequential-version + migrate-on-load policy as `corrections.json`. v3.0 ships at `schema_version: 1`. Field add-without-rename → no version bump. Field rename or restructure → bump and write a `_migrate_v1_to_v2` chain in the loader.
+
+**`variant_id` stability contract**: every `RuleVariant.id` is deterministic from `(family, scope_tuple, body_index, named_inverse_or_forward)` — the `id` formatter MUST be a pure function of these inputs and MUST NOT include line numbers, hashes, memory addresses, or other ephemeral data. This is the contract that makes recompute-on-demand match. Implementer note: a CI test (`tests/architecture/test_variant_id_stability.py`) that re-runs `all_rules_for_exercise` twice on the same `ParsedExercise` and asserts the two `id` sets are equal catches accidental nondeterminism (e.g. set-iteration order leaking into the id, dict-hash randomization).
+
+**Loader** (sketch, lives in `path_discovery/domain/path_tree_io.py`):
+
+```python
+def load_path_trees(blob: dict, rule_library: tuple[RuleVariant, ...]) -> dict[str, PathTree]:
+    by_id = {rv.id: rv for rv in rule_library}
+    trees: dict[str, PathTree] = {}
+    for goal_id, tree_blob in blob["path_trees"].items():
+        paths = tuple(
+            Path(steps=tuple(
+                PathStep(
+                    variant_id=s["variant_id"],
+                    family=s["family"],
+                    produced=QuantityRef.from_render(s["produced"]),
+                    produced_value=s["produced_value"],
+                    formula_text=s.get("formula_text", ""),
+                    tags=tuple(s.get("tags", ())),
+                )
+                for s in p["steps"]
+            ))
+            for p in tree_blob["paths"]
+        )
+        trees[goal_id] = PathTree(
+            paths=paths,
+            dedup_activated=tree_blob.get("dedup_activated", False),
+            paths_saturated=tree_blob.get("paths_saturated", False),
+        )
+    return trees
+```
+
+The loader takes `rule_library` as input (built upstream via `all_rules_for_exercise`), so any caller that needs to *also* call rule.compute_fn on a loaded step can do `by_id[step.variant_id].compute_fn(...)`. The matcher's off-tree fallback (§Matcher algorithm step 2.b) does exactly this.
+
+**What the matcher persists separately from `path_trees`** (out of scope for the PathTree blob): the `ParsedExercise` itself (canonical exercise data, persisted independently as the source of truth from which `rule_library` is recomputed) and the matcher's session state (student step history, classification log) — neither belongs in `path_trees.json`.
+
 #### Symbolic engine placeholder
 
 `path_discovery/engines/symbolic/` is an empty placeholder for a future sympy-based solver, intended as a fallback when the numerical BFS reports `paths_found == 0` and the Stage 4 gap report indicates a deadlock that algebraic substitution would resolve. Out of scope for v3.0.
@@ -566,6 +658,17 @@ def inclined_kinematics_uniform_laws(start, end, body):
 ```
 
 Same mathematical structure, different QuantityRef names. The inclined variants live in `inclined_plane_laws.py` and operate on the inclined-frame kinematic quantities: `vs` (state), `as` (segment), `ds` (segment) — distinct from `vx`/`ax`/`dx` (standard horizontal frame).
+
+**Family attribution — `kinematics.const_accel` and `kinematics.uniform` are SEPARATE families (B4 — RESOLVED).** Rules emitted by `kinematics_1d_const_accel_core_laws` carry `family="kinematics.const_accel"`; rules emitted by `kinematics_1d_uniform_core_laws` carry `family="kinematics.uniform"`. They are **not** unified under a single family even though `uniform` is numerically a special case of `const_accel` with `ax = 0`. Reasons:
+
+1. **Greek HS curriculum separation**: «Ομαλή ευθύγραμμη κίνηση» (Α' Λυκείου Κεφ. 1.1) and «Ομαλά μεταβαλλόμενη κίνηση» (Α' Λυκείου Κεφ. 1.2) are taught as distinct chapters — the curriculum mapping in `families.md` already binds them to different `curriculum:` entries. Collapsing them into one family would force `families.md` to choose one chapter, mis-tagging the other.
+2. **Inclined-plane precedent**: `inclined_plane.kinematics_const_accel` and `inclined_plane.kinematics_uniform` are already separate families (see `inclined_plane_laws.py` section). The world-frame counterparts must mirror this — anything else creates an asymmetry where the matcher can distinguish "uniform on slope" from "const-accel on slope" but cannot make the same distinction on flat surfaces.
+3. **Matcher pedagogical clarity**: when a student writes `x = v·t` (uniform formula), the matcher classifies it as `skill:uniform_motion` (mapped from `family="kinematics.uniform"`). When a student writes `x = v₀·t + ½·a·t²` (const-accel formula), `skill:const_accel`. A unified family would force the matcher to look at `produced_value` shapes or other surface heuristics to recover the distinction — fragile and unnecessary.
+4. **Cleaner rule sets**: `_kinematics_1d_uniform` emits 3 variants (`disp = vel·dt` + 2 inverses + `vel_end = vel_start` + reverse); `_kinematics_1d_const_accel` emits ~6+ variants. Tagging the smaller set with the larger family name leaks "uniform is a special case of const-accel" into every persisted PathStep — false in the curriculum sense.
+
+**Implementation rule**: every rule produced by `_kinematics_1d_uniform` carries `family="kinematics.uniform"` (or `"inclined_plane.kinematics_uniform"` for the slope-frame caller); every rule produced by `_kinematics_1d_const_accel` carries `family="kinematics.const_accel"` (or `"inclined_plane.kinematics_const_accel"`). The helpers themselves accept the family string as a parameter, set by the caller — the parametric helpers do not hard-code the family name.
+
+**Tag-to-family activation**: the existing `regime_rule_registry.py` mapping is correct as documented — `constant_acceleration` tag includes `kinematics.const_accel` (flat) and `inclined_plane.kinematics_const_accel` (inclined); `uniform_velocity` tag includes `kinematics.uniform` (flat) and `inclined_plane.kinematics_uniform` (inclined). The `multi_segment_friction` fixture's `must_contain_rule_families: ["kinematics.const_accel", "kinematics.uniform"]` assertion is therefore well-founded — segment 1 (`constant_acceleration`) emits the former, segment 2 (`uniform_velocity`) emits the latter.
 
 The decomposition rules include **all 6 variants** (forward + inverse):
 
@@ -4191,11 +4294,45 @@ These follow directly from the contract; recording them keeps the teacher side h
 
 The atomic-decomposition principle (RQ-5) keeps the solver's rule library "honest" — no `Ek = ½·m·vy²` shortcut for free fall, no `n = w` shortcut for flat surfaces, no `dx = ½·a·t²` collapse when `v₀ = 0`. But students *do* write shortcuts, and a high-quality matcher must accept them. Three resolutions are possible, all matcher-side; listed here so v3.0 doesn't accidentally close the door on any:
 
-- **Tagged shortcut rules** (most likely): the student-side phase adds rule variants tagged `student_shortcut` that collapse a multi-step atomic chain into a single rule fire. They are **not** added to `all_rules_for_exercise()` — the BFS's rule library stays atomic — but they are added to a parallel matcher-only library that the off-tree fallback consults *after* trying the atomic library. The `tags` field on `RuleVariant` is precisely the infrastructure that makes this clean.
+- **Tagged shortcut rules**: the student-side phase adds rule variants tagged `student_shortcut` that collapse a multi-step atomic chain into a single rule fire. They are **not** added to `all_rules_for_exercise()` — the BFS's rule library stays atomic — but they are added to a parallel matcher-only library that the off-tree fallback consults *after* trying the atomic library. The `tags` field on `RuleVariant` is precisely the infrastructure that makes this clean.
 - **Chain recognition**: the matcher detects that a student step corresponds to a *chain* of atomic rules in the existing library, fires them in sequence with a single binding, validates the cumulative result. More flexible (no shortcut maintenance), more complex (recognizer must produce chain-aware output).
-- **Hybrid (recognizer-driven)**: explicit shortcut rules for the common ~20 textbook forms, chain recognition for the long tail.
+- **Hybrid (recognizer-driven, planned direction)**: explicit shortcut rules for the common ~20 textbook forms, chain recognition for the long tail. **This is the working assumption for the student-side cycle**, but the detailed analysis (which 20 shortcuts? what does the recognizer hand off?) has not yet been done.
 
-This decision is **deferred** to the student-side cycle. It does not affect any v3.0 contract — the forward-compat hooks (`tags` field on `RuleVariant` and `PathStep`, separate matcher library, recompute-on-demand persistence) are sufficient for any of the three resolutions to be implemented later without touching the teacher pipeline.
+The detailed design is **deferred** to the student-side cycle. The teacher-side v3.0 contract is intentionally compatible with **all three** resolutions — choosing among them later does not require any teacher-side change. The next subsection makes the boundary explicit.
+
+### Hybrid resolution — what's locked NOW vs what's still open
+
+Decision-state for the recognizer/matcher cycle, frozen here so the teacher-side implementation can proceed without ambiguity about what it must satisfy:
+
+**Locked NOW (the teacher-side guarantees these regardless of which hybrid mix is chosen later):**
+
+| Pinned | Where in this doc |
+|---|---|
+| `PathTree` is goal-directed and persisted as JSON keyed by `variant_id` | §"PathTree persistence format" |
+| `paths_saturated` flag is per-goal and operational for matcher correctness | §"Implications for v3.0" #2 |
+| `PathStep.tags` propagation is engine-side, verbatim, even when empty | §"Implications for v3.0" #3 |
+| `RuleVariant.id` is a deterministic pure function of `(family, scope, body, named-direction)` | §"PathTree persistence format" — `variant_id` stability contract |
+| `all_rules_for_exercise(exercise)` is the public API, recompute-on-demand | §"Implications for v3.0" #4 + §"Persistence policy" |
+| `families.md` is a hard dependency (Greek names, curriculum mapping) | §"Implications for v3.0" #5 |
+| Matcher classifications are exactly: `MATCHED` / `VALID_OFF_GOAL` / `INAPPROPRIATE` / `ARITHMETIC_ERROR` / `UNRECOGNIZED` | §"Matcher algorithm (sketch)" |
+| Per-goal independent classification (each sub-question's `path_trees[goal_id]` evaluated independently) | §"Matcher algorithm (sketch)" |
+| Off-tree fallback fires single-rule validation with `accumulated_state` replay | §"Matcher algorithm (sketch)" step 2 |
+| `TeacherOracle` bundle = `(path_trees, rule_library)` only — no other artefacts | §"The TeacherOracle bundle" |
+
+**Open and deferred (depends on the eventual hybrid analysis — student-side cycle):**
+
+| Open | Why it can wait |
+|---|---|
+| Which textbook shortcuts get encoded as tagged rules (the «common ~20») | Decided by reading real student answers; choosing without data over-fits |
+| The shortcut rules' `compute_fn` shapes | Each rule is a single-PR addition; no cross-cutting implication |
+| Chain-recognition algorithm for the long tail | Recognizer design dictates this; needs recognizer first |
+| Recognizer's NLP / expression-parsing approach (LLM-based, regex/grammar, hybrid) | Independent problem with its own contract; teacher side does not depend on the choice |
+| How the matcher chooses between tagged-shortcut, chain-recognition, atomic-library | Matcher implementation detail; the three lookup orders are interchangeable in correctness |
+| Skill-tagging granularity (`skill:newton_2_x_axis` vs `skill:newton_law` vs `skill:dynamics`) | Curriculum-mapping decision; lives in `families.md` updates, not in code |
+
+**Sufficiency claim**: the locked items above are jointly sufficient to support **any** of the three resolutions (tagged-only, chain-only, hybrid) without re-touching the teacher pipeline. Proof sketch: tagged-only adds rule variants to a separate matcher library (already pinned: separate library, recompute-on-demand); chain-only walks the atomic library by `variant_id` (already pinned: atomic library is the BFS feeder, accessible via `all_rules_for_exercise`); hybrid runs both lookup orders consecutively (no new infrastructure beyond what each individually needs). No locked item names a specific resolution; no open item could force a teacher-side change.
+
+**What this means in practice for the v3.0 implementer**: build the teacher pipeline against the locked items; do not anticipate the hybrid mix; do not preemptively emit `student_shortcut` tags or chain-recognition hooks. When the student-side cycle starts, the first design exercise is a 1-page sketch of the recognizer contract and the «20 shortcuts» first cut — at that point the open items get their answers and the matcher implementation begins. The teacher-side does not move during that work.
 
 ### What is NOT in this contract
 
@@ -4204,6 +4341,75 @@ This decision is **deferred** to the student-side cycle. It does not affect any 
 - **Multi-step "skill" classifications** (e.g. `skill:newton_2_x_axis` covering a 3-step chain that the curriculum treats as one taught skill) are encoded in `PathStep.tags` and consumed by graders, not by the matcher per se. The matcher passes tags through; graders interpret.
 - **Partial-credit scoring** (how many steps wrong before the answer is "wrong overall", how to weight `VALID_OFF_GOAL` vs `MATCHED` in a final grade) is pedagogical policy, not a matcher concern.
 - **v3.0 does not implement the matcher.** This section documents the contract the v3.0 teacher pipeline **must satisfy** so the matcher can be implemented later without re-architecting the teacher side.
+
+---
+
+## Physics Curriculum Roadmap
+
+This roadmap pins the order in which physics chapters are added after v3.0's mechanics core ships. It exists to constrain present-day decisions about what to reserve in `KNOWN_REGIME_TAGS`, `PhysicsEvent`, and the canonical family list — every reserved slot in v3.0 must point to a real upcoming chapter, not speculative future scope.
+
+### v3.0 — Mechanics core (current scope)
+
+**Covered**: kinematics (1D, 2D projectile), Newton's laws on flat and inclined surfaces, friction (signed via motion-direction tags), energy (Ek, Ug, Em, conservation, work-energy theorem, work of all force types), multi-body coupling for collinear contact (N3 pairs + composite Newton + same_ax/same_as).
+
+**Acceptance fixtures**: 7 (`free_fall_simple`, `multi_goal_simple`, `projectile_45deg`, `inclined_smooth`, `inclined_rough_up`, `multi_segment_friction`, `two_body_contact_flat`, `encounter_simple` — see RQ-11).
+
+**Out of scope by design**: collisions/momentum (κρούσεις/ορμή), oscillations (ταλαντώσεις), rotation, springs, pulleys/Atwood, cross-frame interactions (incline ↔ flat). Each of these is **explicitly deferred** with a stub note in the relevant module (`linking_laws.py` reserved, `interaction_rules.py` cross-body limitations, OQ-2 collision out-of-scope warning).
+
+### v3.x — Collisions and momentum (κρούσεις, ορμή)
+
+**Why this is next**: collision physics (κρούση) is already partially scaffolded — `InteractionSpec.type="collision"` is a valid LLM emission per OQ-2, the mapper drops it silently for now, and Stage 3 emits a `collision_out_of_scope_v3` warning surfacing such exercises as `needs_review`. The teacher UI already knows how to handle this state. Lifting collisions to first-class support requires extending the rule library, not re-architecting the pipeline.
+
+**Scope additions** (planned shape, subject to detailed design when the cycle starts):
+
+- **New state quantity**: `p` (linear momentum, vector with `px` / `py` components — state, scoped per phase per body).
+- **New rule families** in a dedicated `physics/domain/collision_laws.py`:
+  - `momentum.definition` — `p = m·v` per axis (forward + 2 inverses), per phase, per body.
+  - `momentum.conservation_collision` — Σ p[before] = Σ p[after] across the collision phase pair, per axis. Gated by collision-type tag.
+  - `collision.elastic` — kinetic-energy conservation across collision in addition to momentum conservation.
+  - `collision.perfectly_inelastic` — bodies share final velocity (`vm[after, body_i] = vm[after, body_j]`).
+  - `collision.coefficient_of_restitution` — for partially elastic collisions, COR `e ∈ [0, 1]` relates relative velocities before and after.
+- **New regime tags**: `collision_elastic`, `collision_inelastic`, `collision_perfect_inelastic` (mutually exclusive, applied to the segment representing the instantaneous collision interaction).
+- **Mapper change**: `InteractionSpec(type="collision")` becomes a real conversion path instead of a silent drop — produces `RelationSpec(kind="momentum_conservation_axis", ...)` family or analogous.
+- **Stage 3**: `collision_out_of_scope_v3` warning is removed; collision exercises become `ready` outcome.
+
+**Backward compatibility**: existing v3.0 fixtures and exercises do not change — collision is purely additive. The `tags=()` propagation continues; collision rules can carry `student_shortcut`/`textbook_form` tags from the start (matcher cycle dependency).
+
+### v3.y — Oscillations (ταλαντώσεις)
+
+**Scope additions** (preliminary, full design when the cycle starts):
+
+- **New state quantities**: `omega` (angular frequency, body constant), `T` (period, body constant), `phi_0` (phase offset, body constant), `A` (amplitude, body constant).
+- **New rule families** in `physics/domain/oscillation_laws.py`:
+  - `oscillation.simple_harmonic_definition` — `x(t) = A·cos(ω·t + φ_0)` and the corresponding `v(t)`, `a(t)` derivatives, plus all inverses.
+  - `oscillation.energy_definition` — `E_total = ½·k·A² = ½·m·ω²·A²` linking spring-energy formulation to motion parameters.
+  - `oscillation.spring_force` — `F_spring = -k·x` (Hooke's law as a force-position rule).
+  - `oscillation.period_spring` — `T = 2π·sqrt(m/k)` for spring-mass systems.
+- **New regime tag**: `simple_harmonic_motion` (mutually exclusive with `constant_acceleration` and `uniform_velocity` for that segment — SHM has time-varying `a`, can't be modelled with the const-accel rule pool).
+- **Spring quantity** `k` (segment, body constant per spring) and the previously reserved `physics/domain/linking_laws.py` slot (currently empty per the v3.0 docstring) becomes the home for spring coupling rules.
+
+**Note on order**: oscillations come *after* collisions because Greek HS curriculum sequences them this way (κρούσεις in Β' Λυκείου, ταλαντώσεις in Γ' Λυκείου for general track / continuing into university physics for the science track) — and because the spring-coupling infrastructure (`linking_laws.py` reserved file) remains conceptually clean to add once collisions are proven.
+
+### Beyond v3.y — explicitly deferred without commitment
+
+These are recorded so they are not silently re-discovered as "future scope" gaps; they are **not** roadmap commitments:
+
+- **Rotation** (περιστροφική κίνηση): introduces a new axis frame (angular: `θ`, `ω`, `α_rot`) and torque (`τ`). Likely needs a new canonical domain `rotation.*` and new event names. Compatible with v3.0 architecture but a real design exercise — not slated.
+- **Pulleys / Atwood machines**: rope tension across pulley changes force direction; needs `rope_constraint_rules` per `linking_laws.py` future scope. Out of v3.x; v3.y at earliest, depending on whether textbook coverage demands it.
+- **Cross-frame interactions** (e.g. inclined body in contact with a flat-floor body): needs rotation matrix between frames per CD-2. No urgency.
+- **Thermodynamics, electricity, optics, waves**: subject-level expansions. Each requires its own physics-module-level design (not a families-list extension). The architecture is ready in principle (the `subject_modules/physics/` directory could host `physics/thermodynamics/` if the rule shape generalizes); in practice each is a multi-week design decision, not a sprint.
+
+### How the roadmap constrains v3.0 decisions
+
+This roadmap exists because v3.0 must reserve forward-compat hooks **only** for chapters that are actually planned. Concrete v3.0 implications:
+
+- **`KNOWN_REGIME_TAGS`** does not include collision-specific tags (`collision_elastic`, etc.) yet, but the `regime_rule_registry.py` file is structured to make adding them trivial — the v3.0 implementer must NOT introduce a different tag-system architecture that would block this.
+- **`PhysicsEvent`** stays at `{APEX, GROUND_IMPACT, SAME_LEVEL}` for v3.0; collision is **not** modelled as a `PhysicsEvent` per OQ-2 (it is a cross-body interaction handled via `InteractionSpec`). This boundary holds for v3.x — collisions extend `InteractionSpec`, not `PhysicsEvent`.
+- **`linking_laws.py`** is left empty in v3.0 as a reserved slot (per the existing docstring). v3.x collision laws live in `collision_laws.py` (new file), not `linking_laws.py` (which is reserved for spring/rope coupling — used in v3.y).
+- **`families.md`** has `status: reserved | active | deprecated` — no v3.0 entry uses `reserved`, but the field exists so v3.x families that arrive ahead of their PR can be staged with `status: reserved`.
+- **No `rotation.*` / `oscillation.*` / `momentum.*` domain** in the v3.0 family naming convention list. Adding any of these is a v3.x PR concern, not v3.0.
+
+The roadmap is reviewed at the start of each minor-version cycle; if Greek curriculum changes shift collisions or oscillations earlier/later, the order updates and the v3.0 reservations stay intact (no v3.0 work depends on the order, only on the existence of the chapters as future scope).
 
 ---
 
