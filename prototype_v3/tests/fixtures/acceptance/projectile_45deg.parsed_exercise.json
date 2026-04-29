@@ -1,0 +1,54 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["launch_0", "apex_1", "impact_2"],
+      "phase_events": {
+        "apex_1": "APEX",
+        "impact_2": "SAME_LEVEL"
+      },
+      "segment_regimes": [
+        {
+          "from_phase": "launch_0",
+          "to_phase": "apex_1",
+          "tags": ["projectile_launch", "free_flight", "constant_acceleration"]
+        },
+        {
+          "from_phase": "apex_1",
+          "to_phase": "impact_2",
+          "tags": ["free_flight", "constant_acceleration"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "y|launch_0|b1": 0,
+    "vm|launch_0|b1": 20,
+    "th|launch_0|b1": 45
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "βεληνεκές (μέγιστη οριζόντια απόσταση)",
+      "quantity": "dx|launch_0|impact_2|b1",
+      "extra_known": {}
+    },
+    {
+      "id": "beta",
+      "label": "χρόνος πτήσης",
+      "quantity": "dt|launch_0|impact_2|b1",
+      "extra_known": {}
+    },
+    {
+      "id": "gamma",
+      "label": "μέγιστο ύψος",
+      "quantity": "y|apex_1|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}

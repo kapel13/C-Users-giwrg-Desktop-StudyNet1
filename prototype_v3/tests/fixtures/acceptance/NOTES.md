@@ -133,6 +133,38 @@ The fixture validates that:
 
 ---
 
+## `projectile_45deg` — notes
+
+**Numerical answers**:
+- α: `dx|launch_0|impact_2|b1 = 40 m`
+- β: `dt|launch_0|impact_2|b1 = 2·sqrt(2) ≈ 2.8284271 s`
+- γ: `y|apex_1|b1 = 10 m`
+
+All exact: `vx_launch = vy_launch = vm·cos(45°) = 10·sqrt(2)`. APEX gives `vy|apex_1 = 0` ⇒ `dt|launch_0|apex_1 = sqrt(2)`. SAME_LEVEL gives `dy|launch_0|impact_2 = 0` ⇒ `dt_total = 2·sqrt(2)`. Range follows from uniform horizontal motion (`ax = 0` in projectile).
+
+**Initial-conditions emission**: `vm|launch_0|b1 = 20` and `th|launch_0|b1 = 45` are emitted directly to `known`; `vx`, `vy` are NOT pre-emitted at launch — they come from `projectile_launch_decomposition_rules` (the canonical 6-variant family for oblique launches per cross-cutting bullet "Oblique launch" in this NOTES.md). Without `vm`/`th` in `known`, the decomposition rules have nothing to decompose and the BFS deadlocks at launch.
+
+**Why `SAME_LEVEL` on `impact_2` and not `GROUND_IMPACT`**: the v3 `phase_events` schema is `dict[str, str]` — exactly one event per phase. `SAME_LEVEL` is the architecturally distinctive event for symmetric-level oblique launch (per ARCHITECTURE.md §RQ-11 row), so this fixture is the one place to exercise its constraint `dy|launch_0|impact_2|b1 = 0`. `GROUND_IMPACT` is already exercised in `free_fall_simple`. The structural rule `structural.y_composition` still derives `y|impact_2|b1 = 0` from `y|launch_0|b1 = 0` and `dy = 0`, so impact-level information is not lost.
+
+**Why `y|launch_0|b1 = 0` is in `known`**: the energy chain for goal γ needs `Ug` at launch and at apex. `y_launch = 0` plants the reference level (per `energy.gravitational_pe_definition` doc — choice of origin is part of the problem statement). Without it, `Em|launch_0` cannot be computed and the energy strategy bucket for γ is empty.
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α (`dx`): kinematic-only path via `projectile_launch_decomposition` (vx_launch from vm, th) + `kinematics.const_accel` (uniform horizontal: dx = vx · dt_total) + the `dt_total` chain via `SAME_LEVEL` + const_accel on vy. Bucket: `kinematic`. No clean energy-only derivation of `dx`.
+- β (`dt`): kinematic-only via `projectile_launch_decomposition` + `kinematics.const_accel` chained by `SAME_LEVEL`. Bucket: `kinematic`.
+- γ (`y_apex`): two independent paths.
+  1. **Kinematic**: const_accel `dy = vy_launch·dt − ½·g·dt²` with `dt = sqrt(2)` from APEX, then `y|apex_1 = y|launch_0 + dy = 10 m`.
+  2. **Energy**: `Em|launch_0 = Ek_launch + Ug_launch = ½·2·400 + 0 = 400 J`. `energy.mechanical_conservation` fires across `launch_0 → apex_1` (segment is `free_flight` AND has no external indexed forces — both gating conditions met per ARCHITECTURE.md lines 2110-2114). At apex, `vy = 0` (APEX) and `vx = vx_launch` (uniform horizontal const_accel with ax=0), so `vm|apex_1 = sqrt(vx²) = 10·sqrt(2)`, `Ek|apex_1 = 200 J`, `Ug|apex_1 = 200 J`, `y|apex_1 = Ug/(m·g) = 10 m`.
+
+**`must_contain` does not list event families** (`events.APEX`, `events.SAME_LEVEL`): events are pass-through for bucketing per RQ-11 D-2 resolution. Listing them in `must_contain` would be redundant and would conflate event-family-as-step-presence (BFS-internal) with strategy-bucketing (architectural). Same convention as `free_fall_simple` (which also omits `events.GROUND_IMPACT` from must_contain).
+
+**`must_not_contain` includes `energy.gravity_conservation`** (v2 monolithic `½mv² + mgy` family): this fixture is the first to add the v2 energy-shortcut guard alongside the v2 rough-surface shortcuts. `free_fall_simple` and `multi_goal_simple` were retroactively updated to include the same guard for cross-fixture consistency.
+
+**Open question for implementer review** (non-blocking): does `projectile_launch_decomposition` co-occurring with `kinematics.const_accel` and `energy.*` produce double-bucketing on goal γ's energy path? The fixture's `min_paths_per_strategy.kinematic ≥ 1, energy ≥ 1` for γ assumes each path counts in its dominant bucket independently. If implementation single-buckets, the energy path may contribute only to `energy` and the kinematic path only to `kinematic` — the assertion still passes since we have one of each. Confirms RQ-11 strategy bucketing semantics empirically.
+
+**Open question for implementer review** (non-blocking): the `must_contain` list does not include `kinematics.velocity_magnitude_2d` even though γ's energy path uses it (`vm|apex_1 = sqrt(vx² + vy²)`). Consistent with `multi_goal_simple` γ (which also relies on `velocity_magnitude_2d` without listing it). If a stricter regression net is wanted, add the family to γ's `must_contain`.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -231,7 +263,7 @@ The `free_fall_simple` fixture migrated as part of this commit.
 |---|---|---|
 | `free_fall_simple` | `free_flight` regime, `GROUND_IMPACT` signed fallback, atomic energy decomposition (no `Ek = ½·m·vy²` shortcut), `dy`-via-y-composition chain | DRAFT — needs author review |
 | `multi_goal_simple` | Multi-goal architecture: single ParsedExercise → 3 GoalSpecs (α: vy, β: dt, γ: Ek), 3 independent PathTrees, shared rule library, expected_paths.json keyed by goal_id, `Ek` emission as goal | DRAFT — needs author review |
-| `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | TODO |
+| `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | DRAFT — needs author review |
 | `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | TODO |
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | TODO |
 | `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | TODO |

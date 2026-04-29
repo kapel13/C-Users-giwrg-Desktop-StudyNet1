@@ -12,7 +12,8 @@
     ],
     "must_not_contain_rule_families": [
       "rough_surface.constraint_normal_horizontal",
-      "rough_surface.constraint_horizontal_net_force"
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
     ],
     "expected_goal_value": -24.494897427831779,
     "tolerance": 0.001
@@ -26,7 +27,8 @@
     ],
     "must_not_contain_rule_families": [
       "rough_surface.constraint_normal_horizontal",
-      "rough_surface.constraint_horizontal_net_force"
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
     ],
     "expected_goal_value": 2.449489742783178,
     "tolerance": 0.001
@@ -43,7 +45,8 @@
     ],
     "must_not_contain_rule_families": [
       "rough_surface.constraint_normal_horizontal",
-      "rough_surface.constraint_horizontal_net_force"
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
     ],
     "expected_goal_value": 600.0,
     "tolerance": 0.001
