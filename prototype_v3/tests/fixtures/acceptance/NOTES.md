@@ -188,6 +188,49 @@ All exact: `vx_launch = vy_launch = vm·cos(45°) = 10·sqrt(2)`. APEX gives `vy
 
 ---
 
+## `inclined_rough_up` — notes
+
+**Numerical answer**: `ds|launch_0|stop_1|b1 = −50/(5+√3) ≈ −7.427157255525279 m`
+
+Exact form: `ds = −50/(5+√3) = −25·(5−√3)/11`. The `25·(5−√3)/11` rationalised form is what surfaces if the BFS does symbolic simplification before evaluating; the floating-point value is the same.
+
+**Sign rationale (the whole point of the fixture)**: per OD-2, `+s` is **down** the slope, so a body moving up the slope has `vs < 0` and travels `ds < 0`. The initial velocity 10 m/s up the slope is therefore `vs|launch_0 = −10`, and the displacement to the stopping point is `ds < 0`. The `expected_goal_value = −7.4272` (signed, negative) is what catches:
+- LLM regression: «extracted `ds` as unsigned distance `+7.4272`» — a very common bug because Greek statements always say "διανύει απόσταση" (a magnitude), not signed displacement.
+- Solver regression: `inclined_plane.fs_friction_up` accidentally returning `−f` instead of `+f` (which would flip the sign of the slope-force-sum and produce `ds = +7.4272`).
+- Tag regression: a `sliding_up` segment that accidentally fires `inclined_plane.fs_friction_down` instead.
+
+**`fs_friction` sign for `sliding_up`** (per ARCHITECTURE.md line 1071): the body moves in `−s`, friction opposes motion ⇒ friction acts in `+s` ⇒ `fs_friction = +f` (positive). Combined with `slope_force_sum`: `fns = m·gs + fs_friction` (both contributions in `+s`, both positive). Then `as = fns/m = +(g·sin(φ) + μ·g·cos(φ))` — positive deceleration that brings the upward-moving body to rest, then in principle reverses it (out of scope for this fixture; the segment ends at `stop_1`).
+
+**Why `vs|stop_1|b1 = 0` is in `known`**: the «στιγμιαία ακινητοποίηση» (momentary stop) is a defining boundary condition. There is **no** `STOP` event in `PhysicsEvent` (the enum is restricted to `APEX`, `GROUND_IMPACT`, `SAME_LEVEL` per D-3) — initial/boundary conditions like this are emitted directly to `known` per the D-1 cross-cutting bullet. Without this emission, the goal `ds|launch_0|stop_1` is underdetermined: the BFS has no closure on the upper end of the kinematic relation `vs² = vs0² + 2·as·ds`.
+
+**Why `energy.mechanical_conservation` is in `must_not_contain` here but not in `inclined_smooth`**: this segment is **dissipative** — `rough_surface` is in the regime tags and `dynamics.friction` fires (`f = μ·n > 0`). Per ARCHITECTURE.md lines 2110-2114, `energy.mechanical_conservation` is gated by (a) `no_friction` OR `free_flight` AND (b) zero external indexed forces. Condition (a) fails here. The deny-list catches a regression where the gating accidentally lets the rule fire on dissipative segments — which would silently produce wrong answers (e.g. `½·m·vs0² = m·g·h` ignoring friction work, giving `ds ≈ −10 m` instead of `−7.43 m`).
+
+**The correct energy chain on a dissipative segment** is **work-energy theorem**, not mechanical conservation:
+- `energy.work_energy_theorem`: `W_net = Ek_end − Ek_start`
+- `energy.work_net_sum` (atomic decomposition): `W_net = W_gravity + W_friction` (no external indexed forces ⇒ no `W_Fi` term)
+- `energy.work_gravity`: `W_gravity = −m·g·dy` (with `dy = −ds·sin(φ)` via `inclined_plane.path_geometry`, so `W_gravity = +m·g·ds·sin(φ)`; for `ds < 0`, `W_gravity < 0` — gravity does negative work as the body climbs ✓)
+- `energy.work_friction_inclined`: `W_friction = fs_friction · ds = (+f)·(negative ds) < 0` (dissipative — friction does negative work; see ARCHITECTURE.md lines 1366-1367 for sign cancellation across `sliding_up`/`sliding_down`)
+- `energy.kinetic_definition`: `Ek = ½·m·vm²` at both phases, with `vm` reached via `inclined_plane.velocity_magnitude_definition` (`vm = sqrt(vs²)`)
+
+**Numerical sanity (energy cross-check)**:
+- `Ek_launch = ½·2·10² = 100 J`, `Ek_stop = 0` ⇒ `ΔEk = −100 J`
+- `n = m·g·cos(30°) = 10√3 ≈ 17.32 N`, `f = μ·n = 2√3 ≈ 3.464 N`
+- `dy = −ds·sin(30°) = −(−7.4272)·0.5 = +3.7136 m` (body climbed)
+- `W_gravity = −2·10·3.7136 ≈ −74.272 J` ✓ (negative, gravity opposes climb)
+- `W_friction = (+2√3)·(−7.4272) ≈ −25.728 J` ✓ (dissipative)
+- `W_net = −100 J` ✓ matches `ΔEk`
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α has two independent paths, both bucketed (and double-counting allowed when buckets co-occur per RQ-11 D-2):
+  1. **Newton path** — `inclined_plane.gravity_decomposition` + `inclined_plane.perp_force_sum` + `inclined_plane.perp_equilibrium` (n = m·gn) + `dynamics.friction` (f = μ·n) + `inclined_plane.fs_friction_up` (fs_friction = +f) + `inclined_plane.slope_force_sum` (fns = m·gs + fs_friction) + `inclined_plane.newton_slope` (as = fns/m) + `inclined_plane.kinematics_const_accel` (vs² = vs0² + 2·as·ds, solve for `ds`). Mix of `inclined_plane.*` and `dynamics.*` ⇒ all bucket as `newton` per RQ-11 strategy bucketing rules.
+  2. **Energy path** — work-energy theorem chain as detailed above. Co-occurring `energy.*` and `inclined_plane.*` (the `path_geometry` and `velocity_magnitude_definition` bridges) ⇒ counts in both `energy` and `newton` buckets per RQ-11 D-2.
+
+**`must_contain` rationale**: lists the architecturally significant families that the BFS **must** exercise — the slope-frame Newton chain (`gravity_decomposition` + `fs_friction_up` + `kinematics_const_accel` + `dynamics.friction`) and the dissipative energy chain (`work_friction_inclined` + `work_energy_theorem` + `work_gravity` + `kinetic_definition`). The choice of `fs_friction_up` over the symmetric `fs_friction_down` is the key sign-discriminator — listing it explicitly catches a regression where `sliding_up` accidentally activates the wrong friction-sign rule.
+
+**Open question for implementer review** (non-blocking): does `inclined_plane.velocity_magnitude_definition` need to be in `must_contain`? The energy path uses it implicitly (`Ek = ½·m·vm²` requires `vm`, and the only bridge from `vs` to `vm` on an inclined segment is this rule). Omitted for the same reason as in `inclined_smooth`: the goal-quantity check forces signed `vs` on its own. Verify on first green run.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -288,6 +331,6 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | `multi_goal_simple` | Multi-goal architecture: single ParsedExercise → 3 GoalSpecs (α: vy, β: dt, γ: Ek), 3 independent PathTrees, shared rule library, expected_paths.json keyed by goal_id, `Ek` emission as goal | DRAFT — needs author review |
 | `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | DRAFT — needs author review |
 | `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | DRAFT — needs author review |
-| `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | TODO |
+| `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | DRAFT — needs author review |
 | `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | TODO |
 | `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | TODO |

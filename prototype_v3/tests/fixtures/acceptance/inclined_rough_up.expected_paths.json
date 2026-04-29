@@ -1,0 +1,26 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "newton": 1,
+      "energy": 1
+    },
+    "must_contain_rule_families": [
+      "inclined_plane.gravity_decomposition",
+      "inclined_plane.fs_friction_up",
+      "inclined_plane.kinematics_const_accel",
+      "dynamics.friction",
+      "energy.work_friction_inclined",
+      "energy.work_energy_theorem",
+      "energy.work_gravity",
+      "energy.kinetic_definition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation",
+      "energy.mechanical_conservation"
+    ],
+    "expected_goal_value": -7.427157255525279,
+    "tolerance": 0.001
+  }
+}

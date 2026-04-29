@@ -1,0 +1,35 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["launch_0", "stop_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "launch_0",
+          "to_phase": "stop_1",
+          "tags": ["inclined_plane", "rough_surface", "constant_acceleration", "sliding_up"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "mu|b1": 0.2,
+    "phi|launch_0|stop_1|b1": 30,
+    "vs|launch_0|b1": -10,
+    "vs|stop_1|b1": 0
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "απόσταση μέχρι να σταματήσει",
+      "quantity": "ds|launch_0|stop_1|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}
