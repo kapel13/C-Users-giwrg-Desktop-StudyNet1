@@ -1,0 +1,20 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "kinematic": 1,
+      "cross_body": 1
+    },
+    "must_contain_rule_families": [
+      "kinematics.const_accel",
+      "cross_body.encounter_linking",
+      "structural.y_composition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
+    ],
+    "expected_goal_value": 1.0,
+    "tolerance": 0.001
+  }
+}

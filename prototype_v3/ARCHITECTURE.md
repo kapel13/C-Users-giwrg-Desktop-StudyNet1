@@ -3646,6 +3646,22 @@ def build_container(settings: BootstrapSettings) -> dict:
 
 The key `openai_api_key` is intentionally named generically in the env var (`LLM_API_KEY` is also acceptable) — the provider determines how the key is used, not the field name.
 
+**Token / cost budget per exercise** (back-of-envelope, gpt-4o pricing as of 2026-04: $2.50/1M input, $10/1M output, ~4 chars per token for mixed Greek/English):
+
+| Component | Tokens | Notes |
+|---|---|---|
+| System prompt (static, cacheable) | 3,000–4,000 | Greek terminology, force-index convention, multi-goal rules, 9 static examples (`prompt_builder.py` consolidated). Same in Step 1 and Step 2. |
+| Statement text (Greek, typical) | 100–400 | Single statement up to 4 sub-questions. |
+| Correction examples (top-3, Step 1 only) | 0–600 | Empty on first deployments; populates via auto-harvest. |
+| Step 1 CoT output (assistant) | 500–2,000 | Free-text Greek/English reasoning. |
+| Step 2 prompt (system + statement + CoT + extraction directive) | 3,500–6,500 | CoT becomes assistant turn context. |
+| Step 2 structured output (`ParsedExercise` JSON) | 500–1,800 | Roughly 200 tokens per body × phase × goal. |
+| Stage 2 retry tokens (rare, ~5% of exercises) | +1,000–3,000 | At most one re-run of Step 2 with `validation_feedback`; 3rd attempt re-runs Step 1. |
+
+Aggregate per successful first-attempt extraction: ~7K–11K input + 1K–4K output → **~$0.025–$0.060 per exercise**. With 5% Stage 2 retry rate and rare 3rd-attempt CoT re-run: blended ~**$0.030–$0.075** per exercise. Bulk import of 1,000 exercises: **~$30–$75** one-time. 10,000 exercises: ~$300–$750. Affordable for the design intent (OQ-4: pay once, store forever).
+
+These are estimates, not contracts — refine after the first batch of real extractions hits production. The numbers are recorded here so any downstream decision that depends on cost (e.g. "should we cache by statement-hash to skip re-extraction during dev?", "is two-step calling worth it?") has a baseline. The two-step design adds Step 1's output tokens (~500–2,000) to the bill; a one-step alternative would save those but loses the CoT-driven correction-injection point (RQ-15) — the cost trade is firmly in favour of two-step at this price level.
+
 ---
 
 ### RQ-9: `_extract_force_indices()` placement and edge cases — RESOLVED
@@ -3684,7 +3700,7 @@ For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures
 1. `<id>.statement.txt` — the Greek problem statement, verbatim.
 2. `<id>.parsed_exercise.json` — the expected `ParsedExercise` JSON (the Step 2 output the LLM should produce on this statement, by hand if necessary).
 3. `<id>.expected_paths.json` — JSON object **keyed by `goal_id`**, one entry per `GoalSpec` in the fixture's `parsed_exercise.json`. Each entry is a per-goal expected-paths block with the following fields:
-   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy for **this specific goal's PathTree** (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. **Event-family steps** (rules emitted by `events.py`'s `event_constraints()` — e.g. the `GROUND_IMPACT` signed-`vy` fallback) **do not have their own bucket** and **do not bucket the path**: they are passed through transparently and the path is bucketed by its dominant non-event family. Rationale: events encode initial/boundary conditions and closure rules, not solution strategies; a path that closes via `GROUND_IMPACT` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step, not a separate "events" strategy. Same convention applies to all current and future event families (`APEX`, `SAME_LEVEL`, `GROUND_IMPACT`, plus any later additions). Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in this goal's dict.
+   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy for **this specific goal's PathTree** (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. **Pure-`structural.*` paths** (no kinematic / energy / newton / cross_body family appears, only `structural.x_composition` / `structural.y_composition` / `structural.segment_composition`) are bucketed as **`"kinematic"`**: composition is the position/displacement skeleton on which kinematic reasoning rests, and a goal reachable through structural composition alone (e.g. `dx|p_i|p_j` from `x|p_i` and `x|p_j` directly given) is operationally a kinematic answer ("subtract the endpoints"). This convention keeps the bucket set closed and avoids a separate `"structural"` bucket that would never be the architecturally interesting outcome. **Event-family steps** (rules emitted by `events.py`'s `event_constraints()` — e.g. the `GROUND_IMPACT` signed-`vy` fallback) **do not have their own bucket** and **do not bucket the path**: they are passed through transparently and the path is bucketed by its dominant non-event family. Rationale: events encode initial/boundary conditions and closure rules, not solution strategies; a path that closes via `GROUND_IMPACT` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step, not a separate "events" strategy. Same convention applies to all current and future event families (`APEX`, `SAME_LEVEL`, `GROUND_IMPACT`, plus any later additions). Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in this goal's dict.
    - `must_contain_rule_families: list[str]` — every family ID listed here must appear in at least one `PathStep` across **this goal's** PathTree. Catches "the BFS reached the goal but skipped the architectural decision under test" regressions.
    - `must_not_contain_rule_families: list[str]` — no family ID listed here may appear in any `PathStep` of **this goal's** PathTree. Catches "v2 shortcut crept back in" regressions, e.g. `["rough_surface.constraint_normal_horizontal", "rough_surface.constraint_horizontal_net_force"]` for any flat-surface goal.
    - `expected_goal_value: float` — the numerical answer the BFS must produce for **this goal's** `quantity`, taken from any path's final `produced_value` in `path_trees[goal_id]`. Pinned with a tolerance so the fixture catches sign-convention bugs that `min_paths_per_strategy` cannot. Sign matters — for free-fall `vy_impact` the value is negative.
@@ -3713,18 +3729,20 @@ For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures
 
    Every `goal_id` listed in the fixture's `parsed_exercise.json` MUST have a matching key here (and vice versa). The CI fixture validator (`scripts/validate_fixtures.py`) enforces this 1:1 correspondence.
 
-The 6 exercises (minimum coverage):
+The 7 exercises (minimum coverage):
 
 | ID | Scenario | Tests |
 |---|---|---|
 | `free_fall_simple` | Body dropped from height | `free_flight`, `GROUND_IMPACT`, energy conservation, `vy` sign at impact |
+| `multi_goal_simple` | Same physics as `free_fall_simple` with 3 sub-questions (α/β/γ) | Multi-goal architecture, `dict[goal_id, PathTree]`, `expected_paths.json` keyed by goal_id, per-goal independent BFS |
 | `projectile_45deg` | Angled launch, range/apex/impact | `projectile_launch_decomposition`, `APEX`, `SAME_LEVEL`, multi-segment energy conservation |
 | `inclined_smooth` | Body sliding down smooth incline, find `vs_end` | `inclined_plane`, `no_friction`, `sliding_down`, slope-frame kinematics, energy conservation on slope |
 | `inclined_rough_up` | Body launched up rough incline, find stopping point | `inclined_plane`, `rough_surface`, `sliding_up`, friction work, work-energy theorem |
 | `multi_segment_friction` | Flat segment with friction → smooth segment, find `vx_final` | per-segment gating (the v2 `no_friction` global-exclude bug), `moving_right`, mixed regimes |
 | `two_body_contact_flat` | Body A pushes body B on smooth flat surface, find `ax`, find contact force | `composite_system_newton`, `newton_third_law`, `same_ax`, force indices 1/2 |
+| `encounter_simple` | Body A drops from 20m, body B launched up from below same instant — find meeting time | `InteractionSpec(type="encounter")` → mapper → `same_y` + `same_dt` `RelationSpec`s, `cross_body.encounter_linking`, `shared_time_from` semantics, two-body different-phase-names timeline schema |
 
-**Why these 6 specifically**: each exercises a distinct architectural decision that has no v2 precedent. If any fails to produce the expected `ParsedExercise` (extraction) or `min_paths_per_strategy` (solver), the corresponding architectural decision is invalidated and must be revisited before further implementation.
+**Why these 7 specifically**: each exercises a distinct architectural decision that has no v2 precedent. If any fails to produce the expected `ParsedExercise` (extraction) or `min_paths_per_strategy` (solver), the corresponding architectural decision is invalidated and must be revisited before further implementation.
 
 **Stub LLM**: an `LLMAdapter` test double that returns the fixture's `parsed_exercise.json` for a matching `statement.txt` — lets the full pipeline (`generate_paths_from_live_statement` → ingest → mapper → BFS → PathTree) run end-to-end without a live LLM. This is the canonical integration test runner.
 
@@ -4214,6 +4232,53 @@ Items recorded as conscious deferrals — not implementation gaps. Each has a cl
 **When to do**: after the first ~50 real-world exercises have been ingested. Real statements reveal which phrasings actually appear; a map written upfront over-fits to imagined statements.
 
 **Risk if delayed**: the correction store accumulates auto-harvested entries but `query_by_text` (Jaccard fallback) is less precise than `query(exercise)` with a good keyword key. Concretely: corrections fire less often, the LLM repeats more mistakes, Stage 2 retry rate stays higher than necessary. Annoying, not blocking.
+
+**Bootstrap map (~20 unambiguous entries) — ship now, expand on first real-world batch.** These are the Greek surface phrases whose mapping to a `KNOWN_REGIME_TAGS` value is unambiguous and not context-dependent. They cover the recurring vocabulary of the 7 acceptance fixtures (RQ-11) plus the most common Greek high-school motion descriptions; no judgment calls (polysemic and ambiguous phrases stay deferred per the «Why deferred» note above).
+
+```python
+# physics/ingestion/engine/regime_rule_registry.py — bootstrap entries
+# (alphabetical by Greek key; lowercase Greek matched against `statement.lower()`)
+_BOOTSTRAP_KEYWORD_TAGS: dict[str, str] = {
+    # ── Surface and friction ──
+    "λείο":               "no_friction",        # smooth (singular neuter)
+    "λεία":               "no_friction",        # smooth (singular feminine)
+    "χωρίς τριβές":       "no_friction",        # without friction
+    "χωρίς τριβή":        "no_friction",        # without friction (sing.)
+    "τραχύ":              "rough_surface",      # rough (singular neuter)
+    "τραχιά":             "rough_surface",      # rough (singular feminine)
+    "τριβή":              "rough_surface",      # friction (noun)
+    "συντελεστή τριβής":  "rough_surface",      # coefficient of friction
+    # ── Inclined plane ──
+    "κεκλιμένο επίπεδο":  "inclined_plane",
+    "κεκλιμένη επιφάνεια": "inclined_plane",
+    "γωνία κλίσης":       "inclined_plane",     # angle of slope
+    # ── Projectile / free flight ──
+    "ελεύθερη πτώση":     "free_flight",
+    "αφήνεται να πέσει":  "free_flight",        # released to fall
+    "αφήνεται από ηρεμία": "free_flight",       # released from rest (motion downward; sliding direction left to LLM)
+    "οριζόντια εκτόξευση": "projectile_launch", # horizontal projectile launch
+    "πλάγια εκτόξευση":   "projectile_launch",  # oblique projectile launch
+    "εκτοξεύεται με γωνία": "projectile_launch", # launched at an angle
+    # ── Multi-body coupling ──
+    "κινούνται μαζί":     "constant_acceleration_shared",  # move together
+    "με κοινή επιτάχυνση": "constant_acceleration_shared",  # with common acceleration
+    "σε επαφή χωρίς ολίσθηση": "constant_acceleration_shared",  # rigid contact, no slip
+    # ── Motion type ──
+    "ομαλή κίνηση":       "uniform_velocity",   # uniform (constant-velocity) motion
+    "σταθερή ταχύτητα":   "uniform_velocity",   # constant speed
+    "σταθερή επιτάχυνση": "constant_acceleration",  # constant acceleration
+}
+```
+
+What is **deliberately omitted** from the bootstrap map (deferred to SME pass):
+
+- `"ρίψη"` — polysemic (`projectile_launch` vs `free_flight` depending on whether a horizontal speed is given). Disambiguation belongs in CoT, not in surface keywords.
+- `"εκτοξεύεται"` (bare verb) — same polysemy as «ρίψη»; the bootstrap entries above are only the qualified forms («εκτοξεύεται με γωνία», «οριζόντια εκτόξευση», «πλάγια εκτόξευση») where the qualifier resolves the ambiguity.
+- `"ολίσθηση"` / `"ανηφορικά"` / `"κατηφορικά"` — direction inference (`sliding_down` vs `sliding_up`) is judgement-heavy and depends on whether the body's initial velocity is up or down the slope. Left to CoT extraction; the canonicalizer never infers these.
+- `"σύγκρουση"` / `"κρούση"` — collision keywords. v3.0 maps these to `interaction_type="collision"` at the LLM extraction layer, not to a regime tag — the correction-store key uses regime tags only, and collision exercises are handled separately via `outcome_code="needs_review"` (OQ-2 / CD-5).
+- `"νήμα"` / `"τάση νήματος"` — rope coupling is out of scope for v3.0 (`linking_laws.py` reserved). No regime tag exists yet; adding the keyword would map to nothing.
+
+The bootstrap map covers the 7 acceptance fixtures' statements completely. Real-world expansion (the 50–80 estimated full-coverage size) follows the SME pass once production statements are available.
 
 ### DF-3: `corrections.json` future schema versioning policy
 

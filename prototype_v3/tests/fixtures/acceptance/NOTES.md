@@ -96,7 +96,7 @@ accidentally re-introduced fires across multiple fixtures.
 
 **Why `min_paths` is `1` per strategy and not higher**: the BFS likely emits multiple variant chains within each strategy (e.g. different inverse orderings of the same kinematic set), but the minimum guaranteed-distinct paths per strategy is 1. The `>=` semantics of `min_paths_per_strategy` (RQ-11 contract) means under-estimating is safe; the test still passes if BFS finds more.
 
-**Open question** (does NOT block fixture; flagged for implementer): does `projectile_horizontal_motion_laws` emit a rule that produces `vx_end = vx_start`? If yes, `vx_impact = 0` is reachable and the energy path closes cleanly via the `GROUND_IMPACT` fallback. If the rule is omitted (because `vx_end = vx_start` is "trivial"), the energy path collapses into a kinematic path that just chains `vy_end` directly, and the energy strategy bucket loses its independent path. This was assumed `yes` in this fixture; verify during implementation.
+**Resolved — yes, emitted** (was: does `projectile_horizontal_motion_laws` produce `vx_end = vx_start`?). Per ARCHITECTURE.md §`core_laws.py`, projectile horizontal motion is uniform motion in `vx` (no horizontal force in free flight). The natural implementation delegates to the parametric `_kinematics_1d_uniform(start, end, body, vel="vx", disp="dx")` helper, which the spec documents as emitting `vel_end = vel_start` (and reverse) precisely so the BFS can derive `vel_end` even when `dt`/`dx` are not yet known. Therefore `projectile_horizontal_motion_laws` emits `vx_end = vx_start` and the energy path closes via `GROUND_IMPACT` as assumed in this fixture. Family attribution (`kinematics.uniform` vs a dedicated `kinematics.projectile_horizontal`) is the only remaining ambiguity — see line 288 («`kinematics.uniform` registration», Category B decision).
 
 **Strategy bucketing reminder**: per RQ-11, paths are bucketed by the highest-prefix family appearing in the path's steps. The kinematic path uses only `kinematics.*` and `structural.*` families → `kinematic` bucket. The energy path uses `energy.*` (+ `derived_shortcuts.*` + `events.*`) families → `energy` bucket. The `GROUND_IMPACT` event family does not have a clear domain prefix; it's bucketed with the path's dominant non-event family (`energy.*` here).
 
@@ -129,7 +129,7 @@ The fixture validates that:
 
 **Design decision recorded**: the LLM emits `Ek|impact_1|b1` as goal γ (per the prompt rule "When to emit energy/work quantities at all" — emit when the statement explicitly asks). It is **not** a derived intermediate; it is the surface-level question. Without this rule the LLM might omit the goal and just provide α / β, missing γ entirely.
 
-**Open question for implementation review**: γ's `kinematic` strategy bucket depends on whether `energy.kinetic_definition` co-occurring with `kinematics.const_accel` triggers double-bucketing per the RQ-11 strategy bucketing rule ("if multiple buckets co-occur, the path counts once for each"). The fixture's `min_paths_per_strategy.kinematic ≥ 1` for γ assumes yes. If the strategy-bucketing implementation only counts the dominant bucket, this assumption needs to be reviewed when the BFS lands.
+**Resolved — RQ-11 contractual** (was: does double-bucketing apply to γ when `energy.kinetic_definition` co-occurs with `kinematics.const_accel`?). Same answer as `projectile_45deg` γ (line 162): RQ-11 explicitly states "if multiple buckets co-occur, the path counts once for each". The bucketer must implement double-bucketing; this fixture's `kinematic ≥ 1` for γ relies on it.
 
 ---
 
@@ -159,9 +159,9 @@ All exact: `vx_launch = vy_launch = vm·cos(45°) = 10·sqrt(2)`. APEX gives `vy
 
 **`must_not_contain` includes `energy.gravity_conservation`** (v2 monolithic `½mv² + mgy` family): this fixture is the first to add the v2 energy-shortcut guard alongside the v2 rough-surface shortcuts. `free_fall_simple` and `multi_goal_simple` were retroactively updated to include the same guard for cross-fixture consistency.
 
-**Open question for implementer review** (non-blocking): does `projectile_launch_decomposition` co-occurring with `kinematics.const_accel` and `energy.*` produce double-bucketing on goal γ's energy path? The fixture's `min_paths_per_strategy.kinematic ≥ 1, energy ≥ 1` for γ assumes each path counts in its dominant bucket independently. If implementation single-buckets, the energy path may contribute only to `energy` and the kinematic path only to `kinematic` — the assertion still passes since we have one of each. Confirms RQ-11 strategy bucketing semantics empirically.
+**Resolved — RQ-11 contractual** (was: open question on double-bucketing for goal γ). Per ARCHITECTURE.md §RQ-11 `min_paths_per_strategy` definition: "if multiple buckets co-occur, the path counts once for each". The fixture's `kinematic ≥ 1, energy ≥ 1` for γ relies on this rule; the bucketer must implement it. No fixture change. Implementer note: this is a unit-test target for the strategy bucketer (`tests/path_discovery/test_strategy_buckets.py` or similar).
 
-**Open question for implementer review** (non-blocking): the `must_contain` list does not include `kinematics.velocity_magnitude_2d` even though γ's energy path uses it (`vm|apex_1 = sqrt(vx² + vy²)`). Consistent with `multi_goal_simple` γ (which also relies on `velocity_magnitude_2d` without listing it). If a stricter regression net is wanted, add the family to γ's `must_contain`.
+**Resolved — convention** (was: should `kinematics.velocity_magnitude_2d` be in γ's `must_contain`?). **Omit.** Pattern: `must_contain` lists architecturally significant families that are likely to silently disappear in a regression; bridge/identity families (`velocity_magnitude_2d`, `inclined_plane.velocity_magnitude_definition`, structural composition) are already enforced indirectly because their absence breaks the goal-reachability chain on which `expected_goal_value` depends. Same pattern across `multi_goal_simple` γ, `inclined_smooth` α, `inclined_rough_up` α (see resolutions below). Add only if a future regression actually slips past `expected_goal_value` — not preemptively.
 
 ---
 
@@ -184,7 +184,7 @@ All exact: `vx_launch = vy_launch = vm·cos(45°) = 10·sqrt(2)`. APEX gives `vy
 
 **`must_not_contain` notes**: the cross-cutting v2-shortcut guards (`rough_surface.*`, `energy.gravity_conservation`) suffice. We do **not** add `energy.mechanical_conservation` to the deny-list — this segment is genuinely conservative (smooth + free of external indexed forces), so the conservation rule **should** fire. That guard is reserved for dissipative-segment fixtures (`inclined_rough_up`, `multi_segment_friction` segment 1).
 
-**Open question for implementer review** (non-blocking): does `inclined_plane.velocity_sign_down` need to appear in `must_contain`? Without it, the BFS could in principle reach `vm|base_1` via energy and stop there, never producing the signed `vs|base_1`. But the goal quantity is `vs|base_1|b1` — the BFS **must** produce that exact symbol or the goal isn't reached, which forces the sign rule to fire. So omitting it from `must_contain` is correct — the goal-quantity check already enforces it. Verify on first green run.
+**Resolved — goal-quantity enforces** (was: should `inclined_plane.velocity_sign_down` be in `must_contain`?). **Omit.** The goal quantity is `vs|base_1|b1` (signed slope velocity, OD-2). The BFS reaches it only by firing `inclined_plane.velocity_sign_down` (the `vs = +vm` rule on `sliding_down`); any path that produced this exact symbol must have used the family. The goal-reachability check + signed `expected_goal_value = +sqrt(40)` together pin the rule's firing without listing it explicitly. Same pattern as `inclined_rough_up` (`velocity_magnitude_definition`).
 
 ---
 
@@ -227,7 +227,7 @@ Exact form: `ds = −50/(5+√3) = −25·(5−√3)/11`. The `25·(5−√3)/11
 
 **`must_contain` rationale**: lists the architecturally significant families that the BFS **must** exercise — the slope-frame Newton chain (`gravity_decomposition` + `fs_friction_up` + `kinematics_const_accel` + `dynamics.friction`) and the dissipative energy chain (`work_friction_inclined` + `work_energy_theorem` + `work_gravity` + `kinetic_definition`). The choice of `fs_friction_up` over the symmetric `fs_friction_down` is the key sign-discriminator — listing it explicitly catches a regression where `sliding_up` accidentally activates the wrong friction-sign rule.
 
-**Open question for implementer review** (non-blocking): does `inclined_plane.velocity_magnitude_definition` need to be in `must_contain`? The energy path uses it implicitly (`Ek = ½·m·vm²` requires `vm`, and the only bridge from `vs` to `vm` on an inclined segment is this rule). Omitted for the same reason as in `inclined_smooth`: the goal-quantity check forces signed `vs` on its own. Verify on first green run.
+**Resolved — goal-quantity enforces** (was: should `inclined_plane.velocity_magnitude_definition` be in `must_contain`?). **Omit.** The energy path needs `vm` to compute `Ek = ½·m·vm²`, and on inclined segments the only bridge from `vs` to `vm` is `inclined_plane.velocity_magnitude_definition`. The goal quantity (`ds|launch_0|stop_1|b1`) plus the signed `expected_goal_value = −7.4272…` together force the energy chain to close through this bridge if the energy strategy bucket is to count. Same pattern as `inclined_smooth` (`velocity_sign_down`).
 
 ---
 
@@ -337,9 +337,48 @@ These match the worked example in ARCHITECTURE.md lines 1869-1914 verbatim — t
 - **α** lists only `cross_body.composite_system_newton` and `dynamics.force_decomposition`. The `cross_body.shared_acceleration` family is **deliberately omitted** here: that rule fires `ax|b2 = ax|b1` only **after** `ax|b1` is found, so it is not in the path **leading to** the α goal. Per RQ-11 contract («every family ID listed here must appear in at least one PathStep across **this goal's** PathTree»), including it would cause a false failure even when the test correctly passes. The `cross_body.newton_third_law` family is similarly omitted — it's used in path #2 of β (cross-checking through body 1), not in α's path.
 - **β** lists the full chain: `cross_body.composite_system_newton` (to derive `ax`), `cross_body.shared_acceleration` (to propagate `ax|b1 → ax|b2`), `cross_body.newton_third_law` (the alternative chain through body 1), `dynamics.newton_axis` (Newton's 2nd law on the per-body level), `dynamics.collinear_force_sum` (sum of fx components), `dynamics.force_decomposition` (the F↔fx,fy bridge). All six are demonstrably in at least one of β's two paths.
 
-**Open question for implementer review** (non-blocking): the `flat.fy_force_sum` + `flat.fy_equilibrium` families fire on both bodies' segments (`contact` tag is present, `inclined_plane` is absent). They derive `n|b1` and `n|b2` (the normal forces from the floor on each body), but neither `n` value is needed for either goal — the segments are smooth, so friction is not in the chain. The BFS will compute these as side-effects. Listing them in `must_contain` is **not** strictly required (they don't lead to α or β), but a stricter regression test could include them to verify the y-axis force-balance machinery fires correctly even on multi-body setups. Decision: omit, matching the convention of α-side `must_contain` (lists only families on the goal-leading path). Verify on first green run.
+**Resolved — convention** (was: should `flat.fy_force_sum` / `flat.fy_equilibrium` be in `must_contain`?). **Omit.** These families fire as side-effects on both bodies' segments (`contact` tag present, no `inclined_plane`) but derive `n|b1` / `n|b2` which are not needed for α or β (smooth surfaces, no friction in the chain). `must_contain` lists families on the goal-leading path; pure side-effect families are excluded. Matches α-side convention.
 
-**Open question for implementer review** (non-blocking, broader): does `cross_body.composite_system_newton` produce a single rule variant or multiple (e.g. one per body in the component, with each body able to be the "representative")? ARCHITECTURE.md line 1832-1847 indicates the composite emits one Newton equation `Σf_external = Σm · a_ref` keyed to the representative body (= min body id in component). If the implementation emits per-body variants, this fixture's `min_paths_per_strategy.cross_body ≥ 1` still passes (1 of N variants is sufficient). No fixture change needed.
+**Resolved — single rule per axis** (was: does `cross_body.composite_system_newton` produce single or multiple rule variants per component?). Per ARCHITECTURE.md lines 1820-1847 (Generator 2 algorithm): **one** Newton equation per axis, keyed to `rep_body = min(component)` plus its inverses (one per external force, one per mass). No per-body composite duplicates. The fixture's `min_paths_per_strategy.cross_body ≥ 1` is consistent with both possible implementations, but the spec is unambiguous on single-keyed.
+
+---
+
+## `encounter_simple` — notes
+
+**Purpose**: this fixture exists **specifically to exercise the encounter machinery** — `InteractionSpec` → `RelationSpec` mapping in `mappers.py`, the `cross_body.encounter_linking` rule family, and the bidirectional `same_dt` linking that comes from `shared_time_from`. Without a fixture that emits an `InteractionSpec`, the mapper code path is untested and the `axes` / `shared_time_from` field semantics drift unverified.
+
+**Numerical answer**: `dt|drop_0|meet_1|b1 = 1.0 s`
+
+Exact derivation: body A starts at `y = 20`, `vy = 0`; body B starts at `y = 0`, `vy = +20`. Both in free fall: `y_A(t) = 20 − 5t²`, `y_B(t) = 20t − 5t²`. Same-height encounter: `20 − 5t² = 20t − 5t²` ⇒ `20 = 20t` ⇒ `t = 1 s`. The `−5t²` terms cancel because both bodies share the same gravitational acceleration; this makes the linear-algebra solve clean and the `expected_goal_value = 1.0` insensitive to floating-point precision.
+
+**Why two `BodyTimeline`s with different phase names (`drop_0` vs `launch_0`)**: each body has its own narrative of motion (A drops, B launches upward) and the LLM names phases per-body per OD-4 («bodies are allowed independent phase names»). The `InteractionSpec` reconciles them by mapping each body to its own phase id at the encounter point: `body_phases = {1: "meet_1", 2: "meet_1"}`. The `meet_1` name happens to coincide between the two bodies — that is acceptable but not required (the validator checks that each body's `body_phases[i]` is in body `i`'s timeline; cross-body name overlap is irrelevant).
+
+**Why `axes=["y"]` and not `["x", "y"]`**: both bodies have `vx = 0` and no horizontal kinematics. The encounter is genuinely 1D in `y`. Adding `same_x` would emit a vacuous rule (`x|meet_1|b1 ↔ x|meet_1|b2`) where neither side ever has a value — the BFS would never fire it but the rule pool is bloated unnecessarily. The mapper spec (line 2386) accepts axes-restricted encounters; this is the canonical case.
+
+**Why `shared_time_from` is set**: the statement says «Την ίδια στιγμή», which is the trigger for `shared_time_from = {1: "drop_0", 2: "launch_0"}` per the prompt rule. This produces `RelationSpec(kind="same_dt", body_a=1, body_b=2, phase_a="drop_0", phase_b="launch_0", end_phase_a="meet_1", end_phase_b="meet_1")` — the cross-body bridge that lets the BFS chain `dt|launch_0|meet_1|b2 ↔ dt|drop_0|meet_1|b1`. Without it, the two bodies' `dt` quantities are independent and the goal cannot close: solving body A's kinematics gives `dt_A` (using `dy_A = -20`, `vy_A = 0`, `g`), solving body B's kinematics gives `dt_B` (using `vy_B = 0` at meeting, `vy_B_initial = 20`, `g`), and without `same_dt` the BFS has no way to assert `dt_A = dt_B = 1` jointly. The encounter's defining property is that the two times **must** be equal.
+
+**Why no `phase_events`**: «meet_1» is not a member of `PhysicsEvent` — it is a cross-body interaction marker handled via `InteractionSpec`, not a single-body observable event. Per the OQ-2 resolution: «multi-body constraints are not `PhysicsEvent`. They are expressed via `InteractionSpec`».
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α has at least two paths bucketed across `kinematic` and `cross_body`:
+  1. **Per-body kinematic chain** — body A: `kinematics.const_accel` solving `dy_A = vy_start·dt − ½·g·dt²` with `dy_A = y_A_meet − 20` from `structural.y_composition`. Body B: same family with `dy_B = y_B_meet − 0`. The `same_y` linking rule (`cross_body.encounter_linking`) ties the two `y_meet` values; `same_dt` ties the two `dt` values. Mix of `kinematics.*`, `structural.*`, `cross_body.*` ⇒ bucketed in `kinematic` AND `cross_body` per RQ-11 D-2 double-bucketing.
+  2. **Direct same_dt closure** — once body A's kinematic chain produces `dt_A = 1`, the `cross_body.encounter_linking` `same_dt` rule produces `dt_B`. The path includes `kinematics.const_accel` + `cross_body.encounter_linking` (+ `structural.*` bridges). Same buckets.
+- Energy strategy is **not** required (`min_paths_per_strategy` does not list `energy`). Both segments are conservative (free_flight, no external indexed forces) so `energy.mechanical_conservation` could fire, but the goal is `dt`, not a velocity/energy quantity — the energy chain reaches `Ek` but cannot close the time-of-meeting on its own without the kinematic chain anyway. Listing `energy ≥ 1` would be over-strict; omitting it leaves room for the implementation to find or skip energy paths transparently.
+
+**`must_contain` rationale**: lists the architecturally significant families:
+- `kinematics.const_accel` — both bodies' free-flight motion uses it
+- `cross_body.encounter_linking` — emitted by `encounter_linking_rules` for both `same_y` and `same_dt`; this is the family the fixture is built to exercise
+- `structural.y_composition` — bridges `dy ↔ y_start, y_end` for body A (and trivially body B); without it the kinematic chain cannot reach `dy` from the given absolute positions
+
+**`must_not_contain` rationale**: cross-cutting v2-shortcut guards (`rough_surface.*`, `energy.gravity_conservation`). We do **not** add `cross_body.composite_system_newton` to the deny-list — the bodies are not in contact and no N3 pair exists, so `composite_system_newton_rules` will produce no rules naturally; no need to enforce its absence.
+
+**Validator coverage**: this fixture exercises Stage 2 cross-reference checks specific to the encounter pipeline:
+- `unknown_body_in_interaction` (would fire if `body_phases` referenced body 3)
+- `unknown_phase_in_interaction` (would fire if `body_phases[1] = "meet_2"` which is not in body 1's timeline)
+- `shared_time_from` validation (validator rule 7b) — the per-body start phases must be valid
+- `unknown_phase_in_relation` (after mapper conversion) — the produced `RelationSpec`s' phase fields must resolve
+
+These are not regression tests in this fixture (the fixture is well-formed) but the offline fixture validator (`scripts/validate_fixtures.py`) does exercise them on every CI run — a future malformed fixture would surface here.
 
 ---
 
@@ -446,3 +485,4 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | DRAFT — needs author review |
 | `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | DRAFT — needs author review |
 | `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | DRAFT — needs author review |
+| `encounter_simple` | `InteractionSpec(type="encounter")` mapper conversion → `same_y` + `same_dt` `RelationSpec`s, `cross_body.encounter_linking` rule family, `shared_time_from` bidirectional time linking, two-body-different-phases timeline schema, vertical 1D encounter physics | DRAFT — needs author review |

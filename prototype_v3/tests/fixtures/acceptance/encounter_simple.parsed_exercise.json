@@ -1,0 +1,57 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["drop_0", "meet_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "drop_0",
+          "to_phase": "meet_1",
+          "tags": ["free_flight", "constant_acceleration"]
+        }
+      ]
+    },
+    {
+      "body": 2,
+      "phases": ["launch_0", "meet_1"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "launch_0",
+          "to_phase": "meet_1",
+          "tags": ["free_flight", "constant_acceleration"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "g": 10,
+    "m|b1": 1,
+    "m|b2": 1,
+    "y|drop_0|b1": 20,
+    "vx|drop_0|b1": 0,
+    "vy|drop_0|b1": 0,
+    "y|launch_0|b2": 0,
+    "vx|launch_0|b2": 0,
+    "vy|launch_0|b2": 20
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "χρόνος μέχρι τη συνάντηση",
+      "quantity": "dt|drop_0|meet_1|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [
+    {
+      "type": "encounter",
+      "body_phases": {"1": "meet_1", "2": "meet_1"},
+      "axes": ["y"],
+      "shared_time_from": {"1": "drop_0", "2": "launch_0"}
+    }
+  ],
+  "relations": [],
+  "newton_third_law_pairs": []
+}
