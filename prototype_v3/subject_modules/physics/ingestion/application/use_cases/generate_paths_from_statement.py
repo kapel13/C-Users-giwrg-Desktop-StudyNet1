@@ -62,10 +62,16 @@ Control flow:
            and ingestion.path_preparation.outcome_code != "guarded"
        )
 
-    3. teacher_paths = generate_path_tree(
+    3. path_trees: dict[str, PathTree] = generate_path_trees(
            ingestion.path_preparation.parsed_exercise,
-           discovery_config=discovery_config,
-       ) if path_generation_executed else generate_path_tree(None, ...)
+           config=discovery_config,
+       ) if path_generation_executed else {}
+       — generate_path_trees runs ONE BFS per goal in
+         parsed_exercise.goals (multi-goal model — see ARCHITECTURE.md
+         §"Multi-goal exercises" and §RQ-7). Returns dict keyed by goal_id.
+         When path_generation_executed is False (guarded outcome), an empty
+         dict is returned; downstream consumers check len(path_trees) > 0
+         before per-goal iteration.
 
     4. Compose outcome_code via _flow_outcome_code(...) and human-readable
        summary via _summary(...). Both helpers are copied from v2 and
@@ -83,18 +89,28 @@ Control flow:
            path_trees=path_trees,           # dict[goal_id, PathTree] from generate_path_trees
        )
 
-Outcome-code state machine (unchanged from v2):
-    ready     ≥1 path found; downstream is consumable as-is.
-    weak      paths found but marginal (e.g. goal partially resolved).
-    fallback  ingestion produced only candidate hints; BFS not executed.
-    guarded   ingestion rejected the statement; BFS not executed.
+Outcome-code state machine (multi-goal aware, see ARCHITECTURE.md Stage 3):
+    ready          all goals reachable, no warnings; ≥1 path per goal in
+                   path_trees[goal.id].paths.
+    needs_review   all goals reachable, but soft warnings present
+                   (e.g. empty_rule_set, collision_out_of_scope_v3).
+                   path_trees populated; teacher UI shows the review banner.
+    weak           reserved (no Stage 3 path emits it in v3.0 multi-goal mode).
+    fallback       at least one goal unreachable (per_goal_outcome contains
+                   "fallback" entries). path_trees still populated for every
+                   goal; unreachable goals get empty PathTree(paths=()).
+    guarded        Stage 1/2 unrecoverable failure; BFS not executed;
+                   path_trees={}. path_generation_executed=False.
 
 Import changes (v2 → v3):
     ingest_exercise_statement              → ingest_statement
-    generate_teacher_paths                 → generate_path_tree
+    generate_teacher_paths                 → generate_path_trees (returns dict)
     ExerciseDefinition-typed prepared_*    → ParsedExercise-typed parsed_exercise
+    teacher_paths: PathTreeGenerationResult → path_trees: dict[str, PathTree]
     max_paths, max_depth kwargs            → single DiscoveryConfig kwarg
 
 See ARCHITECTURE.md §"Application layer — ingestion orchestrators" for the
-full orchestrator spec and the cached vs live mode distinction.
+full orchestrator spec and the cached vs live mode distinction; §"Multi-goal
+exercises" for the per-goal flow rationale; §RQ-7 for the
+generate_path_trees pseudocode.
 """

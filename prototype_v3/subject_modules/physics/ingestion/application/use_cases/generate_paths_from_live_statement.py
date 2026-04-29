@@ -68,10 +68,13 @@ Control flow:
            and ingestion.path_preparation.outcome_code != "guarded"
        )
 
-    3. teacher_paths = generate_path_tree(
+    3. path_trees: dict[str, PathTree] = generate_path_trees(
            ingestion.path_preparation.parsed_exercise,
-           discovery_config=discovery_config,
-       ) if path_generation_executed else generate_path_tree(None, ...)
+           config=discovery_config,
+       ) if path_generation_executed else {}
+       — Multi-goal model: generate_path_trees runs ONE BFS per goal in
+         parsed_exercise.goals, returns dict keyed by goal_id. Guarded
+         outcome → empty dict.
 
     4. Compose outcome_code via _flow_outcome_code(...) and human-readable
        summary via _summary(...) — same helpers as the cached orchestrator.
@@ -87,7 +90,7 @@ Control flow:
 
 Relationship to generate_paths_from_statement:
     The live and cached orchestrators do NOT call each other — each is a
-    thin wrapper over `ingest_statement(...)` + `generate_path_tree(...)`
+    thin wrapper over `ingest_statement(...)` + `generate_path_trees(...)`
     + a shared flow-composition step. The only difference is how
     ingest_statement is invoked:
         live   : extraction_payload=None, skip_cot=False
@@ -113,9 +116,11 @@ Import changes (v2 → v3):
     _provider_failure_result (50 lines)    → _guarded_result (~10 lines)
     generate_teacher_paths_from_statement  → NOT called (no delegation)
     ingest_exercise_statement              → ingest_statement (direct call)
-    generate_teacher_paths                 → generate_path_tree
+    generate_teacher_paths                 → generate_path_trees (returns dict)
+    teacher_paths: PathTreeGenerationResult → path_trees: dict[str, PathTree]
 
 See ARCHITECTURE.md §"Application layer — ingestion orchestrators" and
-§RQ-8 for the LLMAdapter / container wiring, and §RQ-15 for correction
-injection timing.
+§RQ-8 for the LLMAdapter / container wiring, §RQ-15 for correction
+injection timing, §RQ-16 for the tiered retry escalation, and
+§"Multi-goal exercises" for the multi-goal flow.
 """

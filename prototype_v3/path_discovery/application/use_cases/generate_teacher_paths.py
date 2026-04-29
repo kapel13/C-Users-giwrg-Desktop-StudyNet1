@@ -1,25 +1,34 @@
 """
-Main use case: generate teacher solution paths for an exercise.
+Legacy v2 entry point — superseded by generate_path_trees (multi-goal).
 
-STATUS: Logic unchanged from prototype_v2. Import fixes only.
-SOURCE: prototype_v2/path_discovery/application/use_cases/generate_teacher_paths.py
+STATUS: SUPERSEDED. The v3.0 orchestrator is `generate_path_trees`
+        (path_discovery/application/use_cases/generate_path_trees.py),
+        which returns dict[goal_id, PathTree] from ParsedExercise.goals.
+        This file is kept temporarily as a stub so existing v2 imports
+        do not break during the migration; it will be removed once
+        implementation lands and no v2 callers remain.
 
-Responsibilities:
-  1. Validate inputs (max_paths, max_depth, exercise, preparation status)
-  2. Load rules from subject module:
-       physics → rules_for_scenario(scenario_id) or all_physics_rules()
-       (future math → math_rules_for_topic())
-  3. Add encounter/relation rules if exercise has multi-body relations
-  4. Call discover_paths() from engines/numerical_bfs/
-  5. Wrap result in TeacherPathGenerationResult with outcome code
+v2 source: prototype_v2/path_discovery/application/use_cases/generate_teacher_paths.py
 
-Outcome codes:
-  READY    → paths found, preparation was clean
-  WEAK     → paths found but preparation was weak or result was capped
-  FALLBACK → paths found from fallback preparation
-  GUARDED  → no paths, or blocked by validation
+Why superseded (commit cdbc7e9 — multi-goal architecture migration):
+  v2's single-goal model (`exercise.goal: QuantityRef`) does not exist
+  in v3 — `ParsedExercise.goals: list[GoalSpec]` is multi-goal from the
+  schema down. The v2 logic of "load rules → call discover_paths once
+  → wrap in single result" is replaced by the v3 loop "load rules ONCE,
+  call discover_paths per goal, return dict[goal_id, PathTree]" in
+  generate_path_trees. See ARCHITECTURE.md §RQ-7 for the v3 pseudocode.
 
-Import changes (v2 → v3):
-  from prototype_v3.path_discovery.engines.numerical_bfs.discovery_engine import discover_paths
-  (was: from prototype_v2.path_discovery.engine.discovery_engine import discover_paths)
+  v2 references that are GONE in v3:
+    rules_for_scenario(scenario_id)  — no scenario registry (RQ-14)
+    all_physics_rules()              — replaced by all_rules_for_exercise()
+    exercise.goal                    — replaced by exercise.goals (list)
+    single PathTree return           — replaced by dict[goal_id, PathTree]
+
+Do NOT add new code to this file. New orchestration belongs in
+generate_path_trees.py. If a caller needs a v2-compatible single-goal
+adapter, build it on top of generate_path_trees by selecting one goal
+from the returned dict — do not branch the orchestration logic here.
+
+See ARCHITECTURE.md §"Multi-goal exercises", §RQ-7, and §"v2 Reference
+Notes — Why no scenario_id" for the migration rationale.
 """
