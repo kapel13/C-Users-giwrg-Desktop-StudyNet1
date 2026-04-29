@@ -1,0 +1,44 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["start_0", "transition_1", "end_2"],
+      "phase_events": {},
+      "segment_regimes": [
+        {
+          "from_phase": "start_0",
+          "to_phase": "transition_1",
+          "tags": ["contact", "rough_surface", "moving_right", "constant_acceleration"]
+        },
+        {
+          "from_phase": "transition_1",
+          "to_phase": "end_2",
+          "tags": ["contact", "no_friction", "uniform_velocity"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "mu|b1": 0.3,
+    "vx|start_0|b1": 5,
+    "vy|start_0|b1": 0,
+    "dx|start_0|transition_1|b1": 3,
+    "dx|transition_1|end_2|b1": 2,
+    "y|start_0|b1": 0,
+    "y|transition_1|b1": 0,
+    "y|end_2|b1": 0
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "τελική ταχύτητα",
+      "quantity": "vx|end_2|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}

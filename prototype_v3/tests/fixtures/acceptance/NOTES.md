@@ -231,6 +231,64 @@ Exact form: `ds = −50/(5+√3) = −25·(5−√3)/11`. The `25·(5−√3)/11
 
 ---
 
+## `multi_segment_friction` — notes
+
+**Numerical answer**: `vx|end_2|b1 = +sqrt(7) ≈ 2.6457513110645907 m/s`
+
+**Why this fixture exists** (the architectural raison d'être): this is the **#1 v2 correctness bug fix**. In v2, `resolve_rule_families_from_segments()` resolved rule families by computing `union(includes) − union(excludes)` across **all** segments globally. With a multi-segment exercise like this one, `no_friction` (in segment 2's tags) would exclude `flat.fx_friction_*` from the unified rule pool — including segment 1, which actually has friction. Result: BFS treats both segments as smooth, computes `ax = 0` everywhere, and returns `vx_end = vx_start = 5 m/s`.
+
+The v3 fix (per ARCHITECTURE.md Design Goal #4 and §RQ-11 row): rule families resolved **per segment** via `resolve_segment_rule_families()`, never globally. Each segment carries its own activated rule set; `no_friction` on segment 2 has zero effect on segment 1. The buggy `resolve_rule_families_from_segments()` is **not** ported to v3 (see ARCHITECTURE.md lines 2135-2136 for the explicit non-port note).
+
+**The regression-failure value**: if per-segment gating breaks, BFS returns `5.0` instead of `2.6458`. The pinned `expected_goal_value = 2.6457513110645907` with `tolerance = 0.001` produces a clean fail (`5.0 − 2.6458 = 2.3542 ≫ 0.001`). This is the canonical regression test for the bug.
+
+**Initial conditions**:
+- `vx|start_0|b1 = 5`, `vy|start_0|b1 = 0` — body moves horizontally to the right. Both components are emitted to `known` per the cross-cutting rule (vertical-only OR horizontal launch emits both components).
+- `y|start_0|b1 = 0`, `y|transition_1|b1 = 0`, `y|end_2|b1 = 0` — flat horizontal motion with reference `y = 0` at the contact plane. Required for `dy = 0` per segment, which makes `W_gravity = 0` (essential for the energy chain to close cleanly without intermediate height calculations) and lets `flat.fy_equilibrium` fire (per ARCHITECTURE.md line 851: gated on `contact` AND no `inclined_plane` AND no `vertical_motion`).
+
+**Why `contact` is in BOTH segments' tags**: the `contact` tag activates `flat.fy_force_sum` + `flat.fy_equilibrium` which produce `n` (the normal force) per ARCHITECTURE.md lines 2042-2049. Without `contact`, the BFS cannot derive `n` ⇒ cannot derive `f = μ·n` (via `dynamics.friction`) ⇒ cannot derive `fx_friction = −f` (via `flat.fx_friction_moving_right`) ⇒ segment 1's friction physics is unreachable. Even on the smooth segment 2, `contact` is appropriate because the body still rests on a surface — there is just no friction.
+
+**Why `moving_right` only on segment 1, not on segment 2**: per ARCHITECTURE.md line 933, motion-direction tags (`moving_right`/`moving_left`) are **mutually exclusive — exactly one per rough flat segment**. They are emitted **only on `rough_surface` segments**, not on `no_friction` segments where the friction sign is irrelevant. Segment 2 has `no_friction` ⇒ no motion-direction tag.
+
+**Why both `kinematics.const_accel` AND `kinematics.uniform` are in `must_contain`**: this is the **per-segment gating discriminator**. The two segments have different regimes — segment 1 is `constant_acceleration` (decelerating from friction), segment 2 is `uniform_velocity` (smooth, no force ⇒ ax = 0). Each segment's rule pool must include the regime-appropriate kinematic family.
+- If BFS only emits `kinematics.const_accel` (treating both segments uniformly), the per-segment gating is **partially** broken — segment 2 should fire `kinematics.uniform` but doesn't.
+- If BFS only emits `kinematics.uniform`, segment 1's `vx² = vx0² + 2·ax·dx` relation cannot fire (uniform doesn't have an `ax` term) and the kinematic chain breaks at the transition.
+
+Listing both in `must_contain` forces the BFS to fire **different** kinematic rules on the **two different segments**, which is exactly what per-segment gating is supposed to enable.
+
+**Why `energy.mechanical_conservation` is in `must_contain` (not deny)**: segment 2 is conservative (`no_friction` AND zero external indexed forces), so `energy.mechanical_conservation` **should** fire on segment 2's pair `(transition_1, end_2)`. Per ARCHITECTURE.md lines 2110-2114, the conservation rule is gated **per-segment**, not globally — so even though segment 1 is dissipative, segment 2 is allowed to use conservation. This is the **mirror-image** test of the per-segment gating: just as `flat.fx_friction_moving_right` must fire on segment 1 (despite segment 2 being no_friction), `energy.mechanical_conservation` must fire on segment 2 (despite segment 1 being rough). The fixture exercises the gating in **both directions**.
+
+**Numerical derivation**:
+- **Segment 1 (rough)**:
+  - `flat.fy_force_sum` + `flat.fy_equilibrium` (with `fy1 = 0`, no external vertical force): `fny = n − w = 0` ⇒ `n = m·g = 20 N`.
+  - `dynamics.friction`: `f = μ·n = 0.3·20 = 6 N`.
+  - `flat.fx_friction_moving_right`: `fx_friction = −f = −6 N` (signed, opposing `+x` motion).
+  - `dynamics.collinear_force_sum` (with friction term, no external indexed forces): `fnx = fx_friction = −6 N`.
+  - `dynamics.newton_axis`: `ax = fnx/m = −3 m/s²`.
+  - `kinematics.const_accel`: `vx² = vx0² + 2·ax·dx = 25 + 2·(−3)·3 = 25 − 18 = 7` ⇒ `vx|transition_1 = +sqrt(7) ≈ 2.6458` (positive — body still moves right at the transition).
+- **Segment 2 (smooth, uniform)**:
+  - `kinematics.uniform`: `vx|end_2 = vx|transition_1 = sqrt(7)` (no acceleration ⇒ velocity unchanged).
+  - **Cross-check via energy**: segment is conservative. `Ek|transition_1 = ½·2·7 = 7 J = Ek|end_2` (conservation, `dy = 0` so `Ug` doesn't change either). `vx|end_2 = sqrt(2·7/2) = sqrt(7)` ✓.
+
+**Energy path verification** (full chain through both segments):
+- `Ek|start_0 = ½·m·vx0² = 25 J`.
+- Segment 1: `W_friction = fx_friction · dx = (−6)·3 = −18 J`. `W_gravity = −m·g·dy = 0` (dy=0). `W_net = −18 J`.
+- `energy.work_energy_theorem` on seg 1: `ΔEk = W_net = −18 J` ⇒ `Ek|transition_1 = 25 − 18 = 7 J` ⇒ `vm|transition_1 = sqrt(7)`. With `vy = 0` (uniformly horizontal), `vx|transition_1 = sqrt(vm² − vy²) = sqrt(7)` ✓.
+- Segment 2: `energy.mechanical_conservation` fires (conservative). `Em|transition_1 = 7 + 0 = 7 J = Em|end_2` ⇒ `Ek|end_2 = 7 J` ⇒ `vx|end_2 = sqrt(7)` ✓.
+
+**Strategy bucketing expectations** (lower bounds — `>=` semantics per RQ-11):
+- α has two independent paths, both bucketed (and double-counting allowed when buckets co-occur per RQ-11 D-2):
+  1. **Newton path** — `flat.*` (fy_force_sum, fy_equilibrium, fx_friction_moving_right) + `dynamics.*` (friction, collinear_force_sum, newton_axis) + `kinematics.const_accel` (seg 1) + `kinematics.uniform` (seg 2). Mix of `flat.*`, `dynamics.*`, and `kinematics.*` ⇒ counts in `newton` AND `kinematic` buckets.
+  2. **Energy path** — `energy.*` (work_friction_flat, work_energy_theorem, kinetic_definition, mechanical_conservation) + bridges from `flat.*`, `dynamics.*`, `kinematics.*`. Co-occurring multiple buckets ⇒ counts in `energy`, `newton`, AND `kinematic`.
+- Conservative `min_paths_per_strategy = {"newton": 1, "energy": 1}` — the `kinematic` bucket is **not** required, leaving room for solver implementations that bucket strictly by dominant family.
+
+**`must_contain` rationale**: lists the architecturally significant families that the BFS **must** exercise — the full Newton chain on the rough segment (`flat.fy_force_sum` + `flat.fy_equilibrium` + `dynamics.friction` + `flat.fx_friction_moving_right` + `dynamics.collinear_force_sum` + `dynamics.newton_axis` + `kinematics.const_accel`), the `kinematics.uniform` family on the smooth segment, and the energy chain through both segments (`energy.work_friction_flat` + `energy.work_energy_theorem` + `energy.kinetic_definition` + `energy.mechanical_conservation`). The two key per-segment-gating discriminators — `flat.fx_friction_moving_right` (must fire on seg 1 despite seg 2 being `no_friction`) and `energy.mechanical_conservation` (must fire on seg 2 despite seg 1 being `rough_surface`) — are both explicitly listed.
+
+**`must_not_contain` rationale**: same default v2-shortcut guards as the prior fixtures. We do **not** add `energy.mechanical_conservation` to the deny-list here — it must fire on segment 2 (see above). The per-segment gating means the rule's presence in **at least one** segment's rule pool is correct; only its presence in segment 1 would be a regression, but the rule-family-presence check is over the entire PathTree, not per-segment, so we cannot deny it globally without breaking the segment-2 chain.
+
+**Open question for implementer review** (non-blocking): does `kinematics.uniform` produce a derivable `vx_end = vx_start` rule, or is it expressed implicitly (e.g. as a special case of `const_accel` with `ax = 0`)? Per ARCHITECTURE.md line 1147, `inclined_plane.kinematics_uniform` is documented as a separate family for the slope frame; the world-frame counterpart is assumed analogous. If the world-frame `kinematics.uniform` is **not** a registered family (only `kinematics.const_accel` exists, with `ax = 0` as a numeric special case), this fixture's `must_contain.kinematics.uniform` will fail spuriously. **Action**: on first green run, if this assertion fails but `vx_end = sqrt(7)` is correct, remove `kinematics.uniform` from `must_contain` and add a note here that segment-2 closure rides on `kinematics.const_accel` with `ax = 0`. This is a fixture-level adjustment, not an architectural one.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -332,5 +390,5 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | DRAFT — needs author review |
 | `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | DRAFT — needs author review |
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | DRAFT — needs author review |
-| `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | TODO |
+| `multi_segment_friction` | Per-segment regime gating (the v2 `no_friction` global-exclude bug fix), `moving_right` tag, mixed regime sequence | DRAFT — needs author review |
 | `two_body_contact_flat` | `composite_system_newton_rules`, `newton_third_law_linking_rules`, `same_ax` relation, force indices 1/2 convention | TODO |

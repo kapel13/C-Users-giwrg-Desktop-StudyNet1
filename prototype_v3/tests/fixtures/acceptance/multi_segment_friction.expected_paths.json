@@ -1,0 +1,29 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "newton": 1,
+      "energy": 1
+    },
+    "must_contain_rule_families": [
+      "flat.fx_friction_moving_right",
+      "flat.fy_force_sum",
+      "flat.fy_equilibrium",
+      "dynamics.friction",
+      "dynamics.collinear_force_sum",
+      "dynamics.newton_axis",
+      "kinematics.const_accel",
+      "kinematics.uniform",
+      "energy.work_friction_flat",
+      "energy.work_energy_theorem",
+      "energy.kinetic_definition",
+      "energy.mechanical_conservation"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force",
+      "energy.gravity_conservation"
+    ],
+    "expected_goal_value": 2.6457513110645907,
+    "tolerance": 0.001
+  }
+}
