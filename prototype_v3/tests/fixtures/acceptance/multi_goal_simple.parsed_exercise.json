@@ -1,0 +1,48 @@
+{
+  "body_timelines": [
+    {
+      "body": 1,
+      "phases": ["drop_0", "impact_1"],
+      "phase_events": {
+        "impact_1": "GROUND_IMPACT"
+      },
+      "segment_regimes": [
+        {
+          "from_phase": "drop_0",
+          "to_phase": "impact_1",
+          "tags": ["free_flight", "constant_acceleration"]
+        }
+      ]
+    }
+  ],
+  "known": {
+    "m|b1": 2,
+    "g": 10,
+    "y|drop_0|b1": 30,
+    "vx|drop_0|b1": 0,
+    "vy|drop_0|b1": 0
+  },
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "ταχύτητα τη στιγμή της πρόσκρουσης",
+      "quantity": "vy|impact_1|b1",
+      "extra_known": {}
+    },
+    {
+      "id": "beta",
+      "label": "χρόνος μέχρι την πρόσκρουση",
+      "quantity": "dt|drop_0|impact_1|b1",
+      "extra_known": {}
+    },
+    {
+      "id": "gamma",
+      "label": "κινητική ενέργεια τη στιγμή της πρόσκρουσης",
+      "quantity": "Ek|impact_1|b1",
+      "extra_known": {}
+    }
+  ],
+  "interactions": [],
+  "relations": [],
+  "newton_third_law_pairs": []
+}

@@ -102,6 +102,37 @@ accidentally re-introduced fires across multiple fixtures.
 
 ---
 
+## `multi_goal_simple` — notes
+
+**Purpose**: this fixture exists **specifically to exercise the multi-goal architecture**. The physics is intentionally identical to `free_fall_simple` (same body, same height, same g) — what differs is the **structure of the question**: three sub-questions (α, β, γ) on a single statement, producing three `GoalSpec` entries in the `goals` list.
+
+The fixture validates that:
+1. A single `ParsedExercise` carries multiple goals correctly.
+2. Each goal generates an independent `PathTree`, keyed by `goal.id`.
+3. The shared `known` dict is reused across all three BFS runs.
+4. The `expected_paths.json` is keyed by `goal_id`, with the 1:1 correspondence enforced by the fixture validator (CI gate per RQ-11).
+
+**Why same physics as `free_fall_simple` and not something more elaborate**: separating concerns. `free_fall_simple` validates the physics chain (energy conservation + signed `vy` at impact). `multi_goal_simple` validates the **multi-goal contract** — adding new physics on top would muddy what's being tested if the fixture fails.
+
+**The three sub-questions**:
+
+- **α — `vy|impact_1|b1`**: identical to `free_fall_simple`'s sole goal. Expected `-sqrt(2·g·h) = -√600 ≈ -24.494…` (negative, descending).
+- **β — `dt|drop_0|impact_1|b1`** (segment-scoped): time of flight. From the kinematic chain `dy = vy_start·dt + ½·ay·dt²` with `vy_start=0`, `ay=-g`, `dy=-30`: `dt = sqrt(-2·dy/g) = sqrt(6) ≈ 2.449…` (positive — kinematic time). Reachable via the `kinematics.const_accel` family alone; no energy chain involved.
+- **γ — `Ek|impact_1|b1`**: kinetic energy at impact. Expected `m·g·h = 2·10·30 = 600 J`. Reachable via two strategies:
+  - **Energy** (most direct): `Em` conservation `Em_drop = Em_impact = 0 + m·g·h = 600 J`; then `Ek_impact = Em_impact − Ug_impact = 600 − 0 = 600 J`.
+  - **Kinematic→Ek**: derive `vy_impact` (as in goal α), then `vm_impact = sqrt(vx² + vy²) = sqrt(600)`, then `Ek = ½·m·vm² = 600 J`. This chain is bucketed as `kinematic` because the dominant family is `kinematics.const_accel`; the closing `energy.kinetic_definition` step does not change the bucket since `energy.*` and `kinematics.*` co-occur and the path counts once for each.
+
+**Per-goal min_paths_per_strategy expectations (conservative lower bounds)**:
+- α: `kinematic ≥ 1`, `energy ≥ 1` (same as `free_fall_simple`)
+- β: `kinematic ≥ 1` (no energy strategy needed for time-of-flight)
+- γ: `kinematic ≥ 1`, `energy ≥ 1` (both reachable; the energy path is the natural one)
+
+**Design decision recorded**: the LLM emits `Ek|impact_1|b1` as goal γ (per the prompt rule "When to emit energy/work quantities at all" — emit when the statement explicitly asks). It is **not** a derived intermediate; it is the surface-level question. Without this rule the LLM might omit the goal and just provide α / β, missing γ entirely.
+
+**Open question for implementation review**: γ's `kinematic` strategy bucket depends on whether `energy.kinetic_definition` co-occurring with `kinematics.const_accel` triggers double-bucketing per the RQ-11 strategy bucketing rule ("if multiple buckets co-occur, the path counts once for each"). The fixture's `min_paths_per_strategy.kinematic ≥ 1` for γ assumes yes. If the strategy-bucketing implementation only counts the dominant bucket, this assumption needs to be reviewed when the BFS lands.
+
+---
+
 ## Discoveries that should fold back into ARCHITECTURE.md
 
 (Entries here represent feedback from fixture-writing that may indicate a
@@ -199,6 +230,7 @@ The `free_fall_simple` fixture migrated as part of this commit.
 | Fixture | v3.0 architectural decision tested | Status |
 |---|---|---|
 | `free_fall_simple` | `free_flight` regime, `GROUND_IMPACT` signed fallback, atomic energy decomposition (no `Ek = ½·m·vy²` shortcut), `dy`-via-y-composition chain | DRAFT — needs author review |
+| `multi_goal_simple` | Multi-goal architecture: single ParsedExercise → 3 GoalSpecs (α: vy, β: dt, γ: Ek), 3 independent PathTrees, shared rule library, expected_paths.json keyed by goal_id, `Ek` emission as goal | DRAFT — needs author review |
 | `projectile_45deg` | `projectile_launch_decomposition_rules` 6 variants, `APEX` event, `SAME_LEVEL` event, multi-segment energy conservation | TODO |
 | `inclined_smooth` | `inclined_plane_laws.py` whole module, slope-frame quantities (`vs`, `as`, `ds`), `inclined_plane.path_geometry` `ds↔dy` bridge, slope-frame energy conservation | TODO |
 | `inclined_rough_up` | `sliding_up` tag, `fs_friction = +f` signed convention, `energy.work_friction_inclined`, work-energy theorem on dissipative segment | TODO |

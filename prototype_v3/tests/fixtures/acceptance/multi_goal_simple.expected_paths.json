@@ -1,0 +1,51 @@
+{
+  "alpha": {
+    "min_paths_per_strategy": {
+      "kinematic": 1,
+      "energy": 1
+    },
+    "must_contain_rule_families": [
+      "kinematics.const_accel",
+      "energy.mechanical_conservation",
+      "energy.kinetic_definition",
+      "energy.gravitational_pe_definition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force"
+    ],
+    "expected_goal_value": -24.494897427831779,
+    "tolerance": 0.001
+  },
+  "beta": {
+    "min_paths_per_strategy": {
+      "kinematic": 1
+    },
+    "must_contain_rule_families": [
+      "kinematics.const_accel"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force"
+    ],
+    "expected_goal_value": 2.449489742783178,
+    "tolerance": 0.001
+  },
+  "gamma": {
+    "min_paths_per_strategy": {
+      "energy": 1,
+      "kinematic": 1
+    },
+    "must_contain_rule_families": [
+      "energy.kinetic_definition",
+      "energy.mechanical_conservation",
+      "energy.gravitational_pe_definition"
+    ],
+    "must_not_contain_rule_families": [
+      "rough_surface.constraint_normal_horizontal",
+      "rough_surface.constraint_horizontal_net_force"
+    ],
+    "expected_goal_value": 600.0,
+    "tolerance": 0.001
+  }
+}
