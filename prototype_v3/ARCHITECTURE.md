@@ -276,10 +276,30 @@ class NewtonThirdLawPair(BaseModel):
     body_b: int
     force_index_b: int              # the F_{ib} of body_b that participates in the pair
 
+class GoalSpec(BaseModel):
+    """One sub-question of an exercise. An exercise carries `list[GoalSpec]`
+    so a single LLM extraction supports multi-question statements (the norm
+    in Greek high-school: one statement, sub-questions α / β / γ / ...)."""
+    id: str                        # stable identifier; lowercase ASCII (e.g. "alpha", "q1")
+                                   # — used as dict key in PathTree maps and acceptance fixtures
+    label: str                     # Greek text summary of the question, for UI display
+                                   # (e.g. "ταχύτητα στην πρόσκρουση"). Free-form, never
+                                   # parsed by the system.
+    quantity: str                  # QuantityRef.render() of this goal's target
+                                   # (e.g. "vy|impact_1|b1")
+    extra_known: dict[str, float] = {}
+                                   # Per-goal additions/overrides to the shared `known`.
+                                   # Used when sub-questions introduce parameter changes
+                                   # (e.g. α: μ=0.3, β: μ=0.5). Keys override values
+                                   # already present in `ParsedExercise.known` for this
+                                   # goal's solve only — Stage 2 emits a warning when an
+                                   # override happens, since it indicates intentional
+                                   # variation per goal.
+
 class ParsedExercise(BaseModel):
     body_timelines: list[BodyTimeline]     # one per body; replaces flat phases/phase_events/segment_regimes
-    known: dict[str, float]        # QuantityRef.render() → value
-    unknown: str                   # QuantityRef.render() of the goal
+    known: dict[str, float]        # QuantityRef.render() → value (SHARED across all goals)
+    goals: list[GoalSpec]          # one entry per sub-question; non-empty
     interactions: list[InteractionSpec] = []                # LLM-level, mapper converts to relations
     relations: list[RelationSpec] = []                      # populated by mapper, plus LLM-emitted same_ax/same_as
     newton_third_law_pairs: list[NewtonThirdLawPair] = []   # cross-body N3 pairs, LLM-extracted
@@ -298,7 +318,8 @@ class ParsedExercise(BaseModel):
         # 2. Per timeline: all phase_events keys must be in that timeline's phases
         # 3. Per timeline: all segment from_phase/to_phase must be in that timeline's phases
         # 4. Per timeline: all segment tags must be in KNOWN_REGIME_TAGS
-        # 5. All QuantityRef renders in known/unknown must parse cleanly
+        # 5. All QuantityRef renders in `known`, in every `goal.quantity`, and in every
+        #    `goal.extra_known` key must parse cleanly
         # 6. Per interaction: all body_phases keys must be valid body indices ≤ body_count
         # 7. Per interaction: each body_phases[i] must be in body_timelines[i].phases
         # 7b. Per interaction: if shared_time_from is set, its keys must be valid body
@@ -307,17 +328,20 @@ class ParsedExercise(BaseModel):
         # 8. Per NewtonThirdLawPair: body_a != body_b; both ≤ body_count
         # 9. Per NewtonThirdLawPair: segment (start, end) must appear as a SegmentRegime
         #    in BOTH body_a's and body_b's timelines (shared interaction interval)
-        # 10. Per NewtonThirdLawPair: force_index_a must appear in at least one known/unknown
-        #     key of the form f[xysn]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a}
-        #     or th_F{i}|start|end|b{body_a} (flat-frame axes x,y OR inclined-frame axes s,n);
+        # 10. Per NewtonThirdLawPair: force_index_a must appear in at least one of
+        #     `known`, any `goal.quantity`, or any `goal.extra_known` key, of the form
+        #     f[xysn]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a} or
+        #     th_F{i}|start|end|b{body_a} (flat-frame axes x,y OR inclined-frame axes s,n);
         #     same for force_index_b with body_b
+        # 11. `goals` is non-empty; every `goal.id` is unique within the list
+        # 12. Each `goal.id` is a non-empty lowercase ASCII identifier (regex `[a-z][a-z0-9_]*`)
         # Raises ValidationError on any violation.
         ...
 ```
 
-The `known` and `unknown` fields use `QuantityRef.render()` strings as keys (e.g. `"vx|launch_0|b1"`, `"dx|launch_0|impact_2|b1"`). This is stable and human-readable.
+The `known` field uses `QuantityRef.render()` strings as keys (e.g. `"vx|launch_0|b1"`, `"dx|launch_0|impact_2|b1"`). The same convention applies to `goal.quantity` and `goal.extra_known` keys. This is stable and human-readable.
 
-`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`, `NewtonThirdLawPair`) live in the same file.
+`ParsedExercise` replaces v2's `ExerciseDefinition`. There is no `scenario_id` field. There is no singular `unknown` field — multi-question exercises were a v2 blind spot, and v3 surfaces them through `goals: list[GoalSpec]` from the start. All supporting types (`BodyTimeline`, `SegmentRegime`, `InteractionSpec`, `RelationSpec`, `NewtonThirdLawPair`, `GoalSpec`) live in the same file.
 
 ---
 
@@ -364,7 +388,7 @@ def discover_paths(
         ...
 ```
 
-The caller (`generate_path_tree` use case in `physics/ingestion/application/use_cases/`) now performs all `ParsedExercise → primitive` conversion: `initial_state` from `_build_initial_state(exercise)` (RQ-3) and `goal` from `QuantityRef.from_render(exercise.unknown)` (RQ-1). The BFS engine never imports a physics type — it satisfies the design-goal directional dependency *Nothing in `path_discovery` imports from `physics`* (see Dependency Graph).
+The caller (`generate_path_trees` use case in `physics/ingestion/application/use_cases/`) performs all `ParsedExercise → primitive` conversion **once per goal**: `initial_state` from `_build_initial_state(exercise.known)` then merged with the per-goal `extra_known` (RQ-3), and `goal: QuantityRef` from `QuantityRef.from_render(goal_spec.quantity)` (RQ-1) for each `goal_spec` in `exercise.goals`. The BFS engine itself stays single-goal — it is invoked once per `GoalSpec` and the orchestrator collects the resulting `PathTree` instances into a `dict[goal_id, PathTree]`. The BFS engine never imports a physics type — it satisfies the design-goal directional dependency *Nothing in `path_discovery` imports from `physics`* (see Dependency Graph).
 
 **2. Removal of the `active_rule_families` filter inside the rule expansion loop** (RQ-2). v2 lines 75–76:
 
@@ -705,7 +729,7 @@ Analogous to `projectile_launch_decomposition_rules`. For force index `i`, gener
 
 Family: `dynamics.force_decomposition`.
 
-Called from `all_physics_rules()` for each force index present **for this body** in the exercise's known/unknown quantities (filtered by `|b{body}` suffix).
+Called from `all_physics_rules()` for each force index present **for this body** across the exercise's render-string surface (`exercise.known`, every `goal.quantity`, every `goal.extra_known` key — see `_all_quantity_keys()`), filtered by `|b{body}` suffix.
 
 #### `collinear_force_sum_rules(force_indices, start, end, body, has_friction)`
 
@@ -733,17 +757,25 @@ rules += collinear_force_sum_rules(force_indices, start, end, body, has_friction
 
 When `has_friction=False` the sum is purely over external force components. When `force_indices` is empty and `has_friction=True`, the sum degenerates to `fnx = fx_friction` — still emitted so the solver can close the loop.
 
-The number of external forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known` and `exercise.unknown` to count distinct force indices **for the specific body** before calling this function. The filter is on the `|b{body}` suffix in the QuantityRef render string:
+The number of external forces is determined at rule-generation time — `all_physics_rules()` inspects `exercise.known`, every `goal.quantity` in `exercise.goals`, and every key in `goal.extra_known` to count distinct force indices **for the specific body** before calling this function. The filter is on the `|b{body}` suffix in the QuantityRef render string:
 
 ```python
 import re
 _FORCE_IDX = re.compile(r"^f[xy](\d+)\||^F(\d+)\||^th_F(\d+)\|")
 
+def _all_quantity_keys(exercise: ParsedExercise) -> list[str]:
+    """Union of every render-string surface in the exercise: shared known
+    keys, every goal's quantity, every goal's extra_known keys."""
+    keys = list(exercise.known.keys())
+    for goal in exercise.goals:
+        keys.append(goal.quantity)
+        keys.extend(goal.extra_known.keys())
+    return keys
+
 def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
-    all_keys = list(exercise.known.keys()) + [exercise.unknown]
     body_suffix = f"|b{body}"
     indices: set[int] = set()
-    for key in all_keys:
+    for key in _all_quantity_keys(exercise):
         if not key.endswith(body_suffix):
             continue
         m = _FORCE_IDX.match(key)
@@ -751,6 +783,8 @@ def _extract_force_indices(exercise: ParsedExercise, body: int) -> set[int]:
             indices.add(int(m.group(1) or m.group(2) or m.group(3)))
     return indices
 ```
+
+The set is computed **once per body** for the entire exercise, not once per goal. A force index that is referenced by any sub-question's goal or extra_known is in scope for **all** goals' BFS runs — the rule library is shared. This is correct: a force does not appear or disappear depending on which sub-question is being solved; the LLM either extracts it as part of the structure or it does not exist.
 
 Per-body extraction is necessary because in a multi-body exercise body 1 may have `fx1, fx2` while body 2 has only `fx1`. Passing global indices to body 2's rule generator would produce rules referencing `fx2|...|b2` which does not exist.
 
@@ -764,10 +798,9 @@ Used by `energy_laws.py` (mechanical-conservation gating, work-of-external-force
 def _segment_force_indices(
     exercise: ParsedExercise, body: int, start: str, end: str
 ) -> set[int]:
-    all_keys = list(exercise.known.keys()) + [exercise.unknown]
     seg_suffix = f"|{start}|{end}|b{body}"
     indices: set[int] = set()
-    for key in all_keys:
+    for key in _all_quantity_keys(exercise):
         if not key.endswith(seg_suffix):
             continue
         m = _FORCE_IDX.match(key)
@@ -980,7 +1013,7 @@ Positive direction for the perpendicular axis = **into the surface** (same orien
 # + all solve-for-one-unknown variants
 ```
 
-The count of external perpendicular force terms is determined the same way as force indices in `collinear_force_sum_rules` — by inspecting `exercise.known` / `exercise.unknown` for `fn*` entries scoped to the body.
+The count of external perpendicular force terms is determined the same way as force indices in `collinear_force_sum_rules` — by inspecting every render-string surface in the exercise (`exercise.known`, every `goal.quantity`, every `goal.extra_known` key — see `_all_quantity_keys()`) for `fn*` entries scoped to the body.
 
 **`inclined_plane.perp_equilibrium`** — zero-argument rule, always active when `inclined_plane` tag is present (body stays on surface):
 
@@ -1845,7 +1878,7 @@ ParsedExercise:
   # on rough surfaces where friction direction matters. On `no_friction` segments motion
   # direction has no effect on the rule families that fire.
   known:   {F1|p0|p1|b1: 20, th_F1|p0|p1|b1: 0, m|b1: 3, m|b2: 2, th_F1|p0|p1|b2: 0}
-  unknown: ax|p0|p1|b1
+  goals:   [GoalSpec(id="alpha", label="κοινή επιτάχυνση", quantity="ax|p0|p1|b1", extra_known={})]
   relations: [RelationSpec(kind=same_ax, body_a=1, body_b=2, end_phase_a=p1, end_phase_b=p1)]
   newton_third_law_pairs: [NewtonThirdLawPair(segment=(p0,p1), body_a=1, force_index_a=2,
                                                                body_b=2, force_index_b=1)]
@@ -1894,7 +1927,7 @@ ParsedExercise:
     {body=3, phases=["p0","p1"], regimes=[{(p0,p1): [contact, no_friction, constant_acceleration]}]},
   ]
   known: {F1|p0|p1|b1: 30, th_F1|p0|p1|b1: 0, m|b1: 2, m|b2: 3, m|b3: 5}
-  unknown: ax|p0|p1|b1
+  goals: [GoalSpec(id="alpha", label="κοινή επιτάχυνση αλυσίδας", quantity="ax|p0|p1|b1", extra_known={})]
   relations: [
     RelationSpec(kind=same_ax, body_a=1, body_b=2, end_phase_a=p1, end_phase_b=p1),
     RelationSpec(kind=same_ax, body_a=2, body_b=3, end_phase_a=p1, end_phase_b=p1),
@@ -2111,7 +2144,7 @@ Phase naming rule: phase ids follow `"{event}_{index}"` pattern — e.g. `"launc
 
 LLM extraction uses **two-step calling**:
 
-1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what is known/unknown). Correction examples (if any match) are injected as a `user_msg` **before** the problem statement in this call — they must be present during reasoning, not after (see RQ-15).
+1. **Step 1 — Chain-of-thought**: ask the model to reason through the problem in free text (how many bodies, what events, what regime between phases, what shared knowns are given, what each sub-question asks for). Correction examples (if any match) are injected as a `user_msg` **before** the problem statement in this call — they must be present during reasoning, not after (see RQ-15).
 2. **Step 2 — Structured extraction**: pass the CoT output as context, then call with `response_format=ParsedExercise` to get the validated JSON. No corrections in this step.
 
 This is necessary because `response_format` (structured outputs) constrains the model to emit only schema-conforming JSON, which prevents free-text reasoning in the same call.
@@ -2153,7 +2186,7 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 4. **Prompt responsibility**: the prompt explicitly tells the LLM "do not emit `x=0, y=0` at the first phase of body 1 — the system injects it automatically when no other absolute position is given". This avoids the LLM double-emitting the origin and also tells it that omitting the origin is the correct default.
 
-5. **Consequence on `Ug` reference level**: when auto-injection sets `y|<phase_0>|b1 = 0`, the gravitational potential energy at that phase is `Ug|<phase_0>|b1 = m·g·0 = 0` by construction — that phase becomes the chosen reference level for `Ug` throughout the exercise. The prompt explicitly tells the LLM: «Όταν το statement δεν δίνει απόλυτο ύψος και ζητάει "δυναμική ενέργεια στο σημείο εκκίνησης", η απάντηση είναι 0 by construction (η αρχική θέση γίνεται αυτόματα reference level). Μην εκπέμπεις `Ug` ως unknown σε αυτή την περίπτωση — εκπέμπεις απευθείας `Ug|<phase_0>|b1 = 0` ως known εάν χρειάζεται.» When the statement does give an absolute height (e.g. «από ύψος 30m»), the LLM emits the explicit `y` value, no auto-injection happens, and `Ug` derives normally with the statement's chosen reference.
+5. **Consequence on `Ug` reference level**: when auto-injection sets `y|<phase_0>|b1 = 0`, the gravitational potential energy at that phase is `Ug|<phase_0>|b1 = m·g·0 = 0` by construction — that phase becomes the chosen reference level for `Ug` throughout the exercise. The prompt explicitly tells the LLM: «Όταν το statement δεν δίνει απόλυτο ύψος και ζητάει "δυναμική ενέργεια στο σημείο εκκίνησης", η απάντηση είναι 0 by construction (η αρχική θέση γίνεται αυτόματα reference level). Μην εκπέμπεις goal για `Ug|<phase_0>|b1` σε αυτή την περίπτωση — εκπέμπεις απευθείας `Ug|<phase_0>|b1 = 0` στο `known` εάν χρειάζεται.» When the statement does give an absolute height (e.g. «από ύψος 30m»), the LLM emits the explicit `y` value, no auto-injection happens, and `Ug` derives normally with the statement's chosen reference.
 
 **Rules that remain in v3 prompt (kept from v2):**
 
@@ -2176,6 +2209,11 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 **New rules in v3 prompt (not in v2):**
 
+- **Multi-question extraction via `goals: list[GoalSpec]`.** Greek high-school exercises typically carry 2–4 sub-questions (α, β, γ, ...). The LLM extracts the **shared structure once** (one `ParsedExercise`: bodies, phases, regimes, shared `known`) and emits **one `GoalSpec` per sub-question** in `goals`. Each `GoalSpec` carries:
+   - `id`: lowercase ASCII identifier — `"alpha"`, `"beta"`, `"gamma"` for Greek-lettered sub-questions, or `"q1"`, `"q2"`, ... for numbered ones. Stable; the matcher uses `id` as dict key.
+   - `label`: the Greek summary phrase from the question (e.g. `"ταχύτητα στην πρόσκρουση"`). Free text, never parsed by the system — only displayed in UI.
+   - `quantity`: the `QuantityRef.render()` of what the question asks (e.g. `"vy|impact_1|b1"`).
+   - `extra_known`: per-goal additions/overrides to the shared `known`. Use this **only** when the sub-question explicitly varies a parameter ("α) αν μ=0.3, β) αν μ=0.5..." → `extra_known={"mu|b1": 0.3}` and `{"mu|b1": 0.5}` respectively). Empty `{}` for the typical case where all sub-questions share the same setup. Do **not** use `extra_known` to inject the answer of (α) into (β) — the BFS is independent per goal and re-derives intermediate quantities as needed.
 - Force as magnitude + angle: if statement gives `F=10N` at `θ=30°`, output `F1` and `th_F1` as segment givens — do NOT decompose manually into `fx1`/`fy1`. The solver handles decomposition via `force_decomposition_rules`.
 - Per-body timelines: output one `BodyTimeline` per body. Each body's phases are independent — body 1 may have `["launch_0", "apex_1", "ground_2"]` while body 2 has `["rest_0", "start_1"]`. Phase names for one body have no meaning for another.
 - Phase naming convention: `"{event}_{index}"` — e.g. `launch_0`, `apex_1`, `impact_2`, `drop_0`, `contact_start_1`. Index is per-body and resets at 0.
@@ -2216,7 +2254,7 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
   - «έργο βάρους» / «W_β» → `W_gravity`.
   - «έργο τριβής» / «W_τ» → `W_friction`.
   - Borderline: if a statement says only «το έργο της συνισταμένης», default to `W_net`. If it says «το έργο της συνισταμένης των F₁ και F₂» (explicit force list), use `W_applied`. If genuinely ambiguous, prefer `W_net` (broader meaning) and leave a CoT note.
-- **When to emit energy/work quantities at all.** Energy and work quantities are normally **derived** by the BFS — do NOT emit them in `known`/`unknown` unless the statement explicitly references them. Emit `Ek` / `Ug` / `Em` only when the statement gives or asks for a specific energy value at a phase (e.g. "η μηχανική ενέργεια στο Α είναι 50 J" → `Em` known at phase A, or "βρείτε την κινητική ενέργεια στο Β" → `Ek` unknown at phase B). Emit `W_gravity` / `W_friction` / `W_F1` / `W_applied` / `W_net` only when the statement gives or asks for a specific work value over a segment (e.g. "βρείτε το έργο της τριβής από Α έως Β" → `W_friction` unknown for the segment A→B; "βρείτε το έργο της συνισταμένης των F₁, F₂" → `W_applied` unknown for the relevant segment). Standard force/kinematic problems should NOT emit any energy quantities — the BFS will introduce them automatically as intermediate quantities when they appear on a path to the goal.
+- **When to emit energy/work quantities at all.** Energy and work quantities are normally **derived** by the BFS — do NOT emit them in `known` or as goal targets unless the statement explicitly references them. Emit `Ek` / `Ug` / `Em` only when the statement gives or asks for a specific energy value at a phase (e.g. "η μηχανική ενέργεια στο Α είναι 50 J" → `Em` in `known` at phase A; "βρείτε την κινητική ενέργεια στο Β" → a `GoalSpec` whose `quantity` is `Ek|B|b1`). Emit `W_gravity` / `W_friction` / `W_F1` / `W_applied` / `W_net` only when the statement gives or asks for a specific work value over a segment (e.g. "βρείτε το έργο της τριβής από Α έως Β" → a `GoalSpec` with `quantity="W_friction|A|B|b1"`; "βρείτε το έργο της συνισταμένης των F₁, F₂" → a `GoalSpec` with `quantity="W_applied|<start>|<end>|b1"`). Standard force/kinematic problems should NOT emit any energy quantities — the BFS will introduce them automatically as intermediate quantities when they appear on a path to a goal.
 - **Energy/work scope rules.** `Ek`, `Ug`, `Em` are state quantities — they live at a specific phase, render as `<symbol>|<phase>|b<body>`. `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F1`, `W_F2`, … are segment quantities — they live over a (start, end) phase pair, render as `<symbol>|<start>|<end>|b<body>`. Never emit `Ek` with segment scope or `W_gravity` with state scope; the canonicalizer enforces this.
 
 #### `scoped_quantity_builder.py` — v3 changes
@@ -2235,7 +2273,7 @@ All 9 static examples updated: `p0 → launch_0`, `p1 → apex_1` or `impact_1`,
 
 ##### Canonicalization policy (C5 — RESOLVED)
 
-The canonicalizer operates on **LLM-emitted JSON keys** in `ParsedExercise.known` / `unknown`, not on the Greek statement text. The LLM's job in Step 1 (CoT) is to interpret the Greek and pick the correct canonical; the canonicalizer's job is to validate and map a small, deliberate set of safe aliases.
+The canonicalizer operates on **LLM-emitted JSON keys** in `ParsedExercise.known`, in every `GoalSpec.quantity`, and in every `GoalSpec.extra_known` key — not on the Greek statement text. The LLM's job in Step 1 (CoT) is to interpret the Greek and pick the correct canonical; the canonicalizer's job is to validate and map a small, deliberate set of safe aliases.
 
 Three disjoint sets:
 
@@ -2356,9 +2394,9 @@ Responsibilities:
    - `same_ax` / `same_as` / `same_vm`: referenced bodies exist, `phase_a` / `phase_b` (and `end_phase_a` / `end_phase_b` for the segment-scoped variants) appear in the corresponding body timelines.
    - `same_phi`: referenced bodies exist; each body has exactly one segment tagged `inclined_plane` in its timeline (Stage 2 rule `same_phi_requires_unique_incline` enforces this); `phase_a` / `phase_b` / `end_phase_*` fields on the incoming spec are ignored. The mapper normalizes them to empty strings and lets `encounter_linking_rules` resolve the actual segment scope at rule-generation time via each body's unique inclined segment. If either body has zero or ≥2 inclined segments the mapper surfaces the Stage 2 error; no `same_phi` rule is emitted.
 
-3. Pass `newton_third_law_pairs` through unchanged. The mapper does not transform N3 pairs — it only validates them (body indices exist, segment appears in both timelines, force indices appear in `known`/`unknown`). Validation errors here surface an LLM extraction bug, not a solver bug.
+3. Pass `newton_third_law_pairs` through unchanged. The mapper does not transform N3 pairs — it only validates them (body indices exist, segment appears in both timelines, force indices appear in `known ∪ goals[*].quantity ∪ goals[*].extra_known.keys()`). Validation errors here surface an LLM extraction bug, not a solver bug.
 
-4. Run `QuantityRef` construction from string keys in `known`/`unknown` via `scoped_quantity_builder`
+4. Run `QuantityRef` construction from string keys in `known`, in every `goal.quantity`, and in every `goal.extra_known` key, via `scoped_quantity_builder`
 
 No `ScenarioDef` registry lookup. No implicit inference of `same_dt` — it is only added when `shared_time_from` is explicitly set by the LLM.
 
@@ -2530,7 +2568,15 @@ def ingest_statement(
     snapshot = StatementExtractionSnapshot(
         scenario=_scenario_hint(raw_exercise),
         givens=_symbol_hints(parsed_exercise.known),
-        goal=_symbol_hint(parsed_exercise.unknown),
+        goals=tuple(
+            StatementGoalHint(
+                id=g.id,
+                label=g.label,
+                quantity_hint=_symbol_hint(g.quantity),
+                extra_known_hints=_symbol_hints(g.extra_known),
+            )
+            for g in parsed_exercise.goals
+        ),
         phase_events=tuple(parsed_exercise.body_timelines[0].phase_events.items()),
         regime_segments=tuple(parsed_exercise.body_timelines[0].segment_regimes),
         cot_reasoning=cot_reasoning,
@@ -2570,11 +2616,11 @@ Cost profile: most successful extractions land at attempt 1. Most retries clear 
 Two thin use cases wrap `ingest_statement` and the BFS to provide a stable
 application contract for the CLI and any UI:
 
-- **`generate_paths_from_statement(statement_text, extraction_payload, *, container, discovery_config=None)`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_tree(parsed_exercise)` → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
+- **`generate_paths_from_statement(statement_text, extraction_payload, *, container, discovery_config=None)`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_trees(parsed_exercise)` (returns `dict[goal_id, PathTree]`) → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
 
 - **`generate_paths_from_live_statement(statement_text, *, container, discovery_config=None)`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature.
 
-  **Exception scope** (narrow, not blanket): only **provider-level exceptions** are caught and converted to a `TeacherStatementPathFlowResult(outcome_code="guarded", ...)` with a single `IngestionIssue(code="llm_provider_failure")`. The set is:
+  **Exception scope** (narrow, not blanket): only **provider-level exceptions** are caught and converted to a `TeacherStatementPathFlowResult(outcome_code="guarded", path_trees={}, ...)` with a single `IngestionIssue(code="llm_provider_failure")`. The set is:
 
   ```python
   PROVIDER_EXCEPTIONS = (
@@ -2588,7 +2634,7 @@ application contract for the CLI and any UI:
 
 **Why two entry points and not one parameterized function**: the "will this call the LLM?" distinction is a first-class concern — it determines cost, latency, and determinism of the call site. Surfacing it in the function name (rather than a `live=True` flag) makes the intent visible at every consumer and makes test mocking trivial.
 
-**DTOs** (`physics/ingestion/application/dto.py`, ~90 lines, 7 frozen dataclasses): `IngestionIssue`, `StatementSymbolHint`, `StatementScenarioHint`, `StatementExtractionSnapshot`, `PathPreparation`, `TeacherStatementIngestionResult`, `TeacherStatementPathFlowResult`. Key v3 changes vs the v2 version:
+**DTOs** (`physics/ingestion/application/dto.py`, ~110 lines, 8 frozen dataclasses): `IngestionIssue`, `StatementSymbolHint`, `StatementScenarioHint`, `StatementGoalHint`, `StatementExtractionSnapshot`, `PathPreparation`, `TeacherStatementIngestionResult`, `TeacherStatementPathFlowResult`. Key v3 changes vs the v2 version:
 
 | v2 concept | v3 status | Reason |
 |---|---|---|
@@ -2597,9 +2643,12 @@ application contract for the CLI and any UI:
 | `PathPreparation.prepared_exercise: ExerciseDefinition` | **RENAMED** → `parsed_exercise: ParsedExercise` | Type change follows the domain model. |
 | `StatementScenarioHint.resolved_scenario_id`, `used_registered_shape`, `regime_segments_used` | **REMOVED** | No scenario registry; regime segments are mandatory on `ParsedExercise`. |
 | `StatementExtractionSnapshot.regime_derived_families: tuple[str, ...]` | **REMOVED** | v2 computed a global family-resolution list — root cause of the per-segment gating bug. v3 resolves per-segment inside `skill_rules` and does not expose the list. |
+| `StatementExtractionSnapshot.goal: StatementSymbolHint` (singular) | **REPLACED** → `goals: tuple[StatementGoalHint, ...]` | Multi-question support; one hint per sub-question (id, label, quantity_hint, extra_known_hints). |
+| `TeacherStatementPathFlowResult.path_tree: PathTree` (singular) | **REPLACED** → `path_trees: dict[str, PathTree]` (keyed by `goal_id`) | Multi-question support; one PathTree per goal, keyed by the goal id. |
 | *(new in v3)* `StatementExtractionSnapshot.cot_reasoning: str` | **ADDED** | Carries the Step 1 free-text reasoning for debugging; empty in cached mode. |
+| *(new in v3)* `StatementGoalHint(id, label, quantity_hint, extra_known_hints)` dataclass | **ADDED** | Per-goal projection of `GoalSpec` for the snapshot. |
 
-Contract version strings (`teacher_statement_ingestion.v1`, `teacher_statement_path_flow.v1`) stay unchanged — the removals above are not wire-breaking, because downstream consumers read `parsed_exercise` directly and never relied on `ExerciseCandidate`.
+Contract version strings **bump from `v1` to `v2`**: `teacher_statement_ingestion.v2`, `teacher_statement_path_flow.v2`. The `goal` → `goals` and `path_tree` → `path_trees` field reshapes are wire-breaking by the rules in "DTO invariants" below (rename + restructure), so a version bump is required. v3.0 ships at `v2` from the start; no `v1` consumers exist (the v3 codebase has no production deployment).
 
 **DTO invariants** (apply to every dataclass in `dto.py`):
 
@@ -2800,7 +2849,7 @@ class ValidationError:
 | `unknown_phase_in_relation` | `RelationSpec.{phase_a, phase_b, end_phase_a, end_phase_b}` exist in the corresponding body's timeline (skipped for `same_phi` — its phase fields are ignored; segment scope is resolved at rule-generation time from each body's unique inclined segment, see `same_phi_requires_unique_incline` below) |
 | `unknown_body_in_n3_pair` | every `NewtonThirdLawPair.{body_a, body_b}` is in `[1, body_count]` |
 | `unknown_segment_in_n3_pair` | `NewtonThirdLawPair.segment` appears in BOTH bodies' timelines |
-| `unknown_force_index_in_n3_pair` | `force_index_{a,b}` appears in `known ∪ unknown` as `f{x,y,s,n}{i}` |
+| `unknown_force_index_in_n3_pair` | `force_index_{a,b}` appears in `known ∪ goals[*].quantity ∪ goals[*].extra_known.keys()` as `f{x,y,s,n}{i}` |
 | `unknown_body_in_interaction` | every key in `InteractionSpec.body_phases` is in `[1, body_count]` |
 | `unknown_phase_in_interaction` | every `body_phases[i]` exists in body `i`'s timeline |
 | `timeline_gap` | for every pair of consecutive segments `(p_i, p_{i+1})` and `(p_j, p_k)` in a body's timeline sorted by start-phase order, `p_{i+1} == p_j` (no unreachable phase between segments) |
@@ -2815,8 +2864,12 @@ class ValidationError:
 | `tag_coherence_frame_conflict` | no segment has both `inclined_plane` and any future `flat_surface` tag (mutually exclusive frames) |
 | `frame_mismatch_in_relation` | `RelationSpec(kind="same_ax")` requires both bodies in flat frame at the referenced segment (neither body has `inclined_plane` on that segment); `RelationSpec(kind="same_as")` requires both bodies in inclined frame (both carry `inclined_plane`). Cross-frame acceleration equality is not supported in v3.0 (see IBD-2 Case 3). |
 | `same_phi_requires_unique_incline` | `RelationSpec(kind="same_phi")` requires each referenced body to have exactly one inclined segment (where `phi` is defined). Raised when either body has zero inclined segments (nothing to equate) or ≥2 inclined segments (ambiguous — which phi?). Compound exercises with multiple distinct inclines per body do not occur in the Greek high-school curriculum, so this restriction is permanent for the v3.0 scope; if a future curriculum expansion adds them, the fix is to promote `phase_a` / `end_phase_a` / `phase_b` / `end_phase_b` from "ignored" to "required" and rewrite this rule to validate the explicit segment scope (no new relation kind needed). |
-| `force_index_unreferenced` | every force index `i` appearing in `known ∪ unknown` keys has a corresponding segment that carries that force, and vice versa (no orphan indices) |
-| `unknown_goal_quantity` | `unknown` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
+| `force_index_unreferenced` | every force index `i` appearing in `known ∪ goals[*].quantity ∪ goals[*].extra_known.keys()` has a corresponding segment that carries that force, and vice versa (no orphan indices) |
+| `invalid_goal_quantity` | every `goal.quantity` parses as a valid `QuantityRef.render()` and references existing bodies/phases |
+| `duplicate_goal_id` | no two `GoalSpec`s in `exercise.goals` share the same `id` |
+| `empty_goals_list` | `exercise.goals` is non-empty (every exercise must ask at least one question) |
+| `invalid_goal_id_format` | every `goal.id` matches `[a-z][a-z0-9_]*` (lowercase ASCII identifier) |
+| `goal_extra_known_overrides_known` | a `goal.extra_known` key exists in shared `exercise.known` with a different value (warning only — intentional overrides are valid for parameter-variation sub-questions like α: μ=0.3, β: μ=0.5; flagged so reviewers can confirm intent) |
 
 **Retry loop** (see `ingest_statement` pseudocode): on any Stage 2 failure, the error catalogue entries are formatted as bullet points and re-prompted to the LLM at Step 2 ("`validation_feedback` block" prepended to the extraction prompt). Up to 3 attempts. On the first retry the original wrong payload is stashed; on success with ≥1 retry, the (wrong, correct) pair is auto-harvested into `correction_store` with `source="auto_harvest"` and `harvest_stage="stage_2_cross_reference"`. On final-retry failure, the pipeline returns `_guarded_result` with the error list flattened into `IngestionIssue(severity="error")` entries.
 
@@ -2838,29 +2891,34 @@ The `code` is one of the 23 catalogue codes above. The `field` follows Pydantic'
 
 ### Stage 3 — Solve-time precondition check (diagnostic)
 
-Runs in `check_solve_preconditions(parsed_exercise) -> PreconditionReport` (function in `physics/domain/parsed_exercise.py`). Called from `ingest_statement` right before DTO composition, and optionally again at the entry to `generate_path_tree` (belt and braces — cheap).
+Runs in `check_solve_preconditions(parsed_exercise) -> PreconditionReport` (function in `physics/domain/parsed_exercise.py`). Called from `ingest_statement` right before DTO composition, and optionally again at the entry to `generate_path_trees` (belt and braces — cheap). Walks every goal in `parsed_exercise.goals` to populate the per-goal fields of `PreconditionReport`.
 
 ```python
 @dataclass(frozen=True)
 class PreconditionReport:
-    ok: bool
+    ok: bool                                            # aggregate: True iff every goal is reachable
     summary: str
-    blocking_fields: tuple[str, ...]     # keys that prevent a solve
-    warning_codes: tuple[str, ...]       # soft warnings (solve may still work)
-    issues: tuple[IngestionIssue, ...]   # full list for DTO composition
+    blocking_fields: dict[str, tuple[str, ...]]         # goal_id → quantities preventing solve for that goal
+    warning_codes: tuple[str, ...]                      # exercise-wide warnings (e.g. empty_rule_set, collision_out_of_scope_v3)
+    issues: tuple[IngestionIssue, ...]                  # full list for DTO composition
+    per_goal_outcome: dict[str, str]                    # goal_id → individual outcome ("ready" | "fallback")
+                                                        # Used by _classify_outcome to derive the aggregate code.
 ```
 
 **Precondition checks** (Stage 3 does NOT raise — it reports):
 
-1. **Goal reachability**: build a producer graph of all candidate rules (`all_rules_for_exercise(parsed_exercise)`) and walk from `known` keys toward `unknown`. If no reachable rule chain exists, set `blocking_fields` to the quantities on the shortest-missing frontier.
-2. **Rules non-empty**: `len(all_rules_for_exercise(parsed_exercise)) > 0`. An empty rule set means segment regimes / tags failed to activate any family (LLM tagged the segments with unknown/inconsistent combinations). `warning_codes += ("empty_rule_set",)`.
-3. **Given consistency**: all `known` keys parse to `QuantityRef` with bodies/phases that exist. Anything stray becomes a `warning_codes` entry, not a block — the BFS ignores unknown inputs gracefully.
+1. **Per-goal reachability**: for each `goal in exercise.goals`, build a producer graph of all candidate rules (`all_rules_for_exercise(parsed_exercise)`) and walk from `known ∪ goal.extra_known` toward `goal.quantity`. If no reachable rule chain exists for a given goal, populate `blocking_fields[goal.id]` with the quantities on that goal's shortest-missing frontier and mark `per_goal_outcome[goal.id] = "fallback"`. The rule library is shared across goals; only the start state and target differ. A goal that is reachable contributes `per_goal_outcome[goal.id] = "ready"` and an empty `blocking_fields` entry.
+2. **Rules non-empty**: `len(all_rules_for_exercise(parsed_exercise)) > 0`. An empty rule set means segment regimes / tags failed to activate any family (LLM tagged the segments with unknown/inconsistent combinations). `warning_codes += ("empty_rule_set",)`. This is exercise-wide (not per-goal) since the rule library is shared.
+3. **Given consistency**: all `known` keys parse to `QuantityRef` with bodies/phases that exist; same for every `goal.quantity` and every `goal.extra_known` key. Anything stray becomes a `warning_codes` entry, not a block — the BFS ignores unrecognised inputs gracefully.
 4. **Out-of-scope interaction types**: any `InteractionSpec` in `exercise.interactions` with `type="collision"` triggers `warning_codes += ("collision_out_of_scope_v3",)`. Collision physics (momentum conservation, COR) is explicitly deferred (OQ-2, CD-5). The exercise is **not** blocked — the BFS still runs on whatever non-collision physics is reachable — but the warning surfaces it as `needs_review` so a teacher can rewrite the statement or hold the exercise back until v3.x adds collision laws. Forward-compat: when collision laws ship, this warning is removed and the same fixtures unlock automatically.
 
-Outcome:
-- `ok=True` and no warnings → `path_preparation.outcome_code="ready"`, BFS runs normally.
-- `ok=True` but `warning_codes` non-empty (e.g. `empty_rule_set`, soft inconsistency) → `path_preparation.outcome_code="needs_review"`. BFS still runs, but the DTO signals the teacher UI that the extraction has suspicious flags worth a manual review before this exercise is shown to students. Used for cases where the LLM produced a syntactically valid `ParsedExercise` but Stage 3 detected likely-misinterpreted physics (e.g. zero rules activated → tags don't form a coherent regime).
-- `ok=False` → `path_preparation.outcome_code="fallback"` (blocking fields present) or `"weak"` (warnings only, goal probably reachable), BFS **still runs** — it may find partial paths that illuminate the gap. The DTO carries `blocking_fields` / `warning_codes` so the CLI/UI can explain to the user what was missing.
+`ok` is the aggregate flag: `ok = True` iff every goal in `per_goal_outcome` is `"ready"` AND no `warning_codes` are present. A single unreachable goal makes `ok = False` for the whole exercise (the user-facing outcome falls back per the rules below).
+
+Outcome (aggregate, per the per-goal report):
+- All goals reachable AND no warnings → `path_preparation.outcome_code="ready"`, BFS runs for every goal normally.
+- All goals reachable BUT `warning_codes` non-empty (e.g. `empty_rule_set`, `collision_out_of_scope_v3`) → `path_preparation.outcome_code="needs_review"`. BFS still runs for every goal, but the DTO signals the teacher UI that the extraction has suspicious flags worth a manual review before this exercise is shown to students.
+- At least one goal unreachable (`per_goal_outcome` contains `"fallback"`) → `path_preparation.outcome_code="fallback"` (aggregate). BFS **still runs for every goal**, including the unreachable ones — they may find partial paths that illuminate the gap. The DTO's `blocking_fields` is keyed by goal_id so the CLI/UI can explain per goal which givens were missing. The reachable goals still produce normal `PathTree`s in `path_trees[goal_id]`; the unreachable goals get an empty `PathTree(paths=())`.
+- `weak` outcome is **not** used in v3.0 multi-goal mode (it had been a single-goal "warnings only, goal probably reachable" case; with explicit per-goal reachability, every goal is either `ready` or `fallback`, so the `weak` middle ground disappears as a Stage 3 signal). The code is reserved in the outcome enum for forward-compat.
 
 **Outcome code list (canonical):**
 
@@ -2872,24 +2930,27 @@ Outcome:
 | `fallback` | `ok=False` blocking fields, partial solve possible | Yes | Yes |
 | `guarded` | Stage 1/2 unrecoverable failure or LLM provider error | No | Yes (cannot proceed) |
 
-**`_classify_outcome` decision rules** (canonical):
+**`_classify_outcome` decision rules** (canonical, multi-goal aware):
 
 ```python
 def _classify_outcome(report: PreconditionReport) -> str:
     # Stage 3 only sees ok=True or ok=False reports — Stage 1/2 unrecoverable
     # failures bypass this function entirely and produce "guarded" upstream
     # via _guarded_result(). The "guarded" code is therefore not produced here.
-    if not report.ok:
-        if report.blocking_fields:
-            return "fallback"   # ok=False with concrete blockers
-        return "weak"            # ok=False but no specific blockers
-    # ok=True branch
+    any_goal_unreachable = any(
+        outcome == "fallback" for outcome in report.per_goal_outcome.values()
+    )
+    if any_goal_unreachable:
+        return "fallback"           # at least one goal cannot be solved
+    # All goals reachable from here.
     if report.warning_codes:
-        return "needs_review"   # valid extraction, suspicious flags
-    return "ready"               # clean
+        return "needs_review"       # all goals reachable, but suspicious flags
+    return "ready"                  # clean — every goal resolves with no warnings
 ```
 
-The four codes form a strict partition (mutually exclusive, exhaustive); `_classify_outcome` is total over its `PreconditionReport` input domain. `guarded` is produced only by `_guarded_result()` upstream, never by this function.
+`_classify_outcome` is total over its `PreconditionReport` input domain. `guarded` is produced only by `_guarded_result()` upstream, never by this function. `weak` is reserved for forward-compat (no Stage 3 path emits it in v3.0 multi-goal mode — see the Stage 3 outcome list above for why).
+
+**Per-goal granularity is preserved** in `report.per_goal_outcome` and `report.blocking_fields`, so the teacher UI can show "α: ready (12 paths), β: fallback (missing μ, m), γ: ready (8 paths)" even when the aggregate code is `fallback`. The aggregate is a worst-case summary; the per-goal data is the actionable diagnostic.
 
 The `needs_review` code is the explicit hook for the future teacher-UI workflow where a teacher confirms or edits the `ParsedExercise` before it is published to students. v3.0 emits it but does not yet implement the UI — the field is reserved so consumers can already filter on it.
 
@@ -2897,17 +2958,19 @@ Rationale for not raising: in practice the LLM sometimes produces a subtly incom
 
 ### Stage 4 — Post-BFS gap diagnostic (diagnostic)
 
-Runs in `build_gap_report(exercise, path_tree) -> GapReport` (function in `path_discovery/engines/numerical_bfs/diagnostics.py`). Called at the end of `generate_path_tree`, regardless of whether paths were found.
+Runs in `build_gap_report(exercise, path_trees) -> dict[str, GapReport]` (function in `path_discovery/engines/numerical_bfs/diagnostics.py`). Called at the end of `generate_path_trees`, once per goal — returns one `GapReport` per `goal_id`. The function takes `path_trees: dict[str, PathTree]` and produces a same-keyed result dict.
 
 ```python
 @dataclass(frozen=True)
 class GapReport:
     paths_found: int
-    reachable_quantities: tuple[str, ...]  # QuantityRef.render() strings reached by BFS
+    reachable_quantities: tuple[str, ...]  # QuantityRef.render() strings reached by BFS for THIS goal
     unreached_quantities: tuple[str, ...]  # quantities on rule boundaries but never produced
     unfired_rule_families: tuple[str, ...]  # families with ≥1 variant whose needs were never all known
     suggested_missing_givens: tuple[str, ...]  # quantities that, if known, would unfreeze the nearest unfired rule
 ```
+
+Each `GapReport` is scoped to one goal. The shared rule library means `unfired_rule_families` may overlap across goals (a rule unfired for one goal may also be unfired for another, since its `needs` are independent of which goal is being targeted). The `reachable_quantities` set, by contrast, is goal-specific — each goal's BFS ran from a goal-specific starting state (`known ∪ goal.extra_known`) and explored a different subgraph.
 
 **`suggested_missing_givens` algorithm**: a single backward pass over the rule library after the BFS terminates. For each unfired rule (`rule.needs ⊄ reachable_quantities`), compute the missing input set `rule.needs − reachable_quantities`. Group by rule family; for each family, the suggestion set is the **smallest** missing-input set across that family's variants — a 2-input variant missing one quantity beats a 4-input variant missing three. Output is the union of those smallest sets.
 
@@ -2950,8 +3013,8 @@ Standalone script (`scripts/validate_fixtures.py`) that runs Stages 1–3 on eve
 |---|---|---|---|
 | 1 | Pydantic in `parsed_exercise.py` | `parse_structured` / `model_validate_json` | raise `ValidationError` |
 | 2 | `validate_parsed_exercise` in `parsed_exercise.py` | `ingest_statement` | LLM retry up to 3×, then `_guarded_result` |
-| 3 | `check_solve_preconditions` in `parsed_exercise.py` | `ingest_statement`, `generate_path_tree` | `fallback` outcome, BFS still runs |
-| 4 | `build_gap_report` in `path_discovery/engines/numerical_bfs/diagnostics.py` | `generate_path_tree` | diagnostic artifact for CLI |
+| 3 | `check_solve_preconditions` in `parsed_exercise.py` | `ingest_statement`, `generate_path_trees` | aggregate `fallback` outcome (per-goal reachability preserved in `PreconditionReport.per_goal_outcome`); BFS still runs for every goal |
+| 4 | `build_gap_report` in `path_discovery/engines/numerical_bfs/diagnostics.py` | `generate_path_trees` | one `GapReport` per goal_id; diagnostic artifact for CLI |
 | Fixtures | `scripts/validate_fixtures.py` | CI | fails the build |
 
 ---
@@ -2972,7 +3035,7 @@ SOLVER_MODULES = [
     "prototype_v3.path_discovery.engines.numerical_bfs.cycle_detection",
     "prototype_v3.path_discovery.engines.numerical_bfs.goal_reaching",
     "prototype_v3.path_discovery.engines.numerical_bfs.path_tree_builder",
-    "prototype_v3.path_discovery.application.use_cases.generate_path_tree",
+    "prototype_v3.path_discovery.application.use_cases.generate_path_trees",
     "prototype_v3.path_discovery.domain.path",
     "prototype_v3.path_discovery.domain.path_step",
     "prototype_v3.path_discovery.domain.path_tree",
@@ -3387,18 +3450,27 @@ The `active_rule_families` filter inside the BFS loop is **removed**. In v3, rul
 
 ### RQ-3: `ParsedExercise` → `SolverState` conversion — RESOLVED
 
-**Decision**: Standalone helper function inside the `generate_path_tree` use case (or a small helper module next to it). Not a method on `ParsedExercise` (that would couple physics to shared_kernel).
+**Decision**: Standalone helper function inside the `generate_path_trees` use case (or a small helper module next to it). Not a method on `ParsedExercise` (that would couple physics to shared_kernel). The conversion happens in two layers — a shared base state built once per exercise, then per-goal augmentation with `extra_known`.
 
 ```python
-def _build_initial_state(exercise: ParsedExercise) -> SolverState:
+def _build_initial_state(known: dict[str, float]) -> SolverState:
+    """Build the SHARED base state from exercise.known. Called once per exercise."""
     quantities = {
         QuantityRef.from_render(key): value
-        for key, value in exercise.known.items()
+        for key, value in known.items()
     }
     return SolverState(quantities=quantities)
+
+# Per-goal augmentation lives on SolverState directly:
+#   goal_state = base_state.merge(goal.extra_known)
+# where SolverState.merge(extras: dict[str, float]) -> SolverState constructs a new
+# SolverState with extras layered on top of the existing quantities (extras override
+# on key collision — Stage 2 emits goal_extra_known_overrides_known if a collision
+# is found, but the override is intentional behaviour for parameter-variation
+# sub-questions).
 ```
 
-Depends on `QuantityRef.from_render()` (resolved in RQ-1).
+Depends on `QuantityRef.from_render()` (resolved in RQ-1) and on `SolverState.merge()` (a thin overlay method on the shared-kernel value object).
 
 ---
 
@@ -3492,21 +3564,34 @@ These modules cannot work with v3's semantic phase names, new quantities (`vs`, 
 
 ---
 
-### RQ-7: `generate_path_tree` use case orchestration — RESOLVED
+### RQ-7: `generate_path_trees` use case orchestration — RESOLVED
 
-**Decision**: The `generate_path_tree` use case follows this flow:
+**Decision**: The `generate_path_trees` use case (renamed from `generate_path_tree` to reflect its dict return) follows this flow:
 
 ```python
-def generate_path_tree(exercise: ParsedExercise, config: DiscoveryConfig | None = None) -> PathTree:
-    rules = all_rules_for_exercise(exercise)          # includes event constraints
-    initial_state = _build_initial_state(exercise)     # RQ-3
-    goal = QuantityRef.from_render(exercise.unknown)   # RQ-1
-    return discover_paths(initial_state, goal, rules, config)
+def generate_path_trees(
+    exercise: ParsedExercise,
+    config: DiscoveryConfig | None = None,
+) -> dict[str, PathTree]:
+    rules = all_rules_for_exercise(exercise)          # includes event constraints; computed ONCE, shared across all goals
+    base_state = _build_initial_state(exercise.known)  # RQ-3 — shared base state
+    trees: dict[str, PathTree] = {}
+    for goal in exercise.goals:
+        goal_state = base_state.merge(goal.extra_known)         # per-goal additions/overrides
+        goal_ref = QuantityRef.from_render(goal.quantity)        # RQ-1, per goal
+        trees[goal.id] = discover_paths(goal_state, goal_ref, rules, config)
+    return trees
 ```
 
-**Event constraints**: Generated inside `all_rules_for_exercise()` → `rules_for_body()` → `infer_event_constraints()`. They are part of the rules tuple before the BFS sees them.
+**Why one BFS per goal, independent**: see "How does BFS handle multi-goal" section in the Multi-goal exercises subsection above. Linear dependency between goals would be wrong physics-wise (would miss valid alternative paths for sub-questions). Each goal solves from the same shared base state plus its own `extra_known`, with the same shared rule library. No cascading from one goal's answer to the next; each PathTree is self-contained for its goal.
 
-**InteractionSpec → RelationSpec mapping**: Done in the ingestion pipeline (`mappers.py`), immediately after LLM extraction and before the `ParsedExercise` reaches the solver. By the time `generate_path_tree` is called, `exercise.relations` is already populated. The solver never sees `InteractionSpec`.
+**Shared computation, per-goal exploration**: `all_rules_for_exercise()` and `_build_initial_state()` are computed once. The expensive parts (LLM extraction, rule-set construction) are paid once per exercise. The BFS runs N times — pure Python, milliseconds each.
+
+**Event constraints**: Generated inside `all_rules_for_exercise()` → `rules_for_body()` → `infer_event_constraints()`. They are part of the rules tuple before the BFS sees them. Event constraints are body-scoped, not goal-scoped — they apply to every goal's solve uniformly.
+
+**InteractionSpec → RelationSpec mapping**: Done in the ingestion pipeline (`mappers.py`), immediately after LLM extraction and before the `ParsedExercise` reaches the solver. By the time `generate_path_trees` is called, `exercise.relations` is already populated. The solver never sees `InteractionSpec`.
+
+**Backward compatibility note**: there is no `generate_path_tree` (singular) — the function does not exist in v3.0. Callers always use `generate_path_trees` and select the relevant goal from the returned dict via `path_trees[goal_id]`.
 
 ---
 
@@ -3567,7 +3652,7 @@ The key `openai_api_key` is intentionally named generically in the env var (`LLM
 
 **Decision**: The function lives in `skill_rules.py`. It inspects `ParsedExercise` (a physics-level object) and is called only from `all_physics_rules()` — it belongs with its caller, not in `dynamics_laws.py`.
 
-Force indices are extracted from **both** `exercise.known` and `exercise.unknown`. If the exercise asks for `fx1` but `F1`/`th_F1` are not given, the decomposition rules must still be generated — the BFS may derive `F1` and `th_F1` through other paths (Newton's law, geometry, etc.).
+Force indices are extracted from the **union** of `exercise.known`, every `goal.quantity` in `exercise.goals`, and every key in every `goal.extra_known` (see `_all_quantity_keys()` helper in `dynamics_laws.py`). If any sub-question asks for `fx1` but `F1`/`th_F1` are not given, the decomposition rules must still be generated — the BFS may derive `F1` and `th_F1` through other paths (Newton's law, geometry, etc.). Force indices are computed **once per body** for the whole exercise (not per goal); the rule library is shared across goals' BFS runs.
 
 ---
 
@@ -3598,12 +3683,35 @@ For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures
 
 1. `<id>.statement.txt` — the Greek problem statement, verbatim.
 2. `<id>.parsed_exercise.json` — the expected `ParsedExercise` JSON (the Step 2 output the LLM should produce on this statement, by hand if necessary).
-3. `<id>.expected_paths.json` — JSON object with the following fields:
-   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. **Event-family steps** (rules emitted by `events.py`'s `event_constraints()` — e.g. the `GROUND_IMPACT` signed-`vy` fallback) **do not have their own bucket** and **do not bucket the path**: they are passed through transparently and the path is bucketed by its dominant non-event family. Rationale: events encode initial/boundary conditions and closure rules, not solution strategies; a path that closes via `GROUND_IMPACT` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step, not a separate "events" strategy. Same convention applies to all current and future event families (`APEX`, `SAME_LEVEL`, `GROUND_IMPACT`, plus any later additions). Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in the dict.
-   - `must_contain_rule_families: list[str]` — every family ID listed here must appear in at least one `PathStep` across the produced PathTree. Catches "the BFS reached the goal but skipped the architectural decision under test" regressions (e.g. a fixture that exists to test `inclined_plane.gravity_decomposition` must not pass if no path used that family).
-   - `must_not_contain_rule_families: list[str]` — no family ID listed here may appear in any `PathStep`. Catches "v2 shortcut crept back in" regressions, e.g. `["rough_surface.constraint_normal_horizontal", "rough_surface.constraint_horizontal_net_force"]` for any flat-surface fixture.
-   - `expected_goal_value: float` — the numerical answer the BFS must produce for the goal quantity, taken from any path's final `produced_value`. Pinned with a tolerance so the fixture catches sign-convention bugs that `min_paths_per_strategy` cannot (a fixture that produces `+24.5` when the answer is `-24.5` would otherwise pass silently). Sign matters — for free-fall `vy_impact` the value is negative.
-   - `tolerance: float` (default `1e-3`) — absolute tolerance for `expected_goal_value` comparison. Override per-fixture only when numerical instability is unavoidable (e.g. an exercise that derives the goal through a long chain with intermediate divisions).
+3. `<id>.expected_paths.json` — JSON object **keyed by `goal_id`**, one entry per `GoalSpec` in the fixture's `parsed_exercise.json`. Each entry is a per-goal expected-paths block with the following fields:
+   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy for **this specific goal's PathTree** (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. **Event-family steps** (rules emitted by `events.py`'s `event_constraints()` — e.g. the `GROUND_IMPACT` signed-`vy` fallback) **do not have their own bucket** and **do not bucket the path**: they are passed through transparently and the path is bucketed by its dominant non-event family. Rationale: events encode initial/boundary conditions and closure rules, not solution strategies; a path that closes via `GROUND_IMPACT` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step, not a separate "events" strategy. Same convention applies to all current and future event families (`APEX`, `SAME_LEVEL`, `GROUND_IMPACT`, plus any later additions). Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in this goal's dict.
+   - `must_contain_rule_families: list[str]` — every family ID listed here must appear in at least one `PathStep` across **this goal's** PathTree. Catches "the BFS reached the goal but skipped the architectural decision under test" regressions.
+   - `must_not_contain_rule_families: list[str]` — no family ID listed here may appear in any `PathStep` of **this goal's** PathTree. Catches "v2 shortcut crept back in" regressions, e.g. `["rough_surface.constraint_normal_horizontal", "rough_surface.constraint_horizontal_net_force"]` for any flat-surface goal.
+   - `expected_goal_value: float` — the numerical answer the BFS must produce for **this goal's** `quantity`, taken from any path's final `produced_value` in `path_trees[goal_id]`. Pinned with a tolerance so the fixture catches sign-convention bugs that `min_paths_per_strategy` cannot. Sign matters — for free-fall `vy_impact` the value is negative.
+   - `tolerance: float` (default `1e-3`) — absolute tolerance for `expected_goal_value` comparison.
+
+   Schema example (a single fixture with two sub-questions):
+
+   ```json
+   {
+     "alpha": {
+       "min_paths_per_strategy": {"kinematic": 1, "energy": 1},
+       "must_contain_rule_families": ["energy.mechanical_conservation"],
+       "must_not_contain_rule_families": ["rough_surface.constraint_normal_horizontal"],
+       "expected_goal_value": -24.494897427831779,
+       "tolerance": 0.001
+     },
+     "beta": {
+       "min_paths_per_strategy": {"kinematic": 1},
+       "must_contain_rule_families": ["kinematics.const_accel"],
+       "must_not_contain_rule_families": [],
+       "expected_goal_value": 2.449489742783178,
+       "tolerance": 0.001
+     }
+   }
+   ```
+
+   Every `goal_id` listed in the fixture's `parsed_exercise.json` MUST have a matching key here (and vice versa). The CI fixture validator (`scripts/validate_fixtures.py`) enforces this 1:1 correspondence.
 
 The 6 exercises (minimum coverage):
 
@@ -3838,13 +3946,131 @@ v3.0 covers: collinear contact chains, rigid moving units, rope tension (colline
 
 ---
 
+## Multi-goal exercises (multiple sub-questions per statement)
+
+Greek high-school exercises typically carry 2–4 sub-questions in a single statement: «α) Βρείτε... β) Βρείτε... γ) Βρείτε...». A single LLM extraction produces a single `ParsedExercise` (one shared structure: bodies, phases, regimes, base `known`) with **`goals: list[GoalSpec]`** — one entry per sub-question. The orchestrator (`generate_path_trees`) then runs one BFS per goal and returns `dict[str, PathTree]` keyed by `goal_id`. This section consolidates the design rationale; concrete locations of every affected piece (schema, BFS contract, DTOs, Stage 3, fixtures, matcher contract) are referenced inline.
+
+### Why one ParsedExercise with N goals (and not N ParsedExercises)
+
+The shared structure is genuinely shared — bodies, phases, regimes, segment tags, and most `known` quantities are identical across all sub-questions of the same statement. The LLM's expensive work (Step 1 CoT + Step 2 structured extraction, ~5 sec per call, ~$0.05 each) should not be paid N times for what is structurally one exercise. v3 separates the **physics of the exercise** (one `ParsedExercise`) from the **questions asked about it** (the `goals` list).
+
+The schema is therefore:
+
+```python
+class GoalSpec(BaseModel):
+    id: str                          # "alpha", "q1", ... — lowercase ASCII identifier
+    label: str                       # Greek summary text, free-form (UI only)
+    quantity: str                    # QuantityRef.render() of the goal's target
+    extra_known: dict[str, float] = {}    # per-goal additions/overrides (rare)
+
+class ParsedExercise(BaseModel):
+    body_timelines: list[BodyTimeline]
+    known: dict[str, float]              # SHARED across all goals
+    goals: list[GoalSpec]                # one entry per sub-question; non-empty
+    interactions: list[InteractionSpec] = []
+    relations: list[RelationSpec] = []
+    newton_third_law_pairs: list[NewtonThirdLawPair] = []
+```
+
+### How the BFS handles N goals — independent runs from a shared base state
+
+Each goal runs its own BFS from the same `(known ∪ goal.extra_known)` initial state, with the **same shared rule library** (`all_rules_for_exercise(exercise)` is computed **once** per exercise, not per goal). The `discover_paths` engine signature is unchanged — it still takes `(initial_state, goal: QuantityRef, rules, config)`. The orchestrator just calls it N times in a loop:
+
+```python
+def generate_path_trees(exercise, config):
+    rules = all_rules_for_exercise(exercise)         # ← once
+    base_state = _build_initial_state(exercise.known) # ← once
+    trees = {}
+    for goal in exercise.goals:
+        goal_state = base_state.merge(goal.extra_known)
+        goal_ref = QuantityRef.from_render(goal.quantity)
+        trees[goal.id] = discover_paths(goal_state, goal_ref, rules, config)
+    return trees
+```
+
+Full RQ-7 spec is below.
+
+### Why NOT linear dependency between goals
+
+A natural-looking but **wrong** design would chain goals: solve α first, treat its answer as a known input for β, etc. This breaks a core requirement of the system — finding **every valid path** a student could take. Concrete example:
+
+> α) Find `vy` at impact.
+> β) Find `Ek` at impact.
+
+A correct student answering β has two legitimate strategies:
+- **Path 1** (uses α): derive `vy` first, then `Ek = ½·m·vy²`.
+- **Path 2** (independent): apply mechanical conservation `Em_drop = Em_impact` directly, no need for `vy`.
+
+If we forced linear dependency, the matcher would only have Path 1 in its β-tree and would mark Path 2 students as off-track. The independent-BFS design preserves both paths in `path_trees["beta"]`.
+
+### Path explosion is bounded per-goal — no combinatorial blowup
+
+Each `path_trees[goal_id]` is bounded by `config.max_paths` (default 200). Total paths across all goals scales **linearly** with `len(goals)`, not exponentially. A 3-sub-question exercise has at most 3 × 200 = 600 paths cumulatively, distributed across 3 independent trees. `paths_saturated` is per-tree (per-goal); a saturated α-tree does not affect the matcher's confidence in β-tree.
+
+### When a sub-question introduces a parameter change — `extra_known`
+
+Some sub-questions vary parameters explicitly:
+
+> α) Αν μ = 0.3, βρείτε την επιτάχυνση.
+> β) Αν μ = 0.5, βρείτε την επιτάχυνση.
+
+The LLM emits two goals with different `extra_known`:
+
+```python
+goals=[
+    GoalSpec(id="alpha", label="επιτάχυνση για μ=0.3", quantity="ax|...|b1",
+             extra_known={"mu|b1": 0.3}),
+    GoalSpec(id="beta",  label="επιτάχυνση για μ=0.5", quantity="ax|...|b1",
+             extra_known={"mu|b1": 0.5}),
+]
+```
+
+Each goal's BFS starts from `base_state ∪ goal.extra_known`. If `extra_known` keys collide with `exercise.known` (intentional override), Stage 2 emits the `goal_extra_known_overrides_known` warning so the operator can confirm the override is intended.
+
+### When a sub-question introduces NEW physics — extend the structure, don't depend cross-goal
+
+Some sub-questions extend the trajectory:
+
+> α) Find `vy` at impact.
+> β) After landing, the body slides on a rough surface with μ = 0.3. Find the stopping distance.
+
+This is **not** a cross-goal dependency. It is a **new segment** in the same exercise. The LLM extracts the **full trajectory** (drop_0 → impact_1 → stop_2) with the post-landing rough segment in `body_timelines[0].segment_regimes`. Both sub-questions are then derivable from the same `ParsedExercise`:
+- α's goal: `vy|impact_1|b1` (uses only the free-flight segment)
+- β's goal: `dx|impact_1|stop_2|b1` (uses both segments — BFS chains naturally)
+
+The structural model captures the whole story; goals just point at different quantities within it.
+
+### Cross-references — every layer that participates in multi-goal
+
+| Layer | Where to look |
+|---|---|
+| Schema (`GoalSpec`, `ParsedExercise.goals`, validators 5/10/11/12) | "Core Data Structures" section, around the `ParsedExercise` block |
+| Force-index helpers (`_all_quantity_keys`, scope across all goals) | `dynamics_laws.py` section, "Symbol convention for forces" |
+| BFS engine call (single-goal, called N times) | `path_discovery/engines/numerical_bfs/` — no change to engine |
+| Orchestrator (`generate_path_trees` returns dict) | RQ-7 |
+| `_build_initial_state` (shared base + per-goal overlay) | RQ-3 |
+| Stage 2 catalogue (5 new error codes for goal validation) | "Stage 2 — Cross-reference validation" |
+| Stage 3 (per-goal reachability + aggregate `_classify_outcome`) | "Stage 3 — Solve-time precondition check" |
+| Stage 4 (`build_gap_report` returns `dict[str, GapReport]`) | "Stage 4 — Post-BFS gap diagnostic" |
+| DTOs (`StatementGoalHint`, `path_trees`, contract version `v2`) | "Application layer — ingestion orchestrators" |
+| RQ-11 fixture schema (`expected_paths.json` keyed by goal_id) | "RQ-11: Test strategy and fixtures" |
+| Matcher contract (`TeacherOracle.path_trees`, per-goal classification) | "Teacher → Matcher Contract" |
+| LLM prompt extraction (multi-goal extraction rule, examples) | `prompt_builder.py` — "New rules in v3 prompt" |
+
+### Out-of-scope refinements (deferred)
+
+- **Caching derived quantities between goals** (Option 4 in the design discussion): potentially shaves BFS time when many goals share intermediate computations. Not done in v3.0 — premature optimization. The cost saving is bounded (BFS is millisecond-scale per goal). If profiling shows it matters in v3.x, the change is local to `generate_path_trees`.
+- **Cross-goal correctness propagation** (e.g. if α's answer is wrong, should β be auto-marked wrong-because-of-α?): pedagogical policy, not a matcher concern. Each goal classifies independently in v3.0; partial-credit aggregation is downstream.
+
+---
+
 ## Teacher → Matcher Contract (forward-compat)
 
-This section documents the contract between the v3.0 teacher-side pipeline (which produces a `PathTree` per exercise) and the future student-side matcher (out of scope for v3.0; will be redesigned from scratch — see RQ-6). The contract is recorded **now**, not later, because two architectural decisions on the teacher side depend on it: what `PathTree` carries (and what stays out), and which artefacts the teacher pipeline must persist or expose. Without this contract pinned down, the teacher side could ship a `PathTree` shape that locks the matcher into an impossible design, and the matcher cycle would have to either re-architect the teacher or carry a migration burden.
+This section documents the contract between the v3.0 teacher-side pipeline (which produces `path_trees: dict[str, PathTree]` per exercise — one tree per sub-question goal) and the future student-side matcher (out of scope for v3.0; will be redesigned from scratch — see RQ-6). The contract is recorded **now**, not later, because two architectural decisions on the teacher side depend on it: what each PathTree carries (and what stays out), and which artefacts the teacher pipeline must persist or expose. Without this contract pinned down, the teacher side could ship a `path_trees` shape that locks the matcher into an impossible design, and the matcher cycle would have to either re-architect the teacher or carry a migration burden.
 
 ### Context — the "off-goal valid step" requirement
 
-The system goal explicitly accepts student steps that are physically valid but do **not** advance toward the stated unknown: a student who applies a correct kinematic identity at an intermediate phase, even one that produces a quantity not on any goal-reaching path, must not be marked wrong. Concretely: in a constant-acceleration exercise that asks for `dx`, a student who first writes `v = v₀ + a·dt` (deriving `v`, which the goal does not need) is doing legitimate physics. The current `PathTree` is **goal-directed** — `discover_paths` records a path only when `state.has(goal)`. Side branches that fire valid rules but never reach the goal are pruned by `max_depth` / `max_paths` budget management. A tree-only matcher would therefore see the student's step as "not in any teacher path" and incorrectly flag it as off-path.
+The system goal explicitly accepts student steps that are physically valid but do **not** advance toward the goal that the current sub-question is asking about: a student who applies a correct kinematic identity at an intermediate phase, even one that produces a quantity not on any goal-reaching path for `path_trees[goal_id]`, must not be marked wrong. Concretely: in a constant-acceleration exercise whose sub-question α asks for `dx`, a student who first writes `v = v₀ + a·dt` (deriving `v`, which `path_trees["alpha"]` does not need) is doing legitimate physics. The current `path_trees[goal_id]` is **goal-directed** for that specific goal — `discover_paths` records a path only when `state.has(goal_quantity)`. Side branches that fire valid rules but never reach the goal are pruned by `max_depth` / `max_paths` budget management. A tree-only matcher would therefore see the student's step as "not in any teacher path for this sub-question" and incorrectly flag it as off-path. Note also that in multi-goal exercises, the same student step may be off-tree for the active sub-question's goal but on-tree for a different sub-question's goal — the optional cross-goal check (algorithm step 3, below) handles this case explicitly.
 
 Three options were considered:
 
@@ -3861,27 +4087,30 @@ The matcher consumes **two** artefacts per exercise, not one:
 ```python
 @dataclass(frozen=True)
 class TeacherOracle:
-    path_tree: PathTree                    # goal-directed; for fast happy-path matching
-    rule_library: tuple[RuleVariant, ...]  # full rule set; for off-tree single-rule validation
+    path_trees: dict[str, PathTree]        # one PathTree per goal_id; goal-directed; for fast happy-path matching
+    rule_library: tuple[RuleVariant, ...]  # full rule set, shared across all goals; for off-tree single-rule validation
 ```
 
-`rule_library` is exactly the output of `all_rules_for_exercise(exercise)` — the same tuple that feeds the BFS. No new generator, no separate computation, no parallel rule registry. The teacher-side promise is simply: "the matcher gets the same rule set the BFS got." Persistence policy below.
+`path_trees` is keyed by `GoalSpec.id` — every key in this dict matches a `GoalSpec.id` from the corresponding `ParsedExercise.goals`. The matcher selects the right tree for the student's current sub-question by looking up `path_trees[goal_id]`. `rule_library` is shared across all goals (same physics regime → same rules); it is exactly the output of `all_rules_for_exercise(exercise)` — the same tuple that feeds every per-goal BFS run. No new generator, no separate computation, no parallel rule registry. The teacher-side promise is simply: "the matcher gets the same rule set the BFS got." Persistence policy below.
 
 ### Matcher algorithm (sketch — full design deferred to student-side cycle)
 
-Per parsed student step (the recognizer has already produced a candidate `(variant_id, bindings, expected_value)` triple — recognizer contract is separate):
+The student answers each sub-question separately; the matcher classifies each sub-question's answer **independently** against its own `path_trees[goal_id]`. Per parsed student step within a sub-question identified by `goal_id` (the recognizer has already produced a candidate `(variant_id, bindings, expected_value)` triple **plus** the `goal_id` it belongs to — recognizer contract is separate):
 
 ```
-1. Tree match
-   For each path P in path_tree.paths:
+1. Tree match (in this goal's PathTree)
+   tree = path_trees[goal_id]
+   For each path P in tree.paths:
      For each PathStep S in P.steps:
        if S.variant_id == student.variant_id
           and S.produced_value ≈ student.expected_value (within tolerance):
-         → MATCHED  (the student is on a known good path; record P as the
-                    "closest" path and continue from S)
+         → MATCHED  (the student is on a known good path for this goal;
+                    record P as the "closest" path and continue from S)
 
-2. Off-tree fallback (only when no tree match found, OR when path_tree.paths_saturated)
-   a. Build accumulated_state: SolverState by replaying preceding accepted student steps
+2. Off-tree fallback (only when no tree match found in this goal's tree,
+   OR when tree.paths_saturated — see "Implications for v3.0")
+   a. Build accumulated_state: SolverState by replaying this sub-question's
+      preceding accepted student steps, starting from base_state ∪ goal.extra_known
       (each accepted step has a known variant_id whose produced QuantityRef and
       produced_value can be folded into state).
    b. Look up the candidate rule:  rule = next(r for r in rule_library if r.id == student.variant_id)
@@ -3898,23 +4127,36 @@ Per parsed student step (the recognizer has already produced a candidate `(varia
                                                               (rule fires but math degenerate —
                                                                typically division by an unknown
                                                                that bound to zero)
+
+3. Optional cross-goal check (only when step #1 and #2 both classify as
+   off-tree-not-yet-validated — disambiguates "did the student answer the wrong
+   sub-question?" from "is the step inappropriate?")
+   For each other_goal_id in path_trees if other_goal_id != goal_id:
+     Run step 1 against path_trees[other_goal_id]
+     If it MATCHES there → MATCHED_WRONG_GOAL (student solved a different sub-question)
+   If none match → fall through to step 2's INAPPROPRIATE classification.
 ```
 
-The fallback path is what carries the "off-goal valid step" semantics. Every legitimate physics step a student writes corresponds to one rule fire (or, for student shortcuts, a future tagged shortcut rule — see "Forward-compat: student shortcuts" below). The matcher does not need to enumerate side-branch paths in advance; it validates them lazily, one rule at a time, only for steps the student actually wrote.
+The fallback path is what carries the "off-goal valid step" semantics — and it is per-sub-question, since each sub-question has its own `goal_id` and its own accumulated_state replay. Every legitimate physics step a student writes corresponds to one rule fire (or, for student shortcuts, a future tagged shortcut rule — see "Forward-compat: student shortcuts" below). The matcher does not need to enumerate side-branch paths in advance; it validates them lazily, one rule at a time, only for steps the student actually wrote.
+
+The optional cross-goal check (step 3) is a forward-compat hook for grading — it lets the system distinguish "the student wrote something irrelevant" from "the student answered β instead of α". For v3.0 the matcher itself is out of scope, but recording this distinction now means the recognizer / grader has a clear signal to consume when it ships.
 
 ### Persistence policy — `rule_library` is recomputed, not stored
 
 Two persistence shapes were considered:
 
-- **Persist rules**: store `rule_library` alongside `PathTree` in the database as a serialized blob. Pros: matcher reads atomically. Cons: doubles storage; rules become stale if a future deploy adds a new family (e.g. v3.1 ships a new energy rule), since persisted oracles still reflect the old rule set even though the `ParsedExercise` is unchanged. A migration job would have to re-run all stored exercises to refresh.
+- **Persist rules**: store `rule_library` alongside `path_trees` in the database as a serialized blob. Pros: matcher reads atomically. Cons: doubles storage; rules become stale if a future deploy adds a new family (e.g. v3.1 ships a new energy rule), since persisted oracles still reflect the old rule set even though the `ParsedExercise` is unchanged. A migration job would have to re-run all stored exercises to refresh.
 - **Recompute on demand**: store `ParsedExercise` (already persisted as the canonical exercise representation) and call `all_rules_for_exercise(exercise)` whenever the matcher needs the bundle. Pros: free; auto-refreshes when the family set evolves; no schema migration on rule changes. Cons: small CPU cost per matcher session.
 
 **Decision: recompute on demand.** Rule generation is pure Python over a small `ParsedExercise` (no I/O, no LLM); the cost is dominated by Python overhead and is negligible against the matcher's other work. The staleness avoidance is a real benefit — when v3.x adds a new rule family, every existing exercise immediately participates without a backfill job. The matcher constructs the `TeacherOracle` lazily:
 
 ```python
-def load_oracle(exercise: ParsedExercise, path_tree: PathTree) -> TeacherOracle:
+def load_oracle(
+    exercise: ParsedExercise,
+    path_trees: dict[str, PathTree],
+) -> TeacherOracle:
     return TeacherOracle(
-        path_tree=path_tree,
+        path_trees=path_trees,
         rule_library=all_rules_for_exercise(exercise),
     )
 ```
@@ -3927,7 +4169,7 @@ These follow directly from the contract; recording them keeps the teacher side h
 
 1. **`PathTree` stays goal-directed.** No change to `discover_paths`. The BFS terminates per the existing `max_paths` / queue-empty / `max_depth` conditions; no extension to capture side branches, no second pass after goal hit. The rejection of the "full reachability tree" option above is binding for v3.0.
 
-2. **`PathTree.paths_saturated` is load-bearing for matcher correctness.** When `paths_saturated=True`, the matcher **must** run the off-tree fallback even for steps that *appear* to match the tree, because the tree is incomplete and a "matching" step might be in the unexplored remainder under a different (more correct) classification. A naive tree-only matcher would silently misclassify saturated cases. The flag is already specified (line ~433); this contract pins down its operational semantics rather than leaving them to matcher implementer discretion.
+2. **`PathTree.paths_saturated` is load-bearing for matcher correctness, and is per-goal.** When `path_trees[goal_id].paths_saturated=True`, the matcher **must** run the off-tree fallback for **that specific goal** even on steps that appear to match its tree, because the tree is incomplete and a "matching" step might be in the unexplored remainder under a different (more correct) classification. Saturation in one goal's tree does **not** affect the matcher's confidence in another goal's tree (each is independently bounded by `max_paths`). A naive tree-only matcher would silently misclassify saturated cases. The flag is already specified (line ~433); this contract pins down its operational semantics rather than leaving them to matcher implementer discretion.
 
 3. **`PathStep.tags` propagation must be preserved engine-side, even though v3.0 emits no tags.** The forward-compat tagging field (line ~162-173, ~419) is the channel through which the future matcher classifies matches as `textbook_form`, `student_shortcut`, `skill:*`, etc. v3.0 emits `tags=()` from every generator, but the engine-level propagation contract (`PathStep` copies `RuleVariant.tags` verbatim, no transformation, no filtering) is mandatory now — retrofitting it later would touch every persisted PathTree. This contract makes the propagation requirement explicit instead of leaving it as an inferred property of the field's existence.
 

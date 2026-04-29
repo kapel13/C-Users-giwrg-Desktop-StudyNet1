@@ -43,6 +43,14 @@ Free-fall `vy` at impact is **negative** (descending). Quoting the value as
 `-24.494…` (not `+24.494…`) catches sign-convention regressions that
 `min_paths_per_strategy` cannot.
 
+### Multi-goal fixtures (`expected_paths.json` is keyed by `goal_id`)
+
+Every fixture's `expected_paths.json` is a top-level dict keyed by
+`goal_id` (matching `parsed_exercise.json`'s `goals[*].id`). Even
+single-question fixtures use this shape — the alpha goal is just the
+only key. CI fixture validator enforces the 1:1 correspondence between
+goal ids in the parsed exercise and goal ids in the expected paths.
+
 ### `must_not_contain_rule_families` is the v2-shortcut guard
 
 Every fixture lists the v2 shortcuts that should never appear in v3 output:
@@ -150,6 +158,39 @@ would otherwise be unable to derive — these two named neither.
 directly to `known`. See D-1 for the LLM-side discipline. The fix tightens
 the `PhysicsEvent` abstraction (events are now genuinely "things that
 happen during motion") and removes a v2-era redundancy.
+
+### D-4: ParsedExercise becomes multi-goal (`goals: list[GoalSpec]`) — RESOLVED
+
+**Observation** (raised by user mid-fixture cycle): real Greek high-school
+exercises typically carry 2–4 sub-questions per statement (α, β, γ, ...).
+The original `unknown: str` schema forced one ParsedExercise per
+sub-question — paying for N LLM extractions on what is structurally one
+exercise.
+
+**Resolution**: `ParsedExercise.unknown: str` replaced with
+`goals: list[GoalSpec]`. One `GoalSpec` per sub-question. The orchestrator
+runs one BFS per goal from a shared base state plus per-goal `extra_known`,
+returning `dict[goal_id, PathTree]`. Multi-question support without
+multiple LLM extractions.
+
+**Architecture changes**: see ARCHITECTURE.md
+- `Multi-goal exercises` top-level section (full design rationale)
+- `Core Data Structures` → `GoalSpec`, `ParsedExercise.goals`
+- RQ-7 → `generate_path_trees` returning dict
+- RQ-3 → shared base state + per-goal merge of `extra_known`
+- RQ-9 → force indices extracted across all goals
+- RQ-11 → `expected_paths.json` keyed by goal_id
+- Stage 2 → 5 new error codes (`invalid_goal_quantity`, `duplicate_goal_id`,
+  `empty_goals_list`, `invalid_goal_id_format`, `goal_extra_known_overrides_known`)
+- Stage 3 → per-goal reachability + aggregate `_classify_outcome`
+- Stage 4 → `build_gap_report` returns `dict[goal_id, GapReport]`
+- DTOs → contract version bump v1 → v2; `path_tree` → `path_trees`
+- Matcher contract → `TeacherOracle.path_trees: dict[str, PathTree]`
+- Prompt builder → multi-goal extraction rule + per-goal `extra_known` semantics
+
+**Fixture impact**: every fixture's `expected_paths.json` is now keyed by
+`goal_id`. Single-question fixtures use a single key (e.g. `"alpha"`).
+The `free_fall_simple` fixture migrated as part of this commit.
 
 ---
 

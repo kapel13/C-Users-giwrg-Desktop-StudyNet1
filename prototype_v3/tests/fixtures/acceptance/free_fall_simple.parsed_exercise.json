@@ -22,7 +22,14 @@
     "vx|drop_0|b1": 0,
     "vy|drop_0|b1": 0
   },
-  "unknown": "vy|impact_1|b1",
+  "goals": [
+    {
+      "id": "alpha",
+      "label": "ταχύτητα τη στιγμή της πρόσκρουσης",
+      "quantity": "vy|impact_1|b1",
+      "extra_known": {}
+    }
+  ],
   "interactions": [],
   "relations": [],
   "newton_third_law_pairs": []
