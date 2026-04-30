@@ -12,6 +12,8 @@ milestones_closed: M7
 > Template source: `implementation-instructions.md §6.3`
 >
 > **Final retrospective for v3.0.** Output of this retro is the handover document for v3.x recognizer/matcher cycle.
+>
+> **Note:** Phase 3 (Ingestion), Phase 4 (Application), Phase 5 (Bootstrap/CI) had no dedicated retros — their notes live in M4/M5/M6 milestone files and `lessons-learned.md`. Reference those when filling «What slowed us down throughout the entire build».
 
 ## What went well throughout the entire build
 -

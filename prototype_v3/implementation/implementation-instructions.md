@@ -161,35 +161,78 @@ Estimates παρακάτω είναι **per-PR effort για έναν senior Pyt
 
 ---
 
-## 5. Review cadence — 4 επίπεδα
+## 5. Review cadence — calibrated για single engineer + AI
 
-Η ποιότητα προστατεύεται από **4 ανεξάρτητα review επίπεδα** που τρέχουν σε διαφορετικούς ρυθμούς. Κάθε επίπεδο έχει διαφορετικό σκοπό, διαφορετικά κριτήρια, διαφορετική διάρκεια. **Καμία φάση δεν αρχίζει χωρίς να έχει περάσει το αμέσως προηγούμενο gate.**
+Η ποιότητα προστατεύεται από **3 review επίπεδα** + lessons log. Το cadence είναι ρυθμισμένο για solo developer με AI assistant — όχι team με peer reviewers. **Καμία φάση δεν αρχίζει χωρίς να έχει περάσει το αμέσως προηγούμενο milestone gate.**
 
-### 5.0 Πού καταγράφονται τα reviews — `reviews/` directory
+| Review type | Συχνότητα | Διάρκεια | Πού γράφεται |
+|---|---|---|---|
+| **5.1 Per-PR review** | Κάθε PR (~26 total) | 10–30 min | GitHub PR description |
+| **5.2 Milestone gate** | M1–M7 (7×, ΥΠΟΧΡΕΩΤΙΚΟ) | 30–60 min | `reviews/milestones/M<N>-*.md` |
+| **5.3 Phase retro** | **3× μόνο**: Phase 1, 2, 6 | 1 hour | `reviews/retrospectives/phase-<N>-*.md` |
+| **5.4 Spot-check** | Ad-hoc (~5 expected) | 30–90 min | `reviews/spot-checks/YYYY-MM-DD-<topic>.md` |
+| **5.5 Lessons learned** | Append as you go | < 5 min/entry | `reviews/lessons-learned.md` |
 
-Όλα τα reviews (πάνω από PR-level) γράφονται μέσα στο `prototype_v3/implementation/reviews/`:
+**Total review overhead: ~12 hours** σε 12–16 weeks (~2.5% του project time).
+
+### 5.0 Πού καταγράφονται — `reviews/` directory
 
 ```
 reviews/
-├── README.md                    ← workflow και conventions
-├── milestones/                  ← M1–M7 milestone gate reviews (pre-created stubs)
-├── retrospectives/              ← Phase 0–6 retros (pre-created stubs)
-├── weekly/                      ← `week-NN.md` (one new file each Monday)
-├── spot-checks/                 ← `YYYY-MM-DD-<topic>.md` (when red flag triggers)
-└── lessons-learned.md           ← rolling log, append as you go
+├── README.md                    ← workflow + grep commands
+├── milestones/                  ← 7 stub files (M1..M7), pre-created με status: pending
+├── retrospectives/              ← 3 stub files (Phase 1, 2, 6) — single-engineer cadence
+├── spot-checks/                 ← ad-hoc, on-demand
+└── lessons-learned.md           ← rolling append-only log
 ```
 
-**Τα stub files υπάρχουν ήδη** για τα 7 milestones και τα 7 phase retros, με frontmatter `status: pending`. Όταν κάνεις review, ανοίγεις το αντίστοιχο file, αλλάζεις σε `status: in_progress`, γεμίζεις το template, και τέλος `status: complete` με το `outcome` field.
+**Stub files** υπάρχουν ήδη με frontmatter `status: pending`. Όταν κάνεις review, ανοίγεις το αντίστοιχο file, `status: in_progress`, γεμίζεις, `status: complete` με `outcome`.
 
-**Process invariant:** πριν ξεκινήσει η επόμενη φάση, το milestone file ΠΡΕΠΕΙ να είναι `status: complete`. Αυτό ελέγχεται με:
-
+**Process invariant:** πριν ξεκινήσει η επόμενη φάση:
 ```bash
 grep -L "status: complete" prototype_v3/implementation/reviews/milestones/M<N>-*.md
 ```
+Αν επιστρέφει το file → η φάση δεν έκλεισε → δεν ανοίγεις PR της επόμενης.
 
-Αν επιστρέφει το file, η φάση δεν είναι κλειστή — δεν ανοίγεις PR της επόμενης.
+### 5.1 Per-PR review (κάθε PR, υποχρεωτικό)
 
-Για PR-level reviews → GitHub PR description (ΟΧΙ στο `reviews/` dir). Για lessons → append στο `lessons-learned.md` καθώς δουλεύεις, **όχι** στο τέλος.
+**Πώς δουλεύει στο δικό μας setup:** Όταν τελειώνεις ένα PR, μου δίνεις το branch ή το diff. Τρέχω §6.1 PR template + Cross-PR review checklist από το `pr-details.md`. Self-checklist παράλληλα από εσένα.
+
+**Καταγραφή:** στο GitHub PR description (ΟΧΙ στο `reviews/` dir).
+
+**Outcome:** Approve & merge **OR** request changes με συγκεκριμένο feedback.
+
+### 5.2 Milestone gate review (M1–M7, υποχρεωτικό)
+
+**Πότε:** Όταν το τελευταίο PR της φάσης έχει mergeαριστεί.
+
+**Σκοπός:** Integration check + plan feasibility check για επόμενη φάση.
+
+**Πώς:** Μαζί ανοίγουμε το stub στο `reviews/milestones/`, τρέχουμε pass criteria, αποφασίζουμε pass / conditional / fail.
+
+**Outcome:**
+- ✅ **Pass** → Phase next ξεκλειδώνει
+- ⚠️ **Conditional pass** → fix list με deadline (max 1 week)
+- ❌ **Fail** → ΣΤΟΠ, root cause analysis
+
+### 5.3 Phase retrospective (μόνο 3× — Phase 1, 2, 6)
+
+**Γιατί όχι όλες οι φάσεις:** single engineer δεν χρειάζεται retro σε κάθε φάση. Κρατάμε όπου έχει πραγματική calibration value:
+- **Phase 1**: foundation LOC calibration → καθοδηγεί όλο το υπόλοιπο plan
+- **Phase 2**: η μεγαλύτερη φάση (5 weeks, 8 PRs) → 50% της lessons value
+- **Phase 6**: handover doc για v3.x recognizer/matcher cycle
+
+Φάσεις 0, 3, 4, 5 → notes πάνε στο αντίστοιχο milestone gate file (M1, M4, M5, M6) ή στο `lessons-learned.md`.
+
+### 5.4 Ad-hoc architecture spot-check
+
+**Πότε:** Όταν τριγγαρει red flag από §7 ή spec ασάφεια.
+
+**Outcome:** ARCHITECTURE.md update commit (στην ίδια PR ή follow-up), ή απόφαση «out of scope, log to backlog».
+
+### 5.5 Lessons learned (append as you go)
+
+**Όχι στο τέλος.** Όταν κάτι μη-τετριμμένο surface-άρει → write μέσα σε λεπτά. Tags: `[spec]`, `[tooling]`, `[testing]`, `[llm]`, `[physics]`, `[process]`, `[performance]`.
 
 ### 5.1 Per-PR review (κάθε PR, ~30–60 min)
 
@@ -272,20 +315,19 @@ grep -L "status: complete" prototype_v3/implementation/reviews/milestones/M<N>-*
 
 **Outcome:** ARCHITECTURE.md update commit (στην ίδια PR ή follow-up), ή απόφαση «out of scope, log to backlog».
 
-### 5.6 Cadence summary
+### 5.6 Cadence summary (single engineer + AI)
 
 ```
-Per-PR review                    │ ~25 PRs × 45 min       = ~19 hours total
-Milestone gate review (M1–M7)    │ 7 × 3 hours           = ~21 hours total
-Phase retrospective (Phase 1–6)  │ 6 × 1.5 hours         = ~9  hours total
-Weekly status check              │ 16 weeks × 30 min     = ~8  hours total
-Ad-hoc architecture spot-check   │ ~5 expected           = ~5  hours total
-                                                          ─────────
-                                                          ~62 hours review overhead
-                                                          (~10% of total project time)
+Per-PR review                    │ ~26 PRs × 20 min       = ~9   hours
+Milestone gate review (M1–M7)    │ 7 × 45 min             = ~5   hours
+Phase retrospective (3 only)     │ 3 × 1 hour             = ~3   hours
+Ad-hoc architecture spot-check   │ ~5 expected × 1 hour   = ~5   hours
+                                                            ─────────
+                                                            ~22 hours review overhead
+                                                            (~3% of total project time)
 ```
 
-**10% review overhead is correct.** Λιγότερο = ποιότητα slips. Περισσότερο = ομάδα χάνει momentum.
+**3% review overhead is right για solo + AI.** Team setup θα ήταν ~10%· εμείς δεν έχουμε peer-review back-and-forth ούτε weekly meetings, οπότε overhead πέφτει αλλά **ποιότητα διατηρείται** γιατί τα 7 milestone gates μένουν ίδια.
 
 ---
 
@@ -418,40 +460,9 @@ Copy this στο milestone review issue/doc:
 - <improvement 2>
 ```
 
-### 6.4 Weekly check-in template
+### 6.4 (REMOVED in single-engineer setup)
 
-```markdown
-## Week <N> status — YYYY-MM-DD
-
-## Progress
-
-- PRs merged this week: PR-XX, PR-YY
-- PRs in review: PR-ZZ
-- Currently working on: PR-AA
-
-## Burn-down
-
-- Current phase: Phase <N>
-- Phase completion: <X> / <Y> PRs done (<percent>%)
-- Overall: <X> / 26 v3.0 PRs done
-
-## Blockers
-
-- <blocker 1, owner, ETA>
-- <blocker 2>
-
-## Live LLM cost (after M4)
-
-- Calls this week: <N>
-- Cost: $<X>
-- Cumulative: $<Y>
-- Within budget? <yes/no>
-
-## Red flags (any from §7?)
-
-- [ ] None
-- [ ] <flag X> — escalation: <action>
-```
+Weekly check-ins **dropped** για το δικό μας solo + AI workflow. Blockers εμφανίζονται φυσικά στο chat. Όταν συμβεί κάτι μη-τετριμμένο → απευθείας στο `lessons-learned.md` με ημερομηνία (§5.5).
 
 ---
 
@@ -556,10 +567,10 @@ Live LLM tests τρέχουν **μόνο manually / nightly** σε ξεχωρι�
 
 **Day 1–7 (Week 1 = Phase 1):**
 - Ολοκλήρωσε PR-01 → PR-04b serial.
-- Εκτέλεσε **M1 milestone gate review** (§6.2) στο τέλος της εβδομάδας.
-- Phase 1 retrospective (§6.3).
+- Εκτέλεσε **M1 milestone gate review** (§6.2) στο τέλος της εβδομάδας — γέμισε `reviews/milestones/M1-solver-alive.md`.
+- **Phase 1 retrospective** (§6.3) — γέμισε `reviews/retrospectives/phase-1-foundation.md`. Αυτή είναι **κρίσιμη** για LOC calibration του υπόλοιπου plan.
 
-**Καθε Δευτέρα:** Weekly check-in (§6.4).
+**Συνεχώς (όχι Δευτέρα):** Append στο `reviews/lessons-learned.md` όταν surface-άρει κάτι μη-τετριμμένο.
 
 **Don't skip §1 reading.** Cost = 1–2 hours. Cost of skipping = 1–2 weeks rework στο πρώτο PR που σπάει αρχιτεκτονικό invariant που δεν ήξερες ότι υπάρχει.
 
