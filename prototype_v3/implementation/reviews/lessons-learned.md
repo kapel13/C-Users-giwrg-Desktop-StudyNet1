@@ -118,6 +118,24 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-04-30 — [process] Closure-factory helpers triplicated; refactor when ≥4 modules use them (PR-09)
+
+PR-08 introduced `_make_unsigned_sum_fn` / `_make_unsigned_solve_fn` / `_make_signed_sum_fn` / `_make_signed_solve_fn` as module-private factory functions in `dynamics_laws.py`. PR-08 also duplicated the unsigned pair into `structural_laws.py`. PR-09 needed all four again — duplicated into `inclined_plane_laws.py`. This is the **third** copy. The threshold for centralization is "≥4 modules use the helper" (so the cost of an extra import outweighs the cost of duplication). When `energy_laws.py` (PR-10) needs them, that triggers the refactor: extract into a shared module like `shared_kernel/domain/compute_fn_factories.py` (subject-agnostic, just RuleVariant-shaped) and update all callers in one PR.
+
+References: `dynamics_laws.py` `_make_*_sum_fn`, `structural_laws.py` `_make_*_sum_fn`, `inclined_plane_laws.py` `_make_*_sum_fn`.
+
+## 2026-04-30 — [physics] Slope-frame lambda for compute_fn cannot use `as` keyword in `*, ` form (PR-09)
+
+`inclined_newton_slope_rules` produces `fns = m·as`. Python's `as` is a reserved keyword, so `lambda *, m, as: m * as` is a SyntaxError. Workarounds: (a) `lambda *, m, **kw: m * kw["as"]` — flexible but loses lint signal, (b) explicit `lambda **kw: kw["m"] * kw["as"]` — used here for slope rules. The `input_names` tuple still uses the literal string `"as"` to match the slope-frame symbol convention. Same workaround applies anywhere the kwarg key collides with a Python keyword (`as`, `is`, `in`, `for`, `if`, `class`, `def`, etc.).
+
+References: `inclined_plane_laws.py` `inclined_newton_slope_rules`, ARCHITECTURE.md §"inclined_plane.newton_slope".
+
+## 2026-04-30 — [physics] Promote private helpers when crossing module boundaries (PR-09)
+
+Spec sometimes refers to a helper by its `_`-prefixed name and uses it across modules. When that happens, rename to public — importing a `_`-prefixed symbol from another module is a Python anti-pattern (signals "private, do not touch"). PR-09 promoted `core_laws._kinematics_1d_const_accel` → `core_laws.kinematics_1d_const_accel_parametric` and `_kinematics_1d_uniform` → `kinematics_1d_uniform_parametric`. Same name in spec, just without the leading underscore. Test imports update mechanically; no semantic change.
+
+References: `core_laws.py` parametric helpers, `inclined_plane_laws.py` `inclined_kinematics_*_laws`, plan-deviations PR-09.
+
 <!-- Example:
 ## 2026-05-03 — [physics] Inclined plane sign convention bites at φ=45° (PR-09)
 

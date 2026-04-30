@@ -18,8 +18,8 @@ Five public functions:
       (vx,th→vm; vy,th→vm; vx,vm→th; vy,vm→th).
 
 Two private parametric helpers:
-  - _kinematics_1d_const_accel(start, end, body, vel, acc, disp, family)
-  - _kinematics_1d_uniform(start, end, body, vel, disp, family)
+  - kinematics_1d_const_accel_parametric(start, end, body, vel, acc, disp, family)
+  - kinematics_1d_uniform_parametric(start, end, body, vel, disp, family)
 Both reused by inclined_plane_laws.py (PR-09) with vel="vs", acc="as",
 disp="ds" and family="inclined_plane.kinematics_*".
 
@@ -86,9 +86,9 @@ def _solve_time_from_velocity(*, vel_end: float, vel_start: float, acc: float) -
 
 
 # ----------------------------------------------------------------------
-# Parametric helper — _kinematics_1d_const_accel
+# Parametric helper — kinematics_1d_const_accel_parametric
 # ----------------------------------------------------------------------
-def _kinematics_1d_const_accel(
+def kinematics_1d_const_accel_parametric(
     start: str,
     end: str,
     body: int,
@@ -241,9 +241,9 @@ def _kinematics_1d_const_accel(
 
 
 # ----------------------------------------------------------------------
-# Parametric helper — _kinematics_1d_uniform
+# Parametric helper — kinematics_1d_uniform_parametric
 # ----------------------------------------------------------------------
-def _kinematics_1d_uniform(
+def kinematics_1d_uniform_parametric(
     start: str,
     end: str,
     body: int,
@@ -317,14 +317,16 @@ def _kinematics_1d_uniform(
 # ----------------------------------------------------------------------
 def kinematics_1d_const_accel_core_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]:
     """Flat-frame x-axis constant-acceleration chain."""
-    return _kinematics_1d_const_accel(
+    return kinematics_1d_const_accel_parametric(
         start, end, body, vel="vx", acc="ax", disp="dx", family="kinematics.const_accel"
     )
 
 
 def kinematics_1d_uniform_core_laws(start: str, end: str, body: int) -> tuple[RuleVariant, ...]:
     """Flat-frame x-axis uniform-velocity chain."""
-    return _kinematics_1d_uniform(start, end, body, vel="vx", disp="dx", family="kinematics.uniform")
+    return kinematics_1d_uniform_parametric(
+        start, end, body, vel="vx", disp="dx", family="kinematics.uniform"
+    )
 
 
 # ----------------------------------------------------------------------

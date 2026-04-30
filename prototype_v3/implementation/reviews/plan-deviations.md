@@ -121,6 +121,18 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-09 — `_kinematics_1d_const_accel` / `_kinematics_1d_uniform` promoted to public
+
+**Spec source**: `ARCHITECTURE.md` §"inclined_kinematics_const_accel_laws" (line 1261) — «Delegates to `_kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")` from `core_laws.py`».
+**What the spec says**: Spec writes the helper name with a leading underscore, suggesting cross-module reuse of a name that's conventionally module-private.
+**What we did**: Renamed both helpers to public names — `kinematics_1d_const_accel_parametric` and `kinematics_1d_uniform_parametric`. `core_laws.py` re-exports them. `inclined_plane_laws.py` imports them via the public name. PR-07 tests updated to use the new names.
+**Why**: Importing a `_`-prefixed symbol from another module is an established Python anti-pattern (signals "private, do not touch from outside"). Spec text used `_` shorthand but the cross-module dependency makes them de-facto public; renaming makes the contract explicit. Internal callers in `core_laws.py` (`kinematics_1d_const_accel_core_laws`, `kinematics_1d_uniform_core_laws`) updated transparently.
+**Spec sanction**: implicit (spec text uses `_` but the cross-module call site logically requires public visibility).
+**Implications / follow-up**:
+  - PR-09's `inclined_kinematics_const_accel_laws` and `inclined_kinematics_uniform_laws` import the public names cleanly.
+  - No semantic change — just a rename. All 13 const_accel + 5 uniform variants behave identically.
+  - PR-07 test file (`test_core_laws.py`) updated to use new names.
+
 ## PR-08 — `structural.segment_composition` algorithm is "all-pairs spanning Σ", not v2's binary-split
 
 **Spec source**: `ARCHITECTURE.md` §"structural_laws.py — Multi-segment additive composition" (lines 1683–1693).

@@ -4,8 +4,8 @@ Per ARCHITECTURE.md §"core_laws.py — parametric kinematic primitives"
 + §B4 (kinematics.const_accel ≠ kinematics.uniform) + §OQ-1.
 
 Covers:
-  - _kinematics_1d_const_accel parametric helper (used flat + slope)
-  - _kinematics_1d_uniform parametric helper
+  - kinematics_1d_const_accel_parametric parametric helper (used flat + slope)
+  - kinematics_1d_uniform_parametric parametric helper
   - kinematics_1d_const_accel_core_laws / kinematics_1d_uniform_core_laws
   - projectile_vertical_motion_laws / projectile_horizontal_motion_laws
   - projectile_launch_decomposition_rules (full 6 variants)
@@ -18,13 +18,13 @@ import math
 import pytest
 
 from prototype_v3.subject_modules.physics.domain.core_laws import (
-    _kinematics_1d_const_accel,
-    _kinematics_1d_uniform,
     _safe_div,
     _solve_forward_time,
     _solve_time_from_velocity,
     kinematics_1d_const_accel_core_laws,
+    kinematics_1d_const_accel_parametric,
     kinematics_1d_uniform_core_laws,
+    kinematics_1d_uniform_parametric,
     projectile_horizontal_motion_laws,
     projectile_launch_decomposition_rules,
     projectile_vertical_motion_laws,
@@ -82,9 +82,7 @@ class TestKinematicsConstAccelCoreLaws:
     def test_displacement_forward(self) -> None:
         rules = kinematics_1d_const_accel_core_laws("p0", "p1", 1)
         forward = next(
-            r
-            for r in rules
-            if r.produces.name == "dx" and r.input_names == ("vel_start", "acc", "dt")
+            r for r in rules if r.produces.name == "dx" and r.input_names == ("vel_start", "acc", "dt")
         )
         # s = v0·t + 0.5·a·t² : vx0=0, ax=10, dt=2 → dx=20
         result = forward.compute_fn(vel_start=0.0, acc=10.0, dt=2.0)
@@ -94,10 +92,7 @@ class TestKinematicsConstAccelCoreLaws:
         rules = kinematics_1d_const_accel_core_laws("p0", "p1", 1)
         # v² rule produces dx from (vel_start, vel_end, acc)
         rule = next(
-            r
-            for r in rules
-            if r.produces.name == "dx"
-            and r.input_names == ("vel_start", "vel_end", "acc")
+            r for r in rules if r.produces.name == "dx" and r.input_names == ("vel_start", "vel_end", "acc")
         )
         # v² - v0² = 2·a·s → s = (v² - v0²) / (2a)
         # vx0=0, vx1=20, ax=10 → dx=(400-0)/20=20
@@ -116,20 +111,14 @@ class TestKinematicsUniformCoreLaws:
         identity = next(
             r
             for r in rules
-            if r.produces.name == "vx"
-            and r.produces.phase == "p1"
-            and r.input_names == ("vel",)
+            if r.produces.name == "vx" and r.produces.phase == "p1" and r.input_names == ("vel",)
         )
         result = identity.compute_fn(vel=5.0)
         assert result == 5.0
 
     def test_displacement_via_dt(self) -> None:
         rules = kinematics_1d_uniform_core_laws("p0", "p1", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "dx" and r.input_names == ("vel", "dt")
-        )
+        rule = next(r for r in rules if r.produces.name == "dx" and r.input_names == ("vel", "dt"))
         # vx=4, dt=3 → dx=12
         result = rule.compute_fn(vel=4.0, dt=3.0)
         assert result == pytest.approx(12.0)
@@ -141,7 +130,7 @@ class TestKinematicsUniformCoreLaws:
 class TestParametricHelpers:
     def test_const_accel_helper_uses_supplied_quantity_names(self) -> None:
         # Slope-frame call: vel="vs", acc="as", disp="ds"
-        rules = _kinematics_1d_const_accel(
+        rules = kinematics_1d_const_accel_parametric(
             "p0", "p1", 1, vel="vs", acc="as", disp="ds", family="inclined_plane.kinematics_const_accel"
         )
         produced_names = {r.produces.name for r in rules}
@@ -154,14 +143,14 @@ class TestParametricHelpers:
         assert "dx" not in produced_names
 
     def test_const_accel_helper_carries_supplied_family(self) -> None:
-        rules = _kinematics_1d_const_accel(
+        rules = kinematics_1d_const_accel_parametric(
             "p0", "p1", 1, vel="vs", acc="as", disp="ds", family="custom.family"
         )
         for r in rules:
             assert r.family == "custom.family"
 
     def test_uniform_helper_uses_supplied_quantity_names(self) -> None:
-        rules = _kinematics_1d_uniform(
+        rules = kinematics_1d_uniform_parametric(
             "p0", "p1", 1, vel="vs", disp="ds", family="inclined_plane.kinematics_uniform"
         )
         produced_names = {r.produces.name for r in rules}
@@ -169,9 +158,7 @@ class TestParametricHelpers:
         assert "ds" in produced_names
 
     def test_uniform_helper_carries_supplied_family(self) -> None:
-        rules = _kinematics_1d_uniform(
-            "p0", "p1", 1, vel="vs", disp="ds", family="custom.fam"
-        )
+        rules = kinematics_1d_uniform_parametric("p0", "p1", 1, vel="vs", disp="ds", family="custom.fam")
         for r in rules:
             assert r.family == "custom.fam"
 
@@ -236,65 +223,41 @@ class TestProjectileLaunchDecomposition:
 
     def test_forward_vx_from_vm_th(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vx" and {n.name for n in r.needs} == {"vm", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vx" and {n.name for n in r.needs} == {"vm", "th"})
         # vm=10, th=60° → vx = 10·cos(60°) = 5
         result = rule.compute_fn(vm=10.0, th=60.0)
         assert result == pytest.approx(5.0)
 
     def test_forward_vy_from_vm_th(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vy" and {n.name for n in r.needs} == {"vm", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vy" and {n.name for n in r.needs} == {"vm", "th"})
         # vm=10, th=30° → vy = 10·sin(30°) = 5
         result = rule.compute_fn(vm=10.0, th=30.0)
         assert result == pytest.approx(5.0)
 
     def test_inverse_vm_from_vx_th(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vm" and {n.name for n in r.needs} == {"vx", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vm" and {n.name for n in r.needs} == {"vx", "th"})
         # vm = vx / cos(th); vx=5, th=60° → vm = 5 / 0.5 = 10
         result = rule.compute_fn(vx=5.0, th=60.0)
         assert result == pytest.approx(10.0)
 
     def test_inverse_vm_from_vy_th(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vm" and {n.name for n in r.needs} == {"vy", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vm" and {n.name for n in r.needs} == {"vy", "th"})
         result = rule.compute_fn(vy=5.0, th=30.0)
         assert result == pytest.approx(10.0)
 
     def test_inverse_th_from_vx_vm(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"})
         # th = acos(vx/vm); vx=5, vm=10 → th = 60°
         result = rule.compute_fn(vx=5.0, vm=10.0)
         assert result == pytest.approx(60.0)
 
     def test_inverse_th_from_vy_vm(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"})
         # th = asin(vy/vm); vy=5, vm=10 → th = 30°
         result = rule.compute_fn(vy=5.0, vm=10.0)
         assert result == pytest.approx(30.0)
@@ -306,33 +269,21 @@ class TestProjectileLaunchGuards:
     def test_vm_from_vx_th_raises_at_th_90(self) -> None:
         # cos(90°) = 0 → division by zero
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vm" and {n.name for n in r.needs} == {"vx", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vm" and {n.name for n in r.needs} == {"vx", "th"})
         with pytest.raises((ValueError, ArithmeticError)):
             rule.compute_fn(vx=5.0, th=90.0)
 
     def test_vm_from_vy_th_raises_at_th_0(self) -> None:
         # sin(0°) = 0 → division by zero
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vm" and {n.name for n in r.needs} == {"vy", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vm" and {n.name for n in r.needs} == {"vy", "th"})
         with pytest.raises((ValueError, ArithmeticError)):
             rule.compute_fn(vy=5.0, th=0.0)
 
     def test_th_from_vx_vm_raises_when_vx_exceeds_vm(self) -> None:
         # acos(vx/vm) with vx > vm → math.acos domain error → ValueError
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"})
         with pytest.raises(ValueError):
             rule.compute_fn(vx=10.0, vm=5.0)
 
@@ -461,25 +412,19 @@ class TestProjectileLaunchDecompositionGuards:
 
     def test_th_from_vy_vm_zero_vm_raises(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"})
         with pytest.raises(ValueError, match="vm"):
             rule.compute_fn(vy=1.0, vm=0.0)
 
     def test_th_from_vx_vm_zero_vm_raises(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vx", "vm"})
         with pytest.raises(ValueError, match="vm"):
             rule.compute_fn(vx=1.0, vm=0.0)
 
     def test_th_from_vy_vm_out_of_domain_raises(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"}
-        )
+        rule = next(r for r in rules if r.produces.name == "th" and {n.name for n in r.needs} == {"vy", "vm"})
         with pytest.raises(ValueError, match="asin domain"):
             rule.compute_fn(vy=10.0, vm=5.0)
 
@@ -487,11 +432,7 @@ class TestProjectileLaunchDecompositionGuards:
 class TestTrigContract:
     def test_decomposition_uses_degrees_not_radians(self) -> None:
         rules = projectile_launch_decomposition_rules("launch_0", 1)
-        rule = next(
-            r
-            for r in rules
-            if r.produces.name == "vx" and {n.name for n in r.needs} == {"vm", "th"}
-        )
+        rule = next(r for r in rules if r.produces.name == "vx" and {n.name for n in r.needs} == {"vm", "th"})
         # If interpreted as radians, vx = vm·cos(60 rad) ≈ -9.5 (wrong sign).
         # Pin against radians-interpretation.
         result = rule.compute_fn(vm=10.0, th=60.0)
