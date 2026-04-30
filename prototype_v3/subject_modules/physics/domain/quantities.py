@@ -1,66 +1,181 @@
+"""Helpers for building scoped physics quantities.
+
+Per pr-details PR-06 §2–3 + ARCHITECTURE.md §"Core Data Structures"
++ §"inclined_plane_laws.py" + §"energy_laws.py".
+
+Every helper is a thin wrapper around `QuantityRef(...)` that pins the
+correct name + scope kind. Centralizing the helpers protects the
+codebase from spelling drift (e.g. `Ek` vs `E_k`) and makes future
+renames a single-file change.
+
+Three categories:
+  1. Core builders (gravity / global_quantity / body_constant / state /
+     segment) — the four scope kinds of QuantityRef.
+  2. Energy / work helpers — `Ek`, `Ug`, `Em` (state); `W_gravity`,
+     `W_friction`, `W_F<i>`, `W_applied`, `W_net` (segment).
+  3. Slope / inclined-frame helpers — `phi`, `vs`, `as`, `ds`, `gs`,
+     `gn`, `fns`, `fnn`, `fs_friction`, `an_perp`, plus indexed
+     `fs<i>` / `fn<i>` per-force decomposition components.
+  4. Flat-frame extensions — signed `fx_friction`.
+
+Symbol convention (per ARCHITECTURE.md §"dynamics_laws.py — Symbol
+convention for forces"):
+  - F<i>, fx<i>, fy<i>, fs<i>, fn<i>, th_F<i> are ALL indexed (no
+    bare F, fx, fy); the singular unindexed `fx` does not exist in v3.
+  - `fnx`, `fny`, `fns`, `fnn` are net force components (full balance,
+    include the signed friction term where applicable).
+  - `f` is friction MAGNITUDE (positive); `fx_friction` / `fs_friction`
+    are signed components.
+
+Angle units (IBD-3): all angle quantities (`th`, `th_F<i>`, `phi`)
+are stored in DEGREES. Conversions live in `physics/domain/_trig.py`.
 """
-physics/domain/quantities.py
 
-STATUS: EXTENDED in prototype_v3 (v2 helpers carried over PLUS new
-helpers for energy, work, slope-frame quantities, signed friction
-components).
+from __future__ import annotations
 
-What is CARRIED OVER from v2 (existing helpers, unchanged signatures):
-  - state(name, phase, body) → QuantityRef
-  - segment(name, start, end, body) → QuantityRef
-  - body_constant(name, body) → QuantityRef
-  - global_quantity(name) → QuantityRef
-  - all v2 typed helpers (e.g. `velocity_x_state(phase, body)`,
-    `acceleration_x_segment(start, end, body)`, etc.)
+from prototype_v3.shared_kernel.domain import QuantityRef
 
-What is NEW in v3 — energy and work (energy_laws.py spec):
-  state quantities:
-    kinetic_energy(phase, body)              # Ek
-    gravitational_pe(phase, body)            # Ug
-    mechanical_energy(phase, body)           # Em
-  segment quantities:
-    work_gravity(start, end, body)           # W_gravity
-    work_friction(start, end, body)          # W_friction
-    work_external(i, start, end, body)       # W_F<i>, indexed
-    work_applied(start, end, body)           # W_applied
-    work_net(start, end, body)               # W_net
 
-What is NEW in v3 — slope-frame (inclined_plane_laws.py spec):
-  segment quantities:
-    incline_angle(start, end, body)          # phi
-    incline_gs(start, end, body)             # gravity along slope
-    incline_gn(start, end, body)             # gravity perpendicular to slope
-    incline_ds(start, end, body)             # ds (signed, +s = down per OD-2)
-    incline_as(start, end, body)             # as
-    incline_fns(start, end, body)            # fns (net slope force)
-    incline_fnn(start, end, body)            # fnn (net perpendicular force)
-    incline_fs_friction(start, end, body)    # fs_friction (signed)
-    incline_an_perp(start, end, body)        # an_perp
-    incline_fs(i, start, end, body)          # fs<i> (slope component of force i)
-    incline_fn(i, start, end, body)          # fn<i> (perp component of force i)
-  state quantity:
-    incline_vs(phase, body)                  # vs (signed slope velocity)
+# ----------------------------------------------------------------------
+# Core builders — the four QuantityRef scope kinds
+# ----------------------------------------------------------------------
+def gravity() -> QuantityRef:
+    """Global gravity quantity `g`."""
+    return QuantityRef(name="g")
 
-What is NEW in v3 — flat-frame extensions (dynamics_laws.py spec):
-  segment quantities:
-    flat_fx_friction(start, end, body)       # fx_friction (signed)
 
-Symbol convention reminders (per ARCHITECTURE.md §`dynamics_laws.py`
-"Symbol convention for forces"):
-  - F<i>, fx<i>, fy<i>, th_F<i> are ALL indexed (no bare F, fx, fy);
-    the singular unindexed `fx` does not exist in v3
-  - `fnx`, `fny` are net force components (full balance, includes
-    signed friction term where applicable)
-  - `f` is friction MAGNITUDE (positive); `fx_friction` /
-    `fs_friction` are signed components
+def global_quantity(name: str) -> QuantityRef:
+    """Generic global quantity (no body / phase / end_phase)."""
+    return QuantityRef(name=name)
 
-Angle units convention (IBD-3): all angle quantities (`th`, `th_F<i>`,
-`phi`) are stored and exchanged in DEGREES. Conversions to/from radians
-happen inside compute_fn implementations via `physics/domain/_trig.py`.
-Direct `math.sin/cos/...` imports inside `physics/domain/` are
-forbidden and CI-guarded.
 
-Import changes (v2 → v3):
-  RuleVariant  ← shared_kernel.domain.rule_variant
-  QuantityRef  ← shared_kernel.domain.quantity_ref
-"""
+def body_constant(name: str, body: int) -> QuantityRef:
+    """Body-scoped constant such as `m|b1` or `mu|b1`."""
+    return QuantityRef(name=name, body=body)
+
+
+def state(name: str, phase: str, body: int) -> QuantityRef:
+    """State-scoped quantity at a single phase: `name|phase|b<body>`."""
+    return QuantityRef(name=name, phase=phase, body=body)
+
+
+def segment(name: str, start_phase: str, end_phase: str, body: int) -> QuantityRef:
+    """Segment-scoped quantity over a phase pair: `name|start|end|b<body>`."""
+    return QuantityRef(name=name, phase=start_phase, end_phase=end_phase, body=body)
+
+
+# ----------------------------------------------------------------------
+# Energy state quantities
+# ----------------------------------------------------------------------
+def kinetic_energy(phase: str, body: int) -> QuantityRef:
+    """Ek (kinetic energy) at a phase."""
+    return state("Ek", phase, body)
+
+
+def gravitational_pe(phase: str, body: int) -> QuantityRef:
+    """Ug (gravitational potential energy) at a phase."""
+    return state("Ug", phase, body)
+
+
+def mechanical_energy(phase: str, body: int) -> QuantityRef:
+    """Em (mechanical energy = Ek + Ug) at a phase."""
+    return state("Em", phase, body)
+
+
+# ----------------------------------------------------------------------
+# Work segment quantities
+# ----------------------------------------------------------------------
+def work_gravity(start: str, end: str, body: int) -> QuantityRef:
+    """W_gravity over a segment."""
+    return segment("W_gravity", start, end, body)
+
+
+def work_friction(start: str, end: str, body: int) -> QuantityRef:
+    """W_friction over a segment (magnitude — sign follows displacement convention)."""
+    return segment("W_friction", start, end, body)
+
+
+def work_external(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """W_F<i> — work of the i-th external force over a segment."""
+    return segment(f"W_F{i}", start, end, body)
+
+
+def work_applied(start: str, end: str, body: int) -> QuantityRef:
+    """W_applied — sum of works of all external forces (excluding gravity / friction)."""
+    return segment("W_applied", start, end, body)
+
+
+def work_net(start: str, end: str, body: int) -> QuantityRef:
+    """W_net — sum of all works (gravity + friction + applied)."""
+    return segment("W_net", start, end, body)
+
+
+# ----------------------------------------------------------------------
+# Slope / inclined-frame quantities
+# ----------------------------------------------------------------------
+def incline_angle(start: str, end: str, body: int) -> QuantityRef:
+    """phi — incline-surface angle (segment scope; degrees per IBD-3)."""
+    return segment("phi", start, end, body)
+
+
+def incline_vs(phase: str, body: int) -> QuantityRef:
+    """vs — signed slope-frame velocity (state scope, +s = down per OD-2)."""
+    return state("vs", phase, body)
+
+
+def incline_as(start: str, end: str, body: int) -> QuantityRef:
+    """as — slope-frame acceleration (segment scope)."""
+    return segment("as", start, end, body)
+
+
+def incline_ds(start: str, end: str, body: int) -> QuantityRef:
+    """ds — signed slope-frame displacement (segment scope, +s = down per OD-2)."""
+    return segment("ds", start, end, body)
+
+
+def incline_gs(start: str, end: str, body: int) -> QuantityRef:
+    """gs — gravity component along slope (segment scope; gs = g·sin(phi))."""
+    return segment("gs", start, end, body)
+
+
+def incline_gn(start: str, end: str, body: int) -> QuantityRef:
+    """gn — gravity component perpendicular to slope (gn = g·cos(phi))."""
+    return segment("gn", start, end, body)
+
+
+def incline_fns(start: str, end: str, body: int) -> QuantityRef:
+    """fns — net slope-axis force on the body (segment scope)."""
+    return segment("fns", start, end, body)
+
+
+def incline_fnn(start: str, end: str, body: int) -> QuantityRef:
+    """fnn — net perpendicular-axis force on the body (segment scope)."""
+    return segment("fnn", start, end, body)
+
+
+def incline_fs_friction(start: str, end: str, body: int) -> QuantityRef:
+    """fs_friction — signed slope-frame friction component (sign from motion-direction tag)."""
+    return segment("fs_friction", start, end, body)
+
+
+def incline_an_perp(start: str, end: str, body: int) -> QuantityRef:
+    """an_perp — perpendicular acceleration (zero on rigid surface; reserved for future)."""
+    return segment("an_perp", start, end, body)
+
+
+def incline_fs(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """fs<i> — slope-axis component of the i-th external force."""
+    return segment(f"fs{i}", start, end, body)
+
+
+def incline_fn(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """fn<i> — perpendicular-axis component of the i-th external force."""
+    return segment(f"fn{i}", start, end, body)
+
+
+# ----------------------------------------------------------------------
+# Flat-frame extensions
+# ----------------------------------------------------------------------
+def flat_fx_friction(start: str, end: str, body: int) -> QuantityRef:
+    """fx_friction — signed flat-frame x-axis friction component."""
+    return segment("fx_friction", start, end, body)
