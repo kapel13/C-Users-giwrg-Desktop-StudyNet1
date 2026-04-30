@@ -1,33 +1,59 @@
+"""Provider-agnostic LLM adapter Protocol.
+
+Per ARCHITECTURE.md §"llm_core/" + §RQ-8.
+
+Every LLM backend (Anthropic Claude — current production target;
+OpenAI / Gemini deferred) implements this Protocol structurally — no
+nominal subclassing required. The caller (`prompt_builder`,
+`ingest_statement`) only ever sees `LLMAdapter`; the concrete adapter
+is wired by `bootstrap/container.py` based on
+`BootstrapSettings.llm_provider`.
+
+Contract:
+  parse_structured(messages, response_format) -> BaseModel
+
+Inputs:
+  messages         — list[dict] in OpenAI-shaped chat format
+                     ({"role": ..., "content": ...}). Provider-specific
+                     adapters translate this shape internally if their
+                     SDK uses a different convention.
+  response_format  — Pydantic model class. Adapter ensures the LLM's
+                     output is parsed into an instance of this class.
+
+Output:
+  BaseModel        — an instance of `response_format`. Validation is
+                     the adapter's responsibility (raises if the LLM
+                     returns malformed data).
+
+Adapter responsibilities:
+  - Model selection (passed at construction, NOT per-call).
+  - API key management.
+  - Retry/backoff on transient errors (HTTP 429 / 5xx).
+  - Structured-output mechanism translation (Anthropic uses tool-use,
+    OpenAI uses chat.completions.parse, Gemini uses function calling —
+    callers don't care).
+  - Refusal handling (raise ValueError with refusal text).
+
+Caller responsibilities:
+  - Build a valid `messages` list.
+  - Define a Pydantic model for the expected output shape.
 """
-llm_core/llm_adapter.py
 
-Provider-agnostic LLMAdapter Protocol. Every LLM backend (OpenAI, Anthropic,
-Gemini, etc.) must implement this interface. No physics knowledge here.
+from __future__ import annotations
 
-STATUS: NEW in prototype_v3.
+from typing import Protocol, runtime_checkable
 
-Protocol
---------
+from pydantic import BaseModel
+
+
+@runtime_checkable
 class LLMAdapter(Protocol):
+    """Provider-agnostic LLM interface."""
+
     def parse_structured(
         self,
         messages: list[dict],
         response_format: type[BaseModel],
     ) -> BaseModel:
-        ...
-
-Design decisions (RQ-8):
-  - model identifier is passed at construction time, not per-call
-  - API key management is the adapter's responsibility
-  - caller (prompt_builder, ingest_statement) only sees LLMAdapter — never
-    the concrete class
-  - container.py selects the concrete adapter based on
-    BootstrapSettings.llm_provider ("openai" | "anthropic" | "gemini")
-
-Concrete implementations:
-  llm_core/openai_adapter.py    ← OpenAI structured outputs
-  (llm_core/anthropic_adapter.py ← future)
-  (llm_core/gemini_adapter.py   ← future)
-
-See ARCHITECTURE.md §llm_core/ and §RQ-8 for full spec.
-"""
+        """Send messages to the LLM and return a parsed Pydantic model instance."""
+        ...  # pragma: no cover — Protocol body is not invoked at runtime

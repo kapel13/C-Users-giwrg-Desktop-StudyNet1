@@ -3791,11 +3791,13 @@ def generate_path_trees(
 ```python
 @dataclass
 class BootstrapSettings:
-    openai_api_key: str            # required; from env OPENAI_API_KEY (or provider equivalent)
-    llm_provider: str = "openai"   # "openai" | "anthropic" | "gemini" — selects adapter class
-    llm_model: str = "gpt-4o"      # model identifier in the chosen provider's format
+    llm_api_key: str                       # required; from env LLM_API_KEY (or provider equivalent)
+    llm_provider: str = "anthropic"        # "anthropic" (current) | "openai" | "gemini" (deferred)
+    llm_model: str = "claude-opus-4-7"     # model identifier in the chosen provider's format
     debug: bool = False
 ```
+
+> **v3.0 production target = Anthropic Claude** (`claude-opus-4-7`). `OpenAIAdapter` and `GeminiAdapter` are deferred to v3.x — the Protocol allows them to drop in without spec changes. See `implementation/reviews/plan-deviations.md` PR-04 entries.
 
 `llm_provider` and `llm_model` are fully decoupled from the solver — they are only used by `container.py` when instantiating the `LLMAdapter`. The solver and physics domain never see them.
 
@@ -3838,10 +3840,11 @@ All three keys are required. Future expansion (logger, telemetry, alternate stor
 ```python
 def build_container(settings: BootstrapSettings) -> Container:
     match settings.llm_provider:
-        case "openai":
-            adapter = OpenAIAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
         case "anthropic":
-            adapter = AnthropicAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
+            adapter = AnthropicAdapter(api_key=settings.llm_api_key, model=settings.llm_model)
+        case "openai":
+            # Deferred to v3.x — same Protocol, drop-in when ready.
+            raise NotImplementedError("OpenAIAdapter not implemented in v3.0")
         case _:
             raise ValueError(f"Unknown llm_provider: {settings.llm_provider}")
     return {
@@ -3853,25 +3856,32 @@ def build_container(settings: BootstrapSettings) -> Container:
     }
 ```
 
-The key `openai_api_key` is intentionally named generically in the env var (`LLM_API_KEY` is also acceptable) — the provider determines how the key is used, not the field name.
+The field `llm_api_key` is intentionally named generically — the provider determines how the key is used, not the field name. (Earlier drafts of this spec named it `openai_api_key` when OpenAI was the assumed default; renamed to `llm_api_key` when Anthropic became the production target — see plan-deviations PR-04.)
 
 **Layering note**: `bootstrap/container.py` deliberately imports from `subject_modules/physics/` (for `PhysicsCorrectionStore`). This is the one allowed top-down coupling in the dependency graph — the bootstrap layer's job is to wire concrete subject implementations into the generic interfaces. The architecture invariant tests in `tests/architecture/test_import_graph.py` exempt `bootstrap/` from the «no `subject_modules.physics` imports» rule that applies to `path_discovery/`, `llm_core/`, and `shared_kernel/`.
 
-**Token / cost budget per exercise** (back-of-envelope, gpt-4o pricing as of 2026-04: $2.50/1M input, $10/1M output, ~4 chars per token for mixed Greek/English):
+**Token / cost budget per exercise** (back-of-envelope, **Anthropic Claude Opus 4.7** pricing as of 2026-04: $15/1M input, $75/1M output, ~4 chars per token for mixed Greek/English):
+
+> **Provider note**: v3.0 production target is Anthropic Claude (`claude-opus-4-7`), not OpenAI. The `LLMAdapter` Protocol stays provider-agnostic; the implementation lives in `llm_core/anthropic_adapter.py` (PR-04). OpenAI/Gemini adapters can be added later without spec changes. See `implementation/reviews/plan-deviations.md` PR-04 entries.
 
 | Component | Tokens | Notes |
 |---|---|---|
-| System prompt (static, cacheable) | 3,000–4,000 | Greek terminology, force-index convention, multi-goal rules, 9 static examples (`prompt_builder.py` consolidated). Same in Step 1 and Step 2. |
+| System prompt (static, cacheable via Anthropic prompt-caching) | 3,000–4,000 | Greek terminology, force-index convention, multi-goal rules, 9 static examples (`prompt_builder.py` consolidated). Same in Step 1 and Step 2. |
 | Statement text (Greek, typical) | 100–400 | Single statement up to 4 sub-questions. |
 | Correction examples (top-3, Step 1 only) | 0–600 | Empty on first deployments; populates via auto-harvest. |
 | Step 1 CoT output (assistant) | 500–2,000 | Free-text Greek/English reasoning. |
 | Step 2 prompt (system + statement + CoT + extraction directive) | 3,500–6,500 | CoT becomes assistant turn context. |
-| Step 2 structured output (`ParsedExercise` JSON) | 500–1,800 | Roughly 200 tokens per body × phase × goal. |
+| Step 2 structured output (`ParsedExercise` JSON via tool-use) | 500–1,800 | Roughly 200 tokens per body × phase × goal. Anthropic returns it as a `tool_use` block — adapter validates as Pydantic. |
 | Stage 2 retry tokens (rare, ~5% of exercises) | +1,000–3,000 | At most one re-run of Step 2 with `validation_feedback`; 3rd attempt re-runs Step 1. |
 
-Aggregate per successful first-attempt extraction: ~7K–11K input + 1K–4K output → **~$0.025–$0.060 per exercise**. With 5% Stage 2 retry rate and rare 3rd-attempt CoT re-run: blended ~**$0.030–$0.075** per exercise. Bulk import of 1,000 exercises: **~$30–$75** one-time. 10,000 exercises: ~$300–$750. Affordable for the design intent (OQ-4: pay once, store forever).
+Aggregate per successful first-attempt extraction: ~7K–11K input + 1K–4K output → **~$0.18–$0.45 per exercise** at Opus 4.7 pricing (~6× the gpt-4o estimate it replaces). With 5% Stage 2 retry rate and rare 3rd-attempt CoT re-run: blended ~**$0.22–$0.55** per exercise. Bulk import of 1,000 exercises: **~$220–$550** one-time. 10,000 exercises: ~$2,200–$5,500. Justified by the design intent (OQ-4: pay once, store forever) and Opus's superior structured-extraction reliability for Greek-language exercises.
 
-These are estimates, not contracts — refine after the first batch of real extractions hits production. The numbers are recorded here so any downstream decision that depends on cost (e.g. "should we cache by statement-hash to skip re-extraction during dev?", "is two-step calling worth it?") has a baseline. The two-step design adds Step 1's output tokens (~500–2,000) to the bill; a one-step alternative would save those but loses the CoT-driven correction-injection point (RQ-15) — the cost trade is firmly in favour of two-step at this price level.
+**Cost-reduction levers** (not enabled by default, available without spec changes):
+- **Anthropic prompt-caching** on the static system prompt (~3.5K cacheable tokens) cuts repeat-call input cost ~10× on the cached portion. Single-batch ingestion sees the discount from the second call onward.
+- **Sonnet for development / spot checks**: switch `BootstrapSettings.llm_model` to `claude-sonnet-4-6` (~$3 input / $15 output) for fixture authoring and CI smoke runs — ~5× cheaper than Opus, slightly lower extraction reliability acceptable for non-production work.
+- **Scheduled live-mode workflow** (`.github/workflows/live-mode-weekly.yml`) defaults to a 2-fixture rotation per week — bounded ~$1–5/week at Opus pricing (well within hobby-tier budget).
+
+These are estimates, not contracts — refine after the first batch of real extractions hits production. The numbers are recorded here so any downstream decision that depends on cost (e.g. "should we cache by statement-hash to skip re-extraction during dev?", "is two-step calling worth it?") has a baseline. The two-step design adds Step 1's output tokens (~500–2,000) to the bill; a one-step alternative would save those but loses the CoT-driven correction-injection point (RQ-15) — the cost trade is firmly in favour of two-step at this price level, even with Opus's higher per-token cost.
 
 ---
 

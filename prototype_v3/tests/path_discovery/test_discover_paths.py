@@ -306,7 +306,7 @@ class TestNumericalGuards:
     def test_value_error_skips_step(self) -> None:
         # sqrt(-1) raises ValueError. Lambda is mandatory: BFS calls
         # compute_fn(**kwargs); math.sqrt is positional-only.
-        bad = _rule("bad", ("a",), "b", lambda a: math.sqrt(a))  # noqa: PLW0108
+        bad = _rule("bad", ("a",), "b", lambda a: math.sqrt(a))
         good = _rule("good", ("a",), "b", lambda a: a * 2)
         tree = discover_paths(
             initial_state=_state(a=-1.0),
@@ -526,9 +526,7 @@ class TestEdgeCases:
         assert tree.paths_saturated is True
 
     def test_returns_path_tree_with_correct_step_fields(self) -> None:
-        rule_ab = _rule(
-            "ab", ("a",), "b", lambda a: a + 10, family="custom.fam", formula="b = a+10"
-        )
+        rule_ab = _rule("ab", ("a",), "b", lambda a: a + 10, family="custom.fam", formula="b = a+10")
         tree = discover_paths(
             initial_state=_state(a=1.0),
             goal=_q("b"),

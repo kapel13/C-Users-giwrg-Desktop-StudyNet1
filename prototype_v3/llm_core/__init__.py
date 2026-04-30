@@ -1,30 +1,37 @@
-"""
-llm_core — Subject-agnostic LLM infrastructure.
+"""llm_core — Subject-agnostic LLM infrastructure.
 
-NEW MODULE in v3. Extracted from prototype_v2/llm_ingestion/.
-
-Contains ONLY the parts of llm_ingestion that are truly generic —
-i.e., they have no knowledge of physics, math, or any other subject.
+NEW package in v3. Provides a provider-agnostic LLM Protocol plus the
+production adapter (Anthropic Claude — current target) and a generic
+correction-pair store.
 
 Files:
-  openai_adapter.py    Generic OpenAI API wrapper.
-                       Accepts a pre-built prompt string, returns raw JSON.
-                       No domain knowledge whatsoever.
+  llm_adapter.py        — LLMAdapter Protocol (runtime_checkable)
+  anthropic_adapter.py  — AnthropicAdapter implementation (tool-use mechanism)
+  correction_store.py   — Generic key→pairs store (frozenset[str] keys)
 
-  correction_store.py  Generic few-shot correction mechanism.
-                       Stores and retrieves past extraction mistakes.
-                       Subject modules configure it with their own
-                       scenario/tag hints.
-
-What is NOT here (moved to subject modules):
+NOT here (moved to subject modules):
   prompt_builder.py        → subject_modules/physics/ingestion/engine/
   response_parser.py       → subject_modules/physics/ingestion/engine/
   regime_rule_registry.py  → subject_modules/physics/ingestion/engine/
   scoped_quantity_builder.py → subject_modules/physics/ingestion/engine/
   mappers.py               → subject_modules/physics/ingestion/engine/
-  application/use_cases/   → subject_modules/physics/ingestion/application/
 
 Design principle:
   llm_core knows HOW to call an LLM.
   Subject modules know WHAT to ask and how to interpret the answer.
+
+Dependency invariant (CI-enforced via tests/architecture/test_import_graph.py
+Guard 2, ships in PR-04b): nothing under `llm_core/` imports from
+`subject_modules/`. The store is generic; physics-specific keys are
+constructed in PR-17's wrapper.
 """
+
+from prototype_v3.llm_core.anthropic_adapter import AnthropicAdapter
+from prototype_v3.llm_core.correction_store import CorrectionStore
+from prototype_v3.llm_core.llm_adapter import LLMAdapter
+
+__all__ = [
+    "AnthropicAdapter",
+    "CorrectionStore",
+    "LLMAdapter",
+]

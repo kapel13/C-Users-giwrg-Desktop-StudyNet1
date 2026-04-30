@@ -54,6 +54,39 @@ Categories:
 **Spec sanction**: explicit
 **Implications / follow-up**: `numeric.py` exports `is_finite_number`, `quantities_equal`, `QUANTITY_REL_TOL`, `QUANTITY_ABS_TOL`. PR-24 uses `quantities_equal()` for fixture assertions per §IBD-4.
 
+## PR-04 — Anthropic-first; `OpenAIAdapter` deferred
+
+**Spec source**: `pr-details.md` PR-04 §1–4, `ARCHITECTURE.md §"llm_core/"`, §RQ-8.
+**What the spec says**: PR-04 ships `OpenAIAdapter` first; Anthropic and Gemini adapters are listed as future alternatives implementing the same Protocol.
+**What we did**: Implemented `AnthropicAdapter` instead. `openai_adapter.py` is deferred to a future v3.x PR.
+**Why**: Production target is Anthropic Claude (Opus 4.7), not OpenAI. Building the OpenAI adapter first would mean writing throw-away code we wouldn't run. The `LLMAdapter` Protocol is unchanged — every caller stays provider-agnostic; the deferred OpenAI adapter (when needed) implements the same Protocol with no changes upstream.
+**Spec sanction**: approved-by-user (chat-level review).
+**Implications / follow-up**:
+  - `BootstrapSettings.llm_provider` default = `"anthropic"` (was `"openai"` in §RQ-8). PR-21 honours this.
+  - `BootstrapSettings.llm_model` default = `"claude-opus-4-7"` (was `"gpt-4o"`).
+  - Anthropic SDK structured outputs use **tool-use mechanism** (not Pydantic-native): adapter internally builds a tool with `input_schema = PydanticModel.model_json_schema()`, calls `client.messages.create(..., tools=[tool], tool_choice={"type":"tool", "name":tool_name})`, extracts `response.content[0].input` and returns `PydanticModel.model_validate(input_dict)`. Pydantic round-trip is deterministic, identical observable behaviour to OpenAI's `client.beta.chat.completions.parse`.
+  - Retry uses `anthropic.APIStatusError` instead of `httpx.HTTPStatusError`. Same retryable set: `{429, 500, 502, 503, 504}`.
+  - Refusal handling: Anthropic returns `stop_reason="tool_use"` on success; if `stop_reason="refusal"` or no `tool_use` content block in response, raise `ValueError` with the refusal text.
+  - **§RQ-8 cost table needs update**: Opus 4.7 pricing (~$15/$75 per 1M input/output) is ~6× gpt-4o. Per-exercise estimate jumps from ~$0.030–$0.075 to ~$0.18–$0.45. Will be patched in `ARCHITECTURE.md` inline as part of this PR.
+
+## PR-04 — Backoff sequence Reading B (4 attempts, 3 retries)
+
+**Spec source**: `pr-details.md` PR-04 §2 — «Includes one retry on transient `httpx.HTTPStatusError` 429/5xx with exponential backoff (1s, 2s, 4s — three attempts total).»
+**What the spec says**: Ambiguous. «one retry» but «three attempts total» but 3 backoff values listed.
+**What we did**: Reading B — **4 attempts total** (initial + 3 retries), backoff delays [1.0, 2.0, 4.0] all used in order between attempts.
+**Why**: The 3-element exponential backoff sequence (2^n) is a strong signal. If only 2 backoffs were intended, the spec would have written «(1s, 2s — two attempts total)». The phrase «one retry» reads as «retry mechanism, singular» rather than retry count = 1. Reading B uses every backoff and matches the exponential intent literally.
+**Spec sanction**: implicit (spec is ambiguous; chose canonical exponential interpretation).
+**Implications / follow-up**: Total worst-case wait on persistent failure: 1 + 2 + 4 = 7 seconds before final exception. Acceptable for ingestion (not a tight loop).
+
+## PR-04 — `time.sleep` injected via constructor parameter
+
+**Spec source**: `pr-details.md` PR-04 §2 (no mention of testability).
+**What the spec says**: Silent on test-time control of sleep.
+**What we did**: Added `sleep_fn: Callable[[float], None] = time.sleep` to `AnthropicAdapter.__init__`. Tests inject a no-op (`lambda _: None`) to avoid actual waits.
+**Why**: Standard Python testability pattern. Without it, retry tests would either (a) take 7+ seconds each, or (b) require monkeypatching the global `time.sleep`. Constructor injection is cleaner, explicit, and zero-cost in production.
+**Spec sanction**: implicit (spec silent on testability mechanism).
+**Implications / follow-up**: None. The default keeps production behaviour unchanged.
+
 ## PR-03 — `derivation_fingerprint` exposed as public function (no leading underscore)
 
 **Spec source**: `ARCHITECTURE.md` §"Cycle detection — derivation fingerprint, not state signature" shows it as `_derivation_fingerprint` in v2.

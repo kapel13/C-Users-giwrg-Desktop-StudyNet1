@@ -45,7 +45,23 @@ Ruff's `PLW0108` rule suggests inlining trivial lambdas like `lambda a: math.sqr
 
 References: `tests/path_discovery/test_discover_paths.py:test_value_error_skips_step`.
 
-## 2026-04-30 — [tooling] Ruff RUF001/002/003 fire on Greek/math docstrings (PR-00)
+## 2026-04-30 — [llm] Anthropic structured-output uses tool-use, not Pydantic-native parse (PR-04)
+
+Unlike OpenAI's `client.beta.chat.completions.parse(response_format=PydanticModel)`, Anthropic's SDK has no Pydantic-native structured output API. The canonical pattern is **tool-use as structured-output mechanism**: define a synthetic tool whose `input_schema = PydanticModel.model_json_schema()`, force `tool_choice={"type":"tool","name":...}`, then read `response.content[<i>].input` as a dict and validate with `PydanticModel.model_validate(input_dict)`. The `LLMAdapter` Protocol stays unchanged (`parse_structured(messages, response_format) → BaseModel`); the translation lives entirely inside the adapter. Round-trip is deterministic when the Pydantic schema fits within Anthropic's tool input_schema constraints (currently no nested-discriminator gotchas observed).
+
+References: `prototype_v3/llm_core/anthropic_adapter.py` `_build_tool` and `_extract_pydantic`, ARCHITECTURE.md §"Token / cost budget per exercise" (Anthropic pricing update).
+
+## 2026-04-30 — [llm] Anthropic refusals come via `stop_reason="refusal"` or missing tool_use block (PR-04)
+
+When the model declines to comply (content policy, ambiguous request, etc.), the response has `stop_reason="refusal"` and the content is text-only (no tool_use). The adapter MUST raise `ValueError` here rather than silently returning a stale model — otherwise the caller would treat the refusal as a successful extraction. Same handling when `stop_reason="end_turn"` and no tool_use block appears (model chose to chat instead of extract). Both cases tested in `tests/llm_core/test_anthropic_adapter.py::TestRefusalHandling`.
+
+## 2026-04-30 — [tooling] Pre-commit's ruff-format strips inline `# noqa` comments on long lines (PR-04)
+
+When pre-commit's `ruff-format` reformats a long line that contained `# noqa: PLW0108`, the noqa survives the format pass. But when format reflows the line into a different shape, the noqa CAN be lost if the noqa was on a reflowed continuation. Mitigation: keep noqa at the END of the same logical line. Caught during PR-04 acceptance after format auto-fix; re-added the noqa to recover ruff-clean state.
+
+References: `tests/path_discovery/test_discover_paths.py:test_value_error_skips_step` — noqa preserved after the reformat by being at the end of a single-line statement.
+
+## 2026-04-30 — [testing] BFS «exhaustive student paths» semantics produce more paths than naive intuition (PR-03)
 
 The v3 stub files contain mathematical Unicode (`−`, `↔`, `→`) and Greek letters in docstrings — intentional and important for physics readability. Ruff's default config flags these as "ambiguous unicode" (RUF002 in docstrings, RUF001 in strings, RUF003 in comments). Initial PR-00 ruff run produced 22 false-positive errors. **Fix**: ignore RUF001/002/003 globally in `.ruff.toml`. The rules are designed for ASCII-only codebases; physics docs need Unicode and the v2 reference codebase uses it everywhere.
 
