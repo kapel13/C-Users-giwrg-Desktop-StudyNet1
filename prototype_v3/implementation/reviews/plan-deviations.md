@@ -121,6 +121,37 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-08 — `structural.segment_composition` algorithm is "all-pairs spanning Σ", not v2's binary-split
+
+**Spec source**: `ARCHITECTURE.md` §"structural_laws.py — Multi-segment additive composition" (lines 1683–1693).
+**What the spec says**: «For axis ∈ {x, y, t, s} and any pair `(phases[i], phases[j])` with `j > i+1`: `d{axis}|p_i|p_j = d{axis}|p_i|p_{i+1} + d{axis}|p_{i+1}|p_{i+2} + … + d{axis}|p_{j-1}|p_j` + `(j − i)` solve-for-one-segment inverses.»
+**What we did**: Followed v3 spec literally — for each spanning pair `(i, j)` with `j ≥ i+2`, emit one forward rule summing all `(j-i)` sub-segments + `(j-i)` inverses (each solving one sub-segment from the whole and the rest).
+**Why**: v2 used `(start, mid, end)` triples with binary-split rules `whole = left + right` + 2 inverses (3 rules per triple). v2's pattern emits `O(n³)` triples; v3's spec asks for `O(n² · max_subsegments)` summing rules. Algebraically equivalent but different structurally — v3 is more student-natural for ≥3-segment trajectories (single rule fire instead of binary chains).
+**Spec sanction**: explicit (spec defines the new algorithm verbatim).
+**Implications / follow-up**:
+  - PR-12 fixture `multi_segment_friction` BFS may show different path counts vs v2's BFS for same exercise — exercises with ≤2 segments are unaffected; ≥3 segments get more direct routes through the new spanning rules.
+  - Test pin: `test_structural_laws.py::test_four_phases_three_segment_span_forward_sums_three_terms` exercises a 3-sub-segment span.
+
+## PR-08 — `constant_segment_quantity_linking_rules` signature differs from v2 (segments list vs phases list)
+
+**Spec source**: `ARCHITECTURE.md` §"Cross-segment shared-quantity linking (generic helper)" (lines 1711–1728).
+**What the spec says**: «`constant_segment_quantity_linking_rules(qty_name, family_name, segments: tuple[tuple[str, str], ...], body)` — emits bidirectional value-copy rules for every pair `(i, j)` within the supplied list».
+**What we did**: Implemented per v3 spec — function takes `segments` as a tuple of `(start, end)` pairs and emits links for every directed `(i, j)` with `i ≠ j` within that list. v2's function took `phases: tuple[str, ...]` and linked consecutive segments only (`n−2` directed pairs).
+**Why**: v3 explicitly generalizes the helper. The new caller in `skill_rules.py` (PR-12) partitions segments per-frame (flat → `ax`, inclined → `as`) and passes only the chosen segments. The v3 form lets the caller link non-consecutive segments without hacks.
+**Spec sanction**: explicit (signature specified in ARCHITECTURE.md).
+**Implications / follow-up**:
+  - PR-12 callers must compute and pass the segment list; the helper does NOT walk consecutive pairs anymore.
+  - For `K` segments, the helper emits `K·(K-1)` directed rules (not `2·(K-1)` as in v2's consecutive-only form).
+
+## PR-08 — Indexed-force quantity helpers added to `quantities.py` for symmetry with slope-frame helpers
+
+**Spec source**: `quantities.py` docstring §"Symbol convention" + ARCHITECTURE.md §"Symbol convention for forces" (lines 822–840).
+**What the spec says**: Symbol convention names `F<i>`, `fx<i>`, `fy<i>`, `th_F<i>`, `fnx`, `fny`, `n` are listed but `quantities.py` did not previously have helpers for the flat-frame indexed forms (only slope-frame `incline_fs(i, ...)` / `incline_fn(i, ...)` existed).
+**What we did**: Added 7 helpers — `force_magnitude(i, ...)`, `force_angle(i, ...)`, `force_x(i, ...)`, `force_y(i, ...)`, `net_force_x(...)`, `net_force_y(...)`, `normal_force(...)` — all thin wrappers around `segment(...)`. `dynamics_laws.py` uses them throughout.
+**Why**: Maintains symmetry with existing slope-frame helpers `incline_fs(i, ...)` / `incline_fn(i, ...)`. Single source of truth for the symbol convention prevents spelling drift (e.g. `Fx1` vs `fx1`) and makes future renames a one-file change.
+**Spec sanction**: implicit (spec lists the symbols; helpers are sugar that don't change behaviour).
+**Implications / follow-up**: None. PR-12 onwards may use these helpers when building rules at higher abstraction levels.
+
 ## PR-03 — `derivation_fingerprint` exposed as public function (no leading underscore)
 
 **Spec source**: `ARCHITECTURE.md` §"Cycle detection — derivation fingerprint, not state signature" shows it as `_derivation_fingerprint` in v2.

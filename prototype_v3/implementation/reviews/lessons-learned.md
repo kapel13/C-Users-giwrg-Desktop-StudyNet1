@@ -91,6 +91,33 @@ The v3 stub files contain mathematical Unicode (`−`, `↔`, `→`) and Greek l
 
 References: `.ruff.toml:42-45`, ARCHITECTURE.md uses `↔`, `−`, `Σ` extensively.
 
+## 2026-04-30 — [physics] Variable-arity sums need closure factories, not lambdas (PR-08)
+
+`collinear_force_sum_rules` and `flat_fy_force_sum_rules` emit a `compute_fn` whose
+arity depends on the number of force terms — `lambda **kw: sum(kw[n] for n in names)`
+suffers from Python's late-binding gotcha when generated inside a loop (`names` ends
+up bound to the last loop iteration's value). Fix: factor each closure into a real
+`def _make_unsigned_sum_fn(names): def fn(**kw): ...; return fn` factory at module
+scope. The `names` tuple is captured by argument, immutable, and the factory is
+reusable across both `dynamics_laws.py` and `structural_laws.py`. Same pattern works
+for signed sums (`flat.fy_force_sum`'s `n - w + Σfyi`) — pass the per-term sign list
+through the factory.
+
+References: `dynamics_laws.py` `_make_unsigned_sum_fn` / `_make_signed_sum_fn`,
+`structural_laws.py` `_make_unsigned_sum_fn` (mirror).
+
+## 2026-04-30 — [spec] Spec's `dynamics.collinear_force_sum` "K+1" rule count is per the K terms, not K force_indices (PR-08)
+
+Reading the spec literally: «`collinear_force_sum_rules(force_indices, ..., has_friction)` — N+1 rules where N = arity of the sum equation». The arity is the number of *terms in the equation*, not the number of `force_indices` passed in. With friction, terms = `len(force_indices) + 1` (the +1 is `fx_friction`); rules = `len(force_indices) + 2`. Confirmed via the test acceptance criterion «`(1,2)` + `has_friction=True` → 4 rules». Lesson: when spec says "K+1 variants per K-term sum", count terms after applying flags, not raw indices.
+
+References: `dynamics_laws.py` `collinear_force_sum_rules`, ARCHITECTURE.md §"collinear_force_sum_rules".
+
+## 2026-04-30 — [physics] `flat_fx_friction_*` inverse guard uses signed-input check, not zero-guard (PR-08)
+
+The inverse `f = ±fx_friction` of the friction-component rules has a physically meaningful precondition: friction magnitude `f` must be ≥ 0. Under `moving_right`, the forward says `fx_friction = -f`, so the inverse `f = -fx_friction` is valid only when `fx_friction ≤ 0`. A positive `fx_friction` would imply `f < 0`, which contradicts the moving-right tag. Inverse guards therefore check the SIGN of the input (not just zero), and raise with a tag-specific message. This catches LLM-injected inconsistent values (e.g. teacher said "moving right" but typed `fx_friction=+5`) at compute time rather than letting them silently propagate as a negative friction magnitude downstream.
+
+References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
+
 <!-- Example:
 ## 2026-05-03 — [physics] Inclined plane sign convention bites at φ=45° (PR-09)
 

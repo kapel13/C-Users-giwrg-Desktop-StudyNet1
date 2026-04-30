@@ -179,3 +179,44 @@ def incline_fn(i: int, start: str, end: str, body: int) -> QuantityRef:
 def flat_fx_friction(start: str, end: str, body: int) -> QuantityRef:
     """fx_friction — signed flat-frame x-axis friction component."""
     return segment("fx_friction", start, end, body)
+
+
+# ----------------------------------------------------------------------
+# Indexed external-force components (per force i, segment scope)
+# ----------------------------------------------------------------------
+def force_magnitude(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """F<i> — magnitude of the i-th external force (always ≥ 0 by convention)."""
+    return segment(f"F{i}", start, end, body)
+
+
+def force_angle(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """th_F<i> — angle (degrees) of the i-th external force from the +x axis."""
+    return segment(f"th_F{i}", start, end, body)
+
+
+def force_x(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """fx<i> — signed x-component of the i-th external force."""
+    return segment(f"fx{i}", start, end, body)
+
+
+def force_y(i: int, start: str, end: str, body: int) -> QuantityRef:
+    """fy<i> — signed y-component of the i-th external force."""
+    return segment(f"fy{i}", start, end, body)
+
+
+# ----------------------------------------------------------------------
+# Net force / normal force (segment scope, no index)
+# ----------------------------------------------------------------------
+def net_force_x(start: str, end: str, body: int) -> QuantityRef:
+    """fnx — net x-axis force (full balance: Σ signed fxi + fx_friction on rough segments)."""
+    return segment("fnx", start, end, body)
+
+
+def net_force_y(start: str, end: str, body: int) -> QuantityRef:
+    """fny — net y-axis force (full balance: n - w + Σ signed fyi)."""
+    return segment("fny", start, end, body)
+
+
+def normal_force(start: str, end: str, body: int) -> QuantityRef:
+    """n — normal force magnitude (always ≥ 0 by convention)."""
+    return segment("n", start, end, body)

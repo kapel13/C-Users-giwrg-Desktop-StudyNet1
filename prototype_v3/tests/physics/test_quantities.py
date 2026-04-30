@@ -15,6 +15,10 @@ from prototype_v3.shared_kernel.domain import QuantityRef
 from prototype_v3.subject_modules.physics.domain.quantities import (
     body_constant,
     flat_fx_friction,
+    force_angle,
+    force_magnitude,
+    force_x,
+    force_y,
     global_quantity,
     gravitational_pe,
     gravity,
@@ -32,6 +36,9 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     incline_vs,
     kinetic_energy,
     mechanical_energy,
+    net_force_x,
+    net_force_y,
+    normal_force,
     segment,
     state,
     work_applied,
@@ -217,6 +224,73 @@ class TestFlatFrameHelpers:
         assert ref.name == "fx_friction"
         assert ref.is_segment
         assert ref.render() == "fx_friction|p0|p1|b1"
+
+
+# ----------------------------------------------------------------------
+# Indexed external-force components (PR-08 additions)
+# ----------------------------------------------------------------------
+class TestIndexedForceHelpers:
+    @pytest.mark.parametrize("i", [1, 2, 7])
+    def test_force_magnitude(self, i: int) -> None:
+        ref = force_magnitude(i=i, start="p0", end="p1", body=1)
+        assert ref.name == f"F{i}"
+        assert ref.is_segment
+        assert ref.render() == f"F{i}|p0|p1|b1"
+
+    @pytest.mark.parametrize("i", [1, 2, 7])
+    def test_force_angle(self, i: int) -> None:
+        ref = force_angle(i=i, start="p0", end="p1", body=1)
+        assert ref.name == f"th_F{i}"
+        assert ref.is_segment
+        assert ref.render() == f"th_F{i}|p0|p1|b1"
+
+    @pytest.mark.parametrize("i", [1, 2, 7])
+    def test_force_x_indexed(self, i: int) -> None:
+        ref = force_x(i=i, start="p0", end="p1", body=1)
+        assert ref.name == f"fx{i}"
+        assert ref.is_segment
+        assert ref.render() == f"fx{i}|p0|p1|b1"
+
+    @pytest.mark.parametrize("i", [1, 2, 7])
+    def test_force_y_indexed(self, i: int) -> None:
+        ref = force_y(i=i, start="p0", end="p1", body=1)
+        assert ref.name == f"fy{i}"
+        assert ref.is_segment
+        assert ref.render() == f"fy{i}|p0|p1|b1"
+
+    def test_force_helpers_distinct_per_body(self) -> None:
+        """Different `body` arg ⇒ different QuantityRef."""
+        a = force_x(i=1, start="p0", end="p1", body=1)
+        b = force_x(i=1, start="p0", end="p1", body=2)
+        assert a != b
+
+
+# ----------------------------------------------------------------------
+# Net / normal force helpers (PR-08 additions)
+# ----------------------------------------------------------------------
+class TestNetAndNormalForceHelpers:
+    def test_net_force_x(self) -> None:
+        ref = net_force_x(start="p0", end="p1", body=1)
+        assert ref.name == "fnx"
+        assert ref.is_segment
+        assert ref.render() == "fnx|p0|p1|b1"
+
+    def test_net_force_y(self) -> None:
+        ref = net_force_y(start="p0", end="p1", body=1)
+        assert ref.name == "fny"
+        assert ref.is_segment
+        assert ref.render() == "fny|p0|p1|b1"
+
+    def test_normal_force(self) -> None:
+        ref = normal_force(start="p0", end="p1", body=1)
+        assert ref.name == "n"
+        assert ref.is_segment
+        assert ref.render() == "n|p0|p1|b1"
+
+    def test_with_semantic_phase_names(self) -> None:
+        """Semantic phase names (per v3 canonicalizer) work identically."""
+        ref = net_force_x(start="contact_0", end="release_1", body=2)
+        assert ref.render() == "fnx|contact_0|release_1|b2"
 
 
 # ----------------------------------------------------------------------
