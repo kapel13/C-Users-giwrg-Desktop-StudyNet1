@@ -58,9 +58,7 @@ def _trig_violations(file_path: Path) -> list[tuple[int, str]]:
         if isinstance(node, ast.ImportFrom) and node.module == "math":
             for alias in node.names:
                 if alias.name in TRIG_NAMES:
-                    violations.append(
-                        (node.lineno, f"from math import {alias.name}")
-                    )
+                    violations.append((node.lineno, f"from math import {alias.name}"))
         # 2. `import math.sin` (rare)
         elif isinstance(node, ast.Import):
             for alias in node.names:
@@ -69,11 +67,7 @@ def _trig_violations(file_path: Path) -> list[tuple[int, str]]:
         # 3. `math.sin(x)` — attribute access on the `math` module
         elif isinstance(node, ast.Attribute):
             value = node.value
-            if (
-                isinstance(value, ast.Name)
-                and value.id == "math"
-                and node.attr in TRIG_NAMES
-            ):
+            if isinstance(value, ast.Name) and value.id == "math" and node.attr in TRIG_NAMES:
                 violations.append((node.lineno, f"math.{node.attr}"))
 
     return violations
@@ -136,16 +130,12 @@ class TestTrigFileExempt:
 class TestSyntheticRegressionGuard:
     def test_planted_from_math_import_caught(self) -> None:
         regression_file = PHYSICS_DOMAIN_ROOT / "_REGRESSION_TRIG.py"
-        regression_file.write_text(
-            "from math import sin\n_ = sin(0)\n", encoding="utf-8"
-        )
+        regression_file.write_text("from math import sin\n_ = sin(0)\n", encoding="utf-8")
         try:
             files = list(_iter_python_files(PHYSICS_DOMAIN_ROOT))
             violations = _violations(files)
             matches = [v for v in violations if "_REGRESSION_TRIG.py" in v]
-            assert len(matches) >= 1, (
-                f"Expected ≥1 violation for the planted file; got: {violations}"
-            )
+            assert len(matches) >= 1, f"Expected ≥1 violation for the planted file; got: {violations}"
             assert any("from math import sin" in m for m in matches)
         finally:
             regression_file.unlink(missing_ok=True)
@@ -153,35 +143,23 @@ class TestSyntheticRegressionGuard:
     def test_planted_math_dot_sin_attr_access_caught(self) -> None:
         # Variant: `import math` + `math.sin(...)` attribute access
         regression_file = PHYSICS_DOMAIN_ROOT / "_REGRESSION_TRIG_ATTR.py"
-        regression_file.write_text(
-            "import math\n_ = math.sin(0)\n", encoding="utf-8"
-        )
+        regression_file.write_text("import math\n_ = math.sin(0)\n", encoding="utf-8")
         try:
             files = list(_iter_python_files(PHYSICS_DOMAIN_ROOT))
             violations = _violations(files)
-            matches = [
-                v
-                for v in violations
-                if "_REGRESSION_TRIG_ATTR.py" in v and "math.sin" in v
-            ]
-            assert matches, (
-                f"Expected attribute-access violation; got: {violations}"
-            )
+            matches = [v for v in violations if "_REGRESSION_TRIG_ATTR.py" in v and "math.sin" in v]
+            assert matches, f"Expected attribute-access violation; got: {violations}"
         finally:
             regression_file.unlink(missing_ok=True)
 
     def test_unrelated_math_import_not_caught(self) -> None:
         # `from math import isfinite` should NOT trigger — only the trig set is forbidden
         regression_file = PHYSICS_DOMAIN_ROOT / "_REGRESSION_OK.py"
-        regression_file.write_text(
-            "from math import isfinite\n_ = isfinite(0)\n", encoding="utf-8"
-        )
+        regression_file.write_text("from math import isfinite\n_ = isfinite(0)\n", encoding="utf-8")
         try:
             files = list(_iter_python_files(PHYSICS_DOMAIN_ROOT))
             violations = _violations(files)
             matches = [v for v in violations if "_REGRESSION_OK.py" in v]
-            assert matches == [], (
-                f"Non-trig math imports must NOT trigger the guard; got: {matches}"
-            )
+            assert matches == [], f"Non-trig math imports must NOT trigger the guard; got: {matches}"
         finally:
             regression_file.unlink(missing_ok=True)
