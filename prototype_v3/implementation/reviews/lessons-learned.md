@@ -45,6 +45,18 @@ Ruff's `PLW0108` rule suggests inlining trivial lambdas like `lambda a: math.sqr
 
 References: `tests/path_discovery/test_discover_paths.py:test_value_error_skips_step`.
 
+## 2026-04-30 — [spec] Acceptance fixtures sometimes legitimately violate Stage 2 catalogue rules — relax to warning, not strict error (PR-05)
+
+The `inclined_smooth` fixture has `["inclined_plane", "no_friction", "constant_acceleration", "sliding_down"]` — `sliding_down` on a no-friction segment. ARCHITECTURE.md §"Stage 2" line 3012 lists this as `tag_coherence_direction_requires_friction` and describes the effect as "no-op". Initial implementation treated it as a hard error; this blocked the fixture round-trip test. Resolution: downgrade severity to "warning" — the rule still surfaces the noisy spec to operators, but doesn't block valid fixtures. **Lesson**: when a spec catalogue rule and an authoritative fixture conflict and the spec describes the violation as "no-op" / "informational", warning severity is the correct mapping. Reserve error severity for cases where the catalogue says "rejected" / "invalid" / "wrong".
+
+References: `parsed_exercise.py` `tag_coherence_direction_requires_friction` block, `inclined_smooth.parsed_exercise.json`, plan-deviations PR-05.
+
+## 2026-04-30 — [pydantic] computed_field is included in model_dump but rejected by extra=forbid on reload (PR-05)
+
+Pydantic v2's `model_dump_json()` includes `computed_field` properties by default. With `model_config = ConfigDict(extra="forbid")`, the dump can't be reloaded — the computed field appears as an extra input and is rejected. Mitigation: add a `model_validator(mode="before")` that strips computed-field keys from input dicts before Pydantic validates them. This preserves "computed_field is not an input" semantics while keeping dump/load round-trip symmetry. Test pin: `test_body_count_silently_stripped_from_inputs` + `test_fixture_round_trips_through_pydantic`.
+
+References: `parsed_exercise.py` `_strip_computed_fields`, plan-deviations PR-05.
+
 ## 2026-04-30 — [tooling] Pre-commit's ruff `--fix` strips inline `# noqa` directives across reformats — globalize the ignore (PR-04b)
 
 After PR-04 we hit `# noqa: PLC0415` and `# noqa: PLW0108` getting **silently stripped** by `ruff-format` and `ruff --fix` whenever the surrounding code reflows. This means inline noqa is fragile — every reformat that touches an adjacent line risks losing the marker. **Mitigation chosen**: when a rule fires for a *legitimate* pattern that we use repeatedly (lazy imports for optional deps, lambdas wrapping positional-only stdlib functions to satisfy `**kwargs` callers), promote the rule to the **global `.ruff.toml` `lint.ignore` list**. Both rules are stylistic preferences; their absence does not cause any real bug. Applied: `PLC0415` (in-function imports) and `PLW0108` (lambda may be unnecessary). Lesson: don't fight pre-commit auto-fixes with inline noqa for stylistic rules — globalize.

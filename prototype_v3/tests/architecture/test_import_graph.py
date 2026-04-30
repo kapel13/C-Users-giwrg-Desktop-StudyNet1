@@ -111,9 +111,8 @@ def _violations(
     out: list[str] = []
     for file_path in files:
         for lineno, module in _collect_imports(file_path):
-            hit_prefix = (
-                forbidden_prefix is not None
-                and (module == forbidden_prefix or module.startswith(forbidden_prefix + "."))
+            hit_prefix = forbidden_prefix is not None and (
+                module == forbidden_prefix or module.startswith(forbidden_prefix + ".")
             )
             hit_exact = module in forbidden_exact_set
             if hit_prefix or hit_exact:
@@ -143,9 +142,8 @@ class TestGuard2LlmCoreSubjectAgnostic:
         files = list(_iter_python_files(LLM_CORE_ROOT))
         assert files, "llm_core/ has no .py files — guard cannot run"
         violations = _violations(files, forbidden_prefix=PHYSICS_FORBIDDEN_PREFIX)
-        assert violations == [], (
-            "Guard 2 violations (llm_core/* must not import physics):\n"
-            + "\n".join(f"  • {v} — violates Guard 2" for v in violations)
+        assert violations == [], "Guard 2 violations (llm_core/* must not import physics):\n" + "\n".join(
+            f"  • {v} — violates Guard 2" for v in violations
         )
 
 
@@ -356,9 +354,7 @@ class TestFailureMessageFormat:
     def test_format_includes_file_line_and_module(self, tmp_path: Path) -> None:
         f = tmp_path / "offender.py"
         f.write_text(
-            "# header\n"
-            "import math\n"
-            "from prototype_v3.subject_modules.physics import x\n",
+            "# header\n" "import math\n" "from prototype_v3.subject_modules.physics import x\n",
             encoding="utf-8",
         )
         violations = _violations([f], forbidden_prefix=PHYSICS_FORBIDDEN_PREFIX)
