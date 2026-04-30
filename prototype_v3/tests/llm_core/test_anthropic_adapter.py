@@ -125,9 +125,7 @@ class TestHappyPath:
         client = _MockClient(
             responses=[
                 _MockMessage(
-                    content=[
-                        _MockToolUseBlock(name="extract", input={"body_count": 1, "summary": "ok"})
-                    ],
+                    content=[_MockToolUseBlock(name="extract", input={"body_count": 1, "summary": "ok"})],
                     stop_reason="tool_use",
                 )
             ]
@@ -337,9 +335,7 @@ class TestRefusalHandling:
             )
 
     def test_empty_content_raises_value_error(self) -> None:
-        client = _MockClient(
-            responses=[_MockMessage(content=[], stop_reason="end_turn")]
-        )
+        client = _MockClient(responses=[_MockMessage(content=[], stop_reason="end_turn")])
         adapter = _make_adapter(client)
         with pytest.raises(ValueError):
             adapter.parse_structured(
@@ -375,7 +371,9 @@ class TestApiKey:
         with pytest.raises(ValueError, match="api_key"):
             AnthropicAdapter(api_key="", sleep_fn=lambda _: None)
 
-    def test_non_empty_api_key_constructs_with_real_client_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_non_empty_api_key_constructs_with_real_client_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # Patch anthropic.Anthropic so we don't make a real client; just confirm
         # the constructor picks up the key when no `client=` injection is given.
         captured: dict[str, str] = {}

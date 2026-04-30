@@ -45,6 +45,18 @@ Ruff's `PLW0108` rule suggests inlining trivial lambdas like `lambda a: math.sqr
 
 References: `tests/path_discovery/test_discover_paths.py:test_value_error_skips_step`.
 
+## 2026-04-30 — [tooling] Pre-commit's ruff `--fix` strips inline `# noqa` directives across reformats — globalize the ignore (PR-04b)
+
+After PR-04 we hit `# noqa: PLC0415` and `# noqa: PLW0108` getting **silently stripped** by `ruff-format` and `ruff --fix` whenever the surrounding code reflows. This means inline noqa is fragile — every reformat that touches an adjacent line risks losing the marker. **Mitigation chosen**: when a rule fires for a *legitimate* pattern that we use repeatedly (lazy imports for optional deps, lambdas wrapping positional-only stdlib functions to satisfy `**kwargs` callers), promote the rule to the **global `.ruff.toml` `lint.ignore` list**. Both rules are stylistic preferences; their absence does not cause any real bug. Applied: `PLC0415` (in-function imports) and `PLW0108` (lambda may be unnecessary). Lesson: don't fight pre-commit auto-fixes with inline noqa for stylistic rules — globalize.
+
+References: `.ruff.toml`, `prototype_v3/llm_core/anthropic_adapter.py:75`, `prototype_v3/tests/path_discovery/test_discover_paths.py:309`.
+
+## 2026-04-30 — [testing] Architecture-guard tests use AST + filesystem walk, no module loading (PR-04b)
+
+The 3 import-graph guards walk `*.py` files via `pathlib.rglob`, parse each with `ast.parse`, and check `ast.Import` / `ast.ImportFrom` nodes against forbidden prefixes. They **do not import** any of the modules they audit — this is intentional, so the guard catches `if TYPE_CHECKING:` violations (which never execute) and works on stub files that may have intentionally broken runtime behaviour. The guard runs in ~0.15s on the full Phase 1 codebase (well under the 2.0s budget). Synthetic regression tests plant a temp file with a known violation, run the guard, and assert the violation is reported — confirms the guard mechanism actually catches violations rather than passing trivially because nobody imports anything (false-positive immunity).
+
+References: `prototype_v3/tests/architecture/test_import_graph.py` `_collect_imports`, `TestSyntheticRegressionGuard1Catches`.
+
 ## 2026-04-30 — [llm] Anthropic structured-output uses tool-use, not Pydantic-native parse (PR-04)
 
 Unlike OpenAI's `client.beta.chat.completions.parse(response_format=PydanticModel)`, Anthropic's SDK has no Pydantic-native structured output API. The canonical pattern is **tool-use as structured-output mechanism**: define a synthetic tool whose `input_schema = PydanticModel.model_json_schema()`, force `tool_choice={"type":"tool","name":...}`, then read `response.content[<i>].input` as a dict and validate with `PydanticModel.model_validate(input_dict)`. The `LLMAdapter` Protocol stays unchanged (`parse_structured(messages, response_format) → BaseModel`); the translation lives entirely inside the adapter. Round-trip is deterministic when the Pydantic schema fits within Anthropic's tool input_schema constraints (currently no nested-discriminator gotchas observed).

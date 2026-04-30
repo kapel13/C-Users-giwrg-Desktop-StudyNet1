@@ -38,6 +38,8 @@ ignore = [
     "RUF001",   # ambiguous unicode in strings — Greek physics docs use ↔, →, etc.
     "RUF002",   # ambiguous unicode in docstrings — math minus (−), Greek letters intentional
     "RUF003",   # ambiguous unicode in comments — same reason
+    "PLC0415",  # in-function imports — legitimate pattern (lazy heavy imports, conditional deps)
+    "PLW0108",  # "lambda may be unnecessary" — wrong when wrapping positional-only fns for **kwargs callers
 ]
 
 [lint.per-file-ignores]

@@ -72,7 +72,7 @@ class AnthropicAdapter:
         if client is None:
             # Lazy import so the test path with `client=` injection doesn't
             # require `anthropic` to be installed at test time.
-            import anthropic  # noqa: PLC0415
+            import anthropic
 
             client = anthropic.Anthropic(api_key=api_key)
         self._client = client
@@ -151,12 +151,13 @@ class AnthropicAdapter:
 
         content = getattr(response, "content", None) or []
         for block in content:
-            if getattr(block, "type", None) == "tool_use" and getattr(block, "name", None) == _EXTRACT_TOOL_NAME:
+            if (
+                getattr(block, "type", None) == "tool_use"
+                and getattr(block, "name", None) == _EXTRACT_TOOL_NAME
+            ):
                 tool_input = getattr(block, "input", None)
                 if not isinstance(tool_input, dict):
-                    raise ValueError(
-                        f"tool_use block missing 'input' dict (got {type(tool_input).__name__})"
-                    )
+                    raise ValueError(f"tool_use block missing 'input' dict (got {type(tool_input).__name__})")
                 return response_format.model_validate(tool_input)
 
         # No tool_use block found — surface the text content if any
@@ -170,9 +171,5 @@ class AnthropicAdapter:
     def _extract_text(response: Any) -> str:
         """Concatenate any text-block content from a response (for error messages)."""
         content = getattr(response, "content", None) or []
-        parts = [
-            getattr(block, "text", "")
-            for block in content
-            if getattr(block, "type", None) == "text"
-        ]
+        parts = [getattr(block, "text", "") for block in content if getattr(block, "type", None) == "text"]
         return " ".join(p for p in parts if p)
