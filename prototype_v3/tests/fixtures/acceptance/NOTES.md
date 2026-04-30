@@ -239,7 +239,7 @@ Exact form: `ds = −50/(5+√3) = −25·(5−√3)/11`. The `25·(5−√3)/11
 
 The v3 fix (per ARCHITECTURE.md Design Goal #4 and §RQ-11 row): rule families resolved **per segment** via `resolve_segment_rule_families()`, never globally. Each segment carries its own activated rule set; `no_friction` on segment 2 has zero effect on segment 1. The buggy `resolve_rule_families_from_segments()` is **not** ported to v3 (see ARCHITECTURE.md §`regime_rule_registry.py` end-of-section bullets, which explicitly mark `resolve_rule_families_from_segments()` as «not written»).
 
-**The regression-failure value**: if per-segment gating breaks, BFS returns `5.0` instead of `2.6458`. The pinned `expected_goal_value = 2.6457513110645907` with `tolerance = 0.001` produces a clean fail (`5.0 − 2.6458 = 2.3542 ≫ 0.001`). This is the canonical regression test for the bug.
+**The regression-failure value**: if per-segment gating breaks, BFS returns `5.0` instead of `2.6458`. The pinned `expected_goal_value = 2.6457513110645907` evaluated via `quantities_equal()` (per `ARCHITECTURE.md §IBD-4`, `rel_tol=1e-6`, `abs_tol=1e-9`) produces a clean fail — `5.0` differs from `2.6458` by ~89% relative, far exceeding both tolerances. This is the canonical regression test for the bug.
 
 **Initial conditions**:
 - `vx|start_0|b1 = 5`, `vy|start_0|b1 = 0` — body moves horizontally to the right. Both components are emitted to `known` per the cross-cutting rule (vertical-only OR horizontal launch emits both components).

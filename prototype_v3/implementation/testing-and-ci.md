@@ -166,10 +166,11 @@ Per-goal entry:
   "min_paths_per_strategy": {"kinematic": 1, "energy": 1},
   "must_contain_rule_families": ["energy.mechanical_conservation"],
   "must_not_contain_rule_families": ["rough_surface.constraint_normal_horizontal"],
-  "expected_goal_value": -24.494897427831779,
-  "tolerance": 0.001
+  "expected_goal_value": -24.494897427831779
 }
 ```
+
+> **No `tolerance` field.** Per `ARCHITECTURE.md §IBD-4` (numeric tolerance policy), comparison uses the global hybrid `quantities_equal(a, b)` helper from `shared_kernel/domain/numeric.py` — `math.isclose(rel_tol=1e-6, abs_tol=1e-9)`. The schema rejects unknown keys; older fixtures with a `tolerance` field fail Stage 1 validation. PR-24 acceptance enforces the cleanup.
 
 **Strategy buckets** (`§RQ-11`):
 - `kinematics.*` → `"kinematic"`
@@ -204,7 +205,7 @@ def test_acceptance(fixture_id: str, stub_llm: LLMAdapter):
         _assert_min_paths_per_strategy(tree, expectations["min_paths_per_strategy"])
         _assert_must_contain(tree, expectations["must_contain_rule_families"])
         _assert_must_not_contain(tree, expectations["must_not_contain_rule_families"])
-        _assert_goal_value(tree, expectations["expected_goal_value"], expectations.get("tolerance", 1e-3))
+        _assert_goal_value(tree, expectations["expected_goal_value"])  # uses quantities_equal per §IBD-4
 ```
 
 Three helper assertions live in `conftest.py`. Each prints diagnostic info on failure: the rule-family histogram of the actual tree, the min/max produced values, and the path count breakdown.
@@ -213,7 +214,9 @@ Three helper assertions live in `conftest.py`. Each prints diagnostic info on fa
 
 `test_acceptance.py` is parametrized over the StubLLMAdapter by default. A second marker `@pytest.mark.live` runs the same fixture set against the real `OpenAIAdapter` — gated by `pytest -m live` and an env var `STUDYNET_OPENAI_API_KEY`. This is **not run on CI**; it's a developer-local nightly. Its purpose is to detect prompt-quality regressions (the LLM stops emitting the right phase decomposition because the system prompt drifted), not architectural correctness.
 
-CI runs only the stub mode. Live mode runs are recorded in a `LIVE_RUNS.md` log committed alongside any prompt change; the log captures pass/fail and any auto-harvested corrections.
+CI runs only the stub mode for **per-PR** workflows. Live mode is covered by a **scheduled** weekly GitHub Action (`.github/workflows/live-mode-weekly.yml`) that runs every Sunday 03:00 UTC against a rotating 2-fixture subset (cost ~$1–5/week). The action is **dormant until M4** — gated by repo variable `LIVE_MODE_ACTIVE=true`, which is set when PR-19 ships the live ingestion smoke. Each run auto-commits a spot-check entry under `prototype_v3/implementation/reviews/spot-checks/live-mode-YYYY-MM-DD.md`, so prompt drift (R6) surfaces in the review log without relying on developer discipline.
+
+Manual `LIVE_RUNS.md` log is **deprecated** in favour of the auto-generated spot-check entries (single source of truth, grep-able).
 
 ---
 
@@ -317,7 +320,7 @@ Checks per fixture:
 4. **Goal-id bijection**: every `goals[*].goal_id` in `parsed_exercise.json` has exactly one matching key in `expected_paths.json`, and every key in `expected_paths.json` matches a `goal_id` (no orphans on either side).
 5. Every family ID appearing in `expected_paths.json[*].must_contain_rule_families` and `must_not_contain_rule_families` exists in `physics/domain/families.md`. Catches typos.
 6. `expected_goal_value` is finite (not `null`, not `NaN`, not `Infinity`).
-7. `tolerance > 0`.
+7. **No `tolerance` key present** — per §IBD-4, fixtures use the global `quantities_equal()` helper. A `tolerance` key in the JSON triggers a validation error: `tolerance_field_deprecated`. (PR-24 removes the field from all 8 fixtures before this rule activates.)
 8. Strategy bucket names in `min_paths_per_strategy` are within the allowed set (`kinematic`, `energy`, `newton`, `cross_body`).
 
 The script is also the entry point during fixture authoring: a developer hand-writing a new `expected_paths.json` runs it interactively to catch schema mistakes before pushing.

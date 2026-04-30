@@ -1,6 +1,6 @@
 # PR Details — prototype_v3
 
-> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 26 v3.0 PRs (PR-00 + PR-01..PR-25a) + the v3.x deferred PR-25b: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
+> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 27 v3.0 PRs (PR-00 + PR-01..PR-04b + PR-05..PR-14 + PR-15a + PR-15b + PR-16..PR-25a) + the v3.x deferred PR-25b: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
 >
 > **All ARCHITECTURE.md section names below refer to `prototype_v3/ARCHITECTURE.md` unless prefixed with `v2`.**
 
@@ -400,6 +400,7 @@ prototype_v3/subject_modules/physics/domain/
 - `tests/physics/test_events.py`: `event_constraints(APEX, "apex_1", 1, [...])` produces `vy|apex_1|b1 = 0`. `GROUND_IMPACT` produces 1 primary rule (`y=0`) + 1 fallback (signed-vy).
 - `tests/physics/test_derived_shortcuts.py`: forward direction only, no inverse rule emitted.
 - `free_fall_simple` fixture: with all rules from PR-07 + PR-08 + PR-12 wired up, BFS finds `vy|impact_1|b1 = -24.494…`.
+- **Proof-of-life integration smoke test** (`tests/physics/test_pr07_smoke.py`, ~10 LOC): take `kinematics_1d_const_accel_rules("p0", "p1", body=1)` (forward variant only), build a hand-crafted `SolverState` with the relevant `known` values, call `discover_paths(state, goal=<expected>, rules=...)` and assert `len(tree.paths) >= 1`. **No fixture infrastructure, no LLM, no full physics library.** Single rule generator + BFS engine integration. De-risks the BFS↔rule-generator contract before PR-08 piles on top. Caught failure here = wrong `RuleVariant` shape, wrong `compute_fn` kwargs convention, or wrong `QuantityRef.render()` consumption — all cheap to fix at PR-07, expensive at PR-12.
 
 **Dep**: PR-06.
 
@@ -751,7 +752,7 @@ prototype_v3/subject_modules/physics/ingestion/engine/
    - `no_friction.includes` extended with `energy.mechanical_conservation`
    - `inclined_plane.includes` covers gravity decomposition, perp axis, slope axis families; `excludes` covers flat-frame conflicts (`dynamics.weight_y`, `flat.fy_*`, `kinematics.{const_accel, uniform}` — flat-frame variants only)
 4. `resolve_segment_rule_families(segment_regimes)` returns `dict[(start, end), frozenset[str]]`. For each segment: union the `includes` of all its tags, then subtract the union of `excludes`. **No global excludes** — per-segment only (this is the v2-bug fix).
-5. **`_BOOTSTRAP_KEYWORD_TAGS`** — DF-2 bootstrap, ~20 entries from the document. Surface-level keywords used by `_precompute_correction_key(statement)` (which lives in PR-15's `prompt_builder.py` or a small helper in PR-19's `ingest_statement.py` — pick one, document the choice).
+5. **`_BOOTSTRAP_KEYWORD_TAGS`** — DF-2 bootstrap, ~20 entries from the document. Surface-level keywords used by `_precompute_correction_key(statement)` (which lives in PR-15a's `prompt_builder.py` or a small helper in PR-19's `ingest_statement.py` — pick one, document the choice).
 
 **Acceptance criteria**:
 - `tests/physics/test_regime_rule_registry.py`:
@@ -807,75 +808,129 @@ prototype_v3/subject_modules/physics/ingestion/engine/
 
 ---
 
-### PR-15 — `physics/ingestion/engine/prompt_builder.py` — system prompt + CoT + extraction
+### PR-15a — `prompt_builder.py` core: system prompt + 3 baseline examples + builders
 
-**Goal**: ship the LLM prompts. This is the largest ingestion PR — the system prompt encodes every Greek-curriculum convention.
+**Goal**: ship the static system prompt (~3K-4K tokens), the two builder functions, and **3 worked examples covering distinct physics regimes**: `free_fall_simple`, `projectile_45deg`, `inclined_smooth`. After PR-15a merges, `free_fall_simple` runs end-to-end via live LLM (smoke test). Retry feedback templates and the remaining 6 examples ship in PR-15b.
 
 **Files**:
 ```
 prototype_v3/subject_modules/physics/ingestion/engine/
-└── prompt_builder.py
+└── prompt_builder.py                  (~600 LOC: system prompt + 2 builders + 3 examples)
+prototype_v3/tests/golden/
+└── system_prompt.txt                  (snapshot for drift detection; PR-15b extends)
 ```
 
 **ARCHITECTURE.md anchors**:
-- §"prompt_builder.py" — full system prompt content, multi-goal extraction rules, force-index conventions, inclined-plane conventions, energy conventions, multi-body extraction
-- §RQ-15 — corrections injected at Step 1 (CoT), not Step 2
-- §RQ-16 — Stage 2 retry escalation (`structural_feedback` parameter on Step 1 re-run)
+- §"prompt_builder.py" — system prompt content (sections 1–7, excluding worked-example archetypes 4–9 which land in 15b)
+- §RQ-15 — corrections injection signature (mechanism in 15b)
+- §RQ-16 — retry parameter signatures (templates in 15b)
 
 **Key implementation notes**:
-1. **Two prompts**:
-   - `build_cot_prompt(statement_text, *, corrections, structural_feedback=None)` → list of message dicts for Step 1
-   - `build_extraction_prompt(statement_text, cot_reasoning, *, validation_feedback=None)` → list of message dicts for Step 2 (includes Step 1's CoT as assistant message)
-2. **System prompt** (~3K-4K tokens, cacheable):
-   - Greek terminology table (all canonical symbols, their Greek names, alias examples)
-   - Multi-goal extraction rules — α / β / γ / ... pattern, `id` regex, `extra_known` semantics
-   - Force-index convention — `F1`, `th_F1`, `fx1`, never bare `F`/`fx`
-   - Inclined plane — `phi` segment quantity, `vs`/`as`/`ds` slope frame, motion-direction tags, world-frame `dy`
-   - Energy / work — canonical symbols, Greek alias hints, scope rules (state vs segment), when to emit
-   - Multi-body — independent timelines, `InteractionSpec`, N3 pairs, `same_ax`/`same_as`/`same_phi` direct emission
-   - Phase naming — `<event>_<index>` convention; index per-body, resets at 0
-   - Static bodies — always 2 phases
-   - 9 worked examples (one per major archetype: free-fall, projectile, inclined smooth, inclined rough, multi-segment friction, two-body contact, encounter, multi-goal, energy)
-3. **Corrections injection** (RQ-15): at Step 1 only. Format:
+1. **Two prompts** with **full signatures shipped here, but feedback parameters accept-only-no-templates**:
+   - `build_cot_prompt(statement_text, *, corrections=(), structural_feedback=None)` — accepts the params; in 15a the `corrections` and `structural_feedback` arguments are accepted but rendered minimally (just inserted as plain user messages without rich formatting). Full RQ-15/16 template logic lands in 15b.
+   - `build_extraction_prompt(statement_text, cot_reasoning, *, validation_feedback=None)` — same: accepts param, minimal rendering in 15a, full template in 15b.
+2. **System prompt — sections 1–7 only** (~3K-3.5K tokens):
+   - Greek terminology table (canonical symbols + Greek names + alias examples)
+   - Multi-goal extraction rules (α/β/γ pattern, `id` regex, `extra_known` semantics)
+   - Force-index convention (`F1`, `th_F1`, `fx1`, never bare `F`/`fx`)
+   - Inclined-plane section (`phi` segment quantity, `vs`/`as`/`ds`, motion-direction tags, world-frame `dy`)
+   - Energy / work section (canonical symbols, scope rules, Greek aliases)
+   - Multi-body section (independent timelines, `InteractionSpec`, N3 pairs)
+   - Phase-naming + static-bodies conventions
+3. **3 worked examples** (one per major regime archetype, chosen for max coverage diversity):
+   - **`free_fall_simple`** — pure 1D kinematics + energy bridge (smoke fixture for M4)
+   - **`projectile_45deg`** — 2D kinematics + projectile_launch_decomposition + multi-goal
+   - **`inclined_smooth`** — slope-frame physics (`phi`, `vs`, `as`, `ds`) + perpendicular axis + path geometry bridge
+   These three exercise **all 4 strategy buckets** (kinematic / energy / newton / structural) and the three frames (1D, 2D, slope) — sufficient signal for the live smoke test.
+4. **Choreography** (final shape, 15a respects the same message-shape contract as 15b):
+   ```
+   build_cot_prompt(statement, *, corrections, structural_feedback=None) → messages =
+       [ {role: system, content: SYSTEM_PROMPT},
+         {role: user,   content: <corrections_block?>},        # only if corrections non-empty
+         {role: user,   content: <structural_feedback?>},      # only on attempt-3 retry (minimal in 15a)
+         {role: user,   content: f"Άσκηση:\n{statement}"} ]
+   build_extraction_prompt(statement, cot_reasoning, *, validation_feedback=None) → messages =
+       [ {role: system,    content: SYSTEM_PROMPT},
+         {role: user,      content: f"Άσκηση:\n{statement}"},
+         {role: assistant, content: cot_reasoning},
+         {role: user,      content: <validation_feedback?>} ]  # minimal in 15a, full template in 15b
+   ```
+5. **Token budget**: static prompt < 4K tokens after 3 examples. PR-15b adding 6 more examples must not breach 4K — implementer monitors with the tokenizer at each example add.
+6. **Golden file scaffold**: `tests/golden/system_prompt.txt` written once at PR-15a merge, exact bytes of the static prompt. PR-15b regenerates it with the additional 6 examples; any unintended drift on a future PR fails the golden test.
+
+**Acceptance criteria**:
+- `tests/ingestion/test_prompt_builder.py`:
+  - Build a CoT prompt without corrections → exactly 2 messages (system + user).
+  - Build with 2 corrections → exactly 3 messages (rendering minimal, just the corrections concatenated).
+  - Build extraction prompt → 3 messages (system + user + assistant CoT replay).
+  - System prompt token count < 3.5K (room for 15b additions).
+  - Golden file `tests/golden/system_prompt.txt` matches exact bytes.
+- **Live smoke (manual)**: `free_fall_simple` statement → live LLM Step 1 + Step 2 → valid `ParsedExercise` round-trips through Stage 2.
+- M4 milestone uses this PR's output as the smoke target.
+
+**Dep**: PR-13, PR-14.
+
+---
+
+### PR-15b — `prompt_builder.py` extension: 6 more examples + retry feedback templates (RQ-15/16 full)
+
+**Goal**: complete the prompt builder. Add the remaining 6 worked examples (`inclined_rough_up`, `multi_segment_friction`, `two_body_contact_flat`, `encounter_simple`, `multi_goal_simple`, plus an energy-only exercise) and replace the minimal feedback rendering from 15a with the full RQ-15 corrections template and RQ-16 structural/validation feedback templates.
+
+**Files**:
+```
+prototype_v3/subject_modules/physics/ingestion/engine/
+└── prompt_builder.py                  (~600 LOC additions: 6 examples + 3 template renderers)
+prototype_v3/tests/golden/
+└── system_prompt.txt                  (regenerated to include 6 extra examples)
+```
+
+**ARCHITECTURE.md anchors**:
+- §"prompt_builder.py" — full worked-example set (archetypes 4–9)
+- §RQ-15 — corrections injection: full Greek format, top-3 by Jaccard, omit-if-empty
+- §RQ-16 — Stage 2 retry escalation: `validation_feedback` (Step 2 attempt 2) + `structural_feedback` (Step 1 attempt 3)
+
+**Key implementation notes**:
+1. **6 additional worked examples** (in this order — each adds an independent capability the LLM must demonstrate):
+   - `inclined_rough_up` — slope frame + motion-direction tags + signed friction
+   - `multi_segment_friction` — multi-segment timeline + per-segment regime gating
+   - `two_body_contact_flat` — N3 pairs + same_ax + composite-system Newton
+   - `encounter_simple` — InteractionSpec → RelationSpec mapping + same_dt
+   - `multi_goal_simple` — multi-goal extraction (3 goals, 2 with extra_known)
+   - **Energy-only archetype** — exercise where the goal is reachable only via mechanical conservation (no kinematic alternative)
+2. **Corrections injection — full template** (RQ-15):
    ```
    Διορθώσεις για παρόμοια προβλήματα:
    1. <statement excerpt> — λάθος: <wrong_output_excerpt>; σωστό: <correct_output_excerpt>
-   ...
+   2. ...
    ```
-   Top-3 by key overlap. If 0 matches → omit the message entirely.
-4. **`structural_feedback`** (RQ-16): on attempt 3, the Step 1 prompt prepends a feedback bullet list of Stage 2 errors from attempts 1 and 2.
-5. **`validation_feedback`** (RQ-16): on attempt 2, the Step 2 prompt appends:
+   Top-3 by `confidence * jaccard_similarity` (per `correction_store.query_by_text`). If 0 matches → omit the user message entirely (prompt has 2 messages instead of 3).
+3. **`validation_feedback` template** (RQ-16, attempt 2 — Step 2 only):
    ```
    Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:
    - [<code>] <field>: <message>
      Suggested: <suggestion>
    Διόρθωσέ τα και ξανα-εξάγαγε.
    ```
-6. **Token budget awareness** — keep static prompt under 4K tokens. Examples are part of the static prompt.
-7. **Choreography sketch** (the two builders' message shapes — drives test introspection in PR-19):
+4. **`structural_feedback` template** (RQ-16, attempt 3 — Step 1 re-run):
    ```
-   build_cot_prompt(statement, *, corrections, structural_feedback=None) → messages =
-       [ {role: system, content: SYSTEM_PROMPT},
-         {role: user,   content: <corrections_block?>},        # only if corrections non-empty
-         {role: user,   content: <structural_feedback?>},      # only on attempt-3 retry
-         {role: user,   content: f"Άσκηση:\n{statement}"} ]
-   build_extraction_prompt(statement, cot_reasoning, *, validation_feedback=None) → messages =
-       [ {role: system,    content: SYSTEM_PROMPT},
-         {role: user,      content: f"Άσκηση:\n{statement}"},
-         {role: assistant, content: cot_reasoning},            # ← Step-1 CoT replayed verbatim
-         {role: user,      content: <validation_feedback?>} ]  # only on attempt-2 retry
+   Σε προηγούμενες προσπάθειες, η εξαγωγή απέτυχε δομικά. Σφάλματα:
+   - [<code>] <field>: <message>
+   Επανεξέτασε τη συλλογιστική σου από την αρχή και δώσε καθαρή ανάλυση body/phase/regime/known/goals.
    ```
-   The `assistant`-role replay of Step 1 is the introspection signal used by `RetryingStubLLMAdapter` to distinguish CoT from extraction calls (see PR-19 acceptance).
+5. **Token budget enforcement**: with all 9 examples shipped, system prompt must remain < 4K tokens. CI test asserts via tokenizer.
+6. **Golden file regeneration**: `tests/golden/system_prompt.txt` regenerated to include all 9 examples. Any unintended future drift fails the golden test (R6 mitigation lives here).
 
 **Acceptance criteria**:
 - `tests/ingestion/test_prompt_builder.py`:
-  - Build a CoT prompt without corrections → exactly 2 messages (system + user).
-  - Build with 2 corrections → exactly 3 messages (system + corrections + user).
-  - Build with `structural_feedback=...` → exactly 3 or 4 messages with feedback present.
-  - Build extraction prompt: includes the CoT as an assistant message.
-- `tests/ingestion/test_live_llm_ingestion.py` (if real LLM key available, marked optional): one of the acceptance fixtures' `statement.txt` produces a parseable `ParsedExercise`.
+  - 9 worked examples present in system prompt (count via marker tokens).
+  - Build with 2 corrections → exactly 3 messages, rendered with the **full Greek template** above (not the 15a minimal version).
+  - Build with `structural_feedback=[...]` → 3 or 4 messages, contains the full Greek template.
+  - Build extraction prompt with `validation_feedback=[...]` → 4 messages, contains the full Greek template.
+  - System prompt total token count < 4K (asserted via tokenizer).
+  - Golden file matches exact bytes (regression guard).
+- **Live regression set**: each of the 6 newly-added archetypes runs successfully through live mode at least once before merge (developer-local; logged in PR description).
 
-**Dep**: PR-13, PR-14.
+**Dep**: PR-15a.
 
 ---
 
@@ -1102,7 +1157,7 @@ prototype_v3/subject_modules/physics/ingestion/application/use_cases/
   - **Cached mode**: no LLM calls; valid payload → success; invalid payload → error.
   - **Auto-harvest dedup**: success-after-retry on the SAME `(statement, wrong, correct)` triple twice → only 1 entry in `correction_store.all_entries()`.
 
-**Dep**: PR-15, PR-16, PR-17.
+**Dep**: PR-15b (full RQ-15/16 templates), PR-16, PR-17.
 
 ---
 

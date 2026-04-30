@@ -15,7 +15,6 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": -24.494897427831779,
-    "tolerance": 0.001
+    "expected_goal_value": -24.49489742783178
   }
 }

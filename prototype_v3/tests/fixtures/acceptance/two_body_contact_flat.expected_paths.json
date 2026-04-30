@@ -13,8 +13,7 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": 4.0,
-    "tolerance": 0.001
+    "expected_goal_value": 4.0
   },
   "beta": {
     "min_paths_per_strategy": {
@@ -34,7 +33,6 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": 8.0,
-    "tolerance": 0.001
+    "expected_goal_value": 8.0
   }
 }

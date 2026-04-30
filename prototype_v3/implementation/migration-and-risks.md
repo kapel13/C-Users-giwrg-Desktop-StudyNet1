@@ -73,7 +73,7 @@ Top-level package structure. v2's monolithic ingestion + student stack splits in
 | `prototype_v2.subject_modules.physics.engine.*` | `prototype_v3.subject_modules.physics.engine.*` | **Reserved** (student-side, out of scope) | — |
 | `prototype_v2.llm_ingestion.engine.regime_rule_registry` | `prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry` | **Rewrite** (per-segment resolution, KNOWN_REGIME_TAGS, TAG_RULE_EFFECTS, DF-2 bootstrap) | PR-13 |
 | `prototype_v2.llm_ingestion.engine.scoped_quantity_builder` | `prototype_v3.subject_modules.physics.ingestion.engine.scoped_quantity_builder` | **Rewrite** (three-tier canonicalization: CANONICAL_SET / SAFE_ALIASES / AMBIGUOUS_FORBIDDEN, scope binding) | PR-14 |
-| `prototype_v2.llm_ingestion.engine.prompt_builder` | `prototype_v3.subject_modules.physics.ingestion.engine.prompt_builder` | **Rewrite** (two-step CoT+structured, multi-goal, RQ-15 corrections at Step 1, RQ-16 retry tiers) | PR-15 |
+| `prototype_v2.llm_ingestion.engine.prompt_builder` | `prototype_v3.subject_modules.physics.ingestion.engine.prompt_builder` | **Rewrite** (two-step CoT+structured, multi-goal, RQ-15 corrections at Step 1, RQ-16 retry tiers) | PR-15a (core+3 examples) / PR-15b (6 more examples + full feedback templates) |
 | `prototype_v2.llm_ingestion.engine.mappers` | `prototype_v3.subject_modules.physics.ingestion.engine.mappers` | **Rewrite** (InteractionSpec → RelationSpec, collision silent-drop per OQ-2) | PR-16 |
 | `prototype_v2.llm_ingestion.engine.response_parser` | `prototype_v3.subject_modules.physics.ingestion.engine.response_parser` | **Port** (LLM JSON envelope → Pydantic, malformed recovery) | PR-16 |
 | `prototype_v2.llm_ingestion.correction_store` | `prototype_v3.subject_modules.physics.ingestion.correction_store` | **Rewrite** (wraps generic `llm_core.correction_store`; `corrections.json` starts empty) | PR-17 |
@@ -186,7 +186,7 @@ New field. Already in v3's `PathTree` dataclass (line 463 of ARCHITECTURE.md). R
 
 ### 4.5 `events.py` event roster
 
-Only `APEX`, `GROUND_IMPACT`, `SAME_LEVEL` exist in v3. v2's `HORIZ_LAUNCH`, `FREE_FALL_DROP`, and any others are removed. Any v2 LLM prompt that mentions these events is wrong for v3 — the v3 prompt is rewritten from scratch (PR-15).
+Only `APEX`, `GROUND_IMPACT`, `SAME_LEVEL` exist in v3. v2's `HORIZ_LAUNCH`, `FREE_FALL_DROP`, and any others are removed. Any v2 LLM prompt that mentions these events is wrong for v3 — the v3 prompt is rewritten from scratch (PR-15a).
 
 ### 4.6 Family naming changes
 
@@ -299,7 +299,7 @@ Eight risks ranked by P(occurrence) × cost-if-it-occurs. Each has a mitigation 
 
 **Risk**: a "small clarification" edit to `prompt_builder.py` changes Step 2 LLM behavior such that the LLM now extracts a different (still-Stage-2-valid) `ParsedExercise` for one of the acceptance fixtures. Stub-mode CI stays green (the stub returns the canned fixture); live-mode regresses silently.
 
-**Mitigation**: golden-file test of the system prompt (`tests/golden/system_prompt.txt` referenced from `test_prompt_builder.py`, PR-15). Any prompt edit must update the golden file in the same PR — review forces the editor to confirm intent.
+**Mitigation**: golden-file test of the system prompt (`tests/golden/system_prompt.txt` scaffolded in PR-15a, regenerated in PR-15b, both referenced from `test_prompt_builder.py`). Any prompt edit must update the golden file in the same PR — review forces the editor to confirm intent. Plus the weekly scheduled live-mode workflow (`.github/workflows/live-mode-weekly.yml`) runs against real LLM and auto-logs results to `reviews/spot-checks/` for early drift detection.
 
 **Early warning**: live-mode nightly run (manual, see TESTING_AND_CI §3.4). Failure on a previously-passing fixture is a high-priority signal.
 

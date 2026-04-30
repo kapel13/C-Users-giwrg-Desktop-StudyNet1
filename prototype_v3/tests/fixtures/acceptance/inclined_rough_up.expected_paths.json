@@ -20,7 +20,6 @@
       "energy.gravity_conservation",
       "energy.mechanical_conservation"
     ],
-    "expected_goal_value": -7.427157255525279,
-    "tolerance": 0.001
+    "expected_goal_value": -7.427157255525279
   }
 }

@@ -1,0 +1,108 @@
+# Weekly live-mode regression — catches LLM prompt drift early.
+#
+# Runs every Sunday at 03:00 UTC against the real OpenAI API on a small
+# rotating subset of acceptance fixtures (cost ~$1–5/week). Writes the
+# outcome to reviews/spot-checks/live-mode-YYYY-MM-DD.md so prompt
+# regressions surface in the review log automatically rather than
+# relying on developer discipline to run nightly.
+#
+# Activated from end-of-Phase-3 (M4 milestone). Until then this workflow
+# is dormant — the schedule still ticks but the test suite skips with
+# "live mode infrastructure not yet shipped" because the prompt builder
+# doesn't exist.
+#
+# References:
+#   - implementation-instructions.md §5.4 (spot-checks)
+#   - testing-and-ci.md §3.4 (live-mode opt-in)
+#   - migration-and-risks.md R6 (prompt drift mitigation)
+
+name: live-mode-weekly
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"   # Sunday 03:00 UTC
+  workflow_dispatch: {}    # allow manual runs from the Actions tab
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Skip until M4 is reached. Set this to `false` once PR-19 (live
+    # ingestion smoke) has merged. Until then the job exits 0 without
+    # spending OpenAI credits.
+    if: ${{ vars.LIVE_MODE_ACTIVE == 'true' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: pip install -e .[dev]
+
+      - name: Run live-mode smoke (rotating fixture subset)
+        id: live
+        env:
+          STUDYNET_OPENAI_API_KEY: ${{ secrets.STUDYNET_OPENAI_API_KEY }}
+          LLM_SEED: "42"
+        run: |
+          # Rotate through 2 fixtures per week to stay within budget.
+          # Week parity picks the subset:
+          #   - even ISO week: free_fall_simple + inclined_smooth
+          #   - odd  ISO week: projectile_45deg + multi_segment_friction
+          WEEK=$(date -u +%V)
+          if [ $((WEEK % 2)) -eq 0 ]; then
+            FIXTURES="free_fall_simple inclined_smooth"
+          else
+            FIXTURES="projectile_45deg multi_segment_friction"
+          fi
+          echo "fixtures=$FIXTURES" >> "$GITHUB_OUTPUT"
+          pytest -m live -q \
+            --rootdir=prototype_v3 \
+            -k "$(echo $FIXTURES | sed 's/ / or /g')" \
+            --tb=short 2>&1 | tee live-output.txt
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Append spot-check log entry
+        if: always()
+        run: |
+          DATE=$(date -u +%Y-%m-%d)
+          OUT="prototype_v3/implementation/reviews/spot-checks/live-mode-${DATE}.md"
+          mkdir -p "$(dirname "$OUT")"
+          cat > "$OUT" <<EOF
+          ---
+          trigger: weekly_scheduled
+          date: ${DATE}
+          fixtures: ${{ steps.live.outputs.fixtures }}
+          outcome: $([ "${{ steps.live.outputs.exit_code }}" = "0" ] && echo "pass" || echo "fail")
+          ---
+
+          # Live-mode weekly run — ${DATE}
+
+          Automated by \`.github/workflows/live-mode-weekly.yml\`.
+
+          **Fixtures tested:** ${{ steps.live.outputs.fixtures }}
+          **Exit code:** ${{ steps.live.outputs.exit_code }}
+
+          ## Output (truncated to last 80 lines)
+
+          \`\`\`
+          $(tail -n 80 live-output.txt)
+          \`\`\`
+
+          ## Action items
+
+          $([ "${{ steps.live.outputs.exit_code }}" = "0" ] && echo "- None — clean run." || echo "- Investigate: prompt drift (R6), schema rejection (R9), or LLM model/seed issue (R10).")
+          EOF
+
+      - name: Commit & push spot-check entry
+        if: always()
+        run: |
+          git config user.name "live-mode-bot"
+          git config user.email "live-mode-bot@users.noreply.github.com"
+          git add prototype_v3/implementation/reviews/spot-checks/live-mode-*.md
+          git diff --cached --quiet || git commit -m "Live-mode weekly run $(date -u +%Y-%m-%d)"
+          git push

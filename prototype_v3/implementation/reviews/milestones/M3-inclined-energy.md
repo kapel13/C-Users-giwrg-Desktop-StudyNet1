@@ -36,6 +36,12 @@ prs_included: PR-09, PR-10, PR-11, PR-12
 - **If ratio > 0.7 → discuss**: raise cap to 500, OR investigate rule library branching
 - **If ratio ≤ 0.7 → cap is healthy**, no action
 
+## R9 early-warning check (Pydantic schema bloat)
+
+- Measured `len(json.dumps(ParsedExercise.model_json_schema()))` at this point: TBD bytes
+- **If > 25 KB** (close to OpenAI's 30 KB cap) → R9 mitigation triggers BEFORE PR-15a: schema refactor (factor out optional/repeated nested models, drop default values from schema, etc.). The full live-mode confirmation lives at M4, but catching the size problem here is much cheaper than catching it post-PR-15a/15b when ~1200 LOC of prompt depend on the schema shape.
+- **If ≤ 25 KB** → continue to Phase 3 normally; M4 will confirm runtime acceptance.
+
 ## Plan feasibility re-check
 
 - Phase 3 estimate: 3 weeks

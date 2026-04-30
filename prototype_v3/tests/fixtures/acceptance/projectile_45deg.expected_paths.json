@@ -12,8 +12,7 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": 40.0,
-    "tolerance": 0.001
+    "expected_goal_value": 40.0
   },
   "beta": {
     "min_paths_per_strategy": {
@@ -28,8 +27,7 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": 2.8284271247461903,
-    "tolerance": 0.001
+    "expected_goal_value": 2.8284271247461903
   },
   "gamma": {
     "min_paths_per_strategy": {
@@ -49,7 +47,6 @@
       "rough_surface.constraint_horizontal_net_force",
       "energy.gravity_conservation"
     ],
-    "expected_goal_value": 10.0,
-    "tolerance": 0.001
+    "expected_goal_value": 10.0
   }
 }

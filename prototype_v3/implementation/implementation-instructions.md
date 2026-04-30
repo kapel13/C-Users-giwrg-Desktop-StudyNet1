@@ -99,7 +99,8 @@ Estimates παρακάτω είναι **per-PR effort για έναν senior Pyt
 |---|---|---|
 | PR-13 | 2 days | regime_rule_registry + ΑΠΑΡΑΙΤΗΤΟ `_PLACEHOLDER_REGIME_TAGS` cleanup |
 | PR-14 | 2 days | scoped_quantity_builder |
-| PR-15 | 5 days | prompt_builder — Greek system prompt + 9 worked examples |
+| PR-15a | 3 days | prompt_builder core — system prompt + 3 baseline examples (free_fall, projectile_45deg, inclined_smooth) + builder shells |
+| PR-15b | 2 days | prompt_builder extension — 6 more examples + RQ-15/16 full feedback templates |
 | PR-16 | 2 days | mappers + response_parser |
 | PR-17 | 3 days | physics correction_store — capacity cap, confidence reinforce/decay |
 
@@ -244,7 +245,7 @@ grep -L "status: complete" prototype_v3/implementation/reviews/milestones/M<N>-*
 - Single-engineer setup → self-review με checklist + external assist (AI / pair partner) για το spec adherence.
 - Two-engineer setup → cross-review (Engineer A reviews B, vice versa). Ποτέ self-merge.
 
-**Διάρκεια:** 30–60 min ανάλογα μέγεθος PR. PR-15 (1200 LOC) μπορεί να φτάσει 2 ώρες.
+**Διάρκεια:** 30–60 min ανάλογα μέγεθος PR. PR-15a/15b (~600 LOC each) ~45 min.
 
 **Checklist:** §6.1 PR review template.
 
@@ -471,7 +472,7 @@ Weekly check-ins **dropped** για το δικό μας solo + AI workflow. Blo
 | Red flag | Trigger | Action |
 |---|---|---|
 | **Calibration regression** | `max_paths=200` αποδεικνύεται λάθος στο PR-24 | Revisit RQ-8; raise cap **OR** tighten rule library; document |
-| **PR overshoot >50% LOC** | π.χ. PR-15 estimate 1200, actual 2000+ | Σπάει σε υπο-PRs (PR-15a, PR-15b) με σαφή handover |
+| **PR overshoot >50% LOC** | π.χ. PR-15a/15b estimate 600, actual 1000+ | Σπάει σε υπο-PRs με σαφή handover (precedent: PR-15 split into 15a/15b) |
 | **Acceptance gameable** | Test «περνάει μετά από αλλαγές στο test» | Test είναι λάθος, ΟΧΙ ο κώδικας. Επιστροφή στο spec |
 | **Architecture drift** | CI guard σπάει | Εξέταζε το ARCHITECTURE.md, **μην** σιωπηλοποιείς guard |
 | **Live LLM flakiness** | 3+ live runs σε σειρά αποτυγχάνουν χωρίς prompt change | Πριν προχωρήσεις στο M5: έλεγξε seed, model version, OpenAI status |
@@ -487,11 +488,11 @@ Weekly check-ins **dropped** για το δικό μας solo + AI workflow. Blo
 
 **Two engineers:** 8–10 weeks.
 - **Engineer A** (critical path): PR-00 → PR-01 → PR-07 → PR-08 → PR-09 → PR-10 → PR-12 → PR-19 → PR-20 → PR-22 → PR-24.
-- **Engineer B** (off-path): PR-04 → PR-13 → PR-14 → PR-15 → PR-16 → PR-17 → PR-25a.
+- **Engineer B** (off-path): PR-04 → PR-13 → PR-14 → PR-15a → PR-15b → PR-16 → PR-17 → PR-25a.
 - Cross-review (A reviews B's PRs, vice versa). Ποτέ self-merge.
 - Συγχρονισμός σε **M3** και **M5** milestones (mandatory check-ins).
 
-**Three+ engineers:** **ΟΧΙ** για v3.0. Παράγουν merge conflicts στο `prompt_builder.py` (PR-15) και διπλή δουλειά στο `families.md` skeleton. Critical path δεν παραλληλίζεται περαιτέρω.
+**Three+ engineers:** **ΟΧΙ** για v3.0. Παράγουν merge conflicts στο `prompt_builder.py` (PR-15a/15b) και διπλή δουλειά στο `families.md` skeleton. Critical path δεν παραλληλίζεται περαιτέρω.
 
 ---
 

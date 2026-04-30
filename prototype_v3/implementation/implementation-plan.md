@@ -62,7 +62,7 @@ The job is to fill the v3 skeleton with real code that satisfies the architectur
 | 5 | **Two-step LLM** — Step 1 CoT + Step 2 structured extraction; corrections injected at Step 1 | `physics/ingestion/` |
 | 6 | **`|` separator in `QuantityRef.render()`** — breaking change; semantic phase names (`launch_0`, `apex_1`) need disambiguation | every persisted artifact |
 
-The work splits into **7 phases / 27 PR slots** (PR-00 + 25 v3.0 PRs with PR-25 split into PR-25a structural skeleton in v3.0 and PR-25b deferred Greek content as a v3.x prerequisite). Each PR is independently reviewable and ships with green CI.
+The work splits into **7 phases / 28 PR slots** (PR-00 + 26 v3.0 PRs with PR-15 split into 15a/15b for risk distribution and PR-25 split into 25a structural skeleton in v3.0 + 25b deferred Greek content as a v3.x prerequisite). Each PR is independently reviewable and ships with green CI.
 
 ---
 
@@ -143,11 +143,12 @@ A phase is closed only when **both** the per-PR Definitions of Done (§5) hold f
 | PR-12 | `physics/domain/skill_rules.py` — `rules_for_body` + `all_rules_for_exercise` + IBD-2 cases | 2 | PR-07..PR-11 | ~450 | §"skill_rules.py"; §IBD-2; §RQ-9, RQ-10 |
 | PR-13 | `physics/ingestion/engine/regime_rule_registry.py` — TAG_RULE_EFFECTS, resolve_segment_rule_families | 3 | PR-07..PR-11 | ~300 | §"regime_rule_registry.py"; §DF-2 (bootstrap map) |
 | PR-14 | `physics/ingestion/engine/scoped_quantity_builder.py` — three-tier canonicalization | 3 | PR-05 | ~300 | §"scoped_quantity_builder.py — v3 changes"; §"Canonicalization policy (C5)" |
-| PR-15 | `physics/ingestion/engine/prompt_builder.py` — system prompt + CoT + extraction | 3 | PR-13, PR-14 | ~1200 | §"prompt_builder.py"; §RQ-15; §RQ-16 |
+| PR-15a | `prompt_builder.py` core — system prompt + 3 baseline examples + builder shells | 3 | PR-13, PR-14 | ~600 | §"prompt_builder.py"; §RQ-15 (signature only); §RQ-16 (signature only) |
+| PR-15b | `prompt_builder.py` extension — 6 more examples + RQ-15/16 full templates | 3 | PR-15a | ~600 | §"prompt_builder.py"; §RQ-15; §RQ-16 |
 | PR-16 | `physics/ingestion/engine/{mappers,response_parser}.py` — InteractionSpec→RelationSpec | 3 | PR-05, PR-14 | ~250 | §"mappers.py"; §"response_parser.py"; §OQ-2 (collision) |
 | PR-17 | `physics/ingestion/correction_store.py` + `corrections.json` — physics wrapper | 3 | PR-04 | ~200 | §"correction_store.py" (under physics/ingestion); §OD-4; §DF-3 |
 | PR-18 | `path_discovery/application/use_cases/generate_path_trees.py` + DTOs | 4 | PR-03, PR-12 | ~150 | §RQ-7 |
-| PR-19 | `physics/ingestion/application/use_cases/ingest_statement.py` — two-step + retry + harvest | 4 | PR-15, PR-16, PR-17 | ~300 | §"ingest_statement use case"; §RQ-16 |
+| PR-19 | `physics/ingestion/application/use_cases/ingest_statement.py` — two-step + retry + harvest | 4 | PR-15b, PR-16, PR-17 | ~300 | §"ingest_statement use case"; §RQ-16 |
 | PR-20 | `physics/ingestion/application/use_cases/generate_paths_from_{,live_}statement.py` + DTOs | 4 | PR-18, PR-19 | ~350 | §"Application layer — ingestion orchestrators" |
 | PR-21 | `bootstrap/{settings,container}.py` — BootstrapSettings + provider matching | 5 | PR-04, PR-19 | ~120 | §RQ-8 |
 | PR-22 | `interfaces/cli/*` + `interfaces/streamlit/app.py` | 5 | PR-20, PR-21 | ~250 | §"interfaces" (implicit via v2 ports) |
@@ -180,7 +181,7 @@ PR-01 (shared_kernel) ──┬──► PR-02 (path_discovery domain) ──┐
                                                                                                         ▼
 PR-04 (llm_core) ──► PR-17 (corrections) ──┐                                                      PR-11 (encounter, interaction)
                                             │                                                            │
-PR-13 (regime registry) ──► PR-15 (prompt) ─┼──► PR-19 (ingest_statement) ──► PR-20 (orchestrators) ──► PR-12 (skill_rules)
+PR-13 (regime registry) ──► PR-15a (prompt core) ──► PR-15b (prompt full) ──► PR-19 (ingest_statement) ──► PR-20 (orchestrators) ──► PR-12 (skill_rules)
 PR-16 (mappers)         ────────────────────┘                                       │                    │
                                                                                     ▼                    │
                                                                             PR-18 (generate_path_trees) ─┘

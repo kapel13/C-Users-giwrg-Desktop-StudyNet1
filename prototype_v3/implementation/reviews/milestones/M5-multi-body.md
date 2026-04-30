@@ -30,6 +30,13 @@ prs_included: PR-20
 - [ ] Stage 3 emits no warnings on either fixture (no `collision_out_of_scope_v3` triggered)
 - [ ] `RelationSpec` round-trip validation passes for `same_ax`/`same_as`/`same_phi`
 
+## TDD discipline calibration (PR-24 size signal)
+
+- Estimate **remaining** test LOC needed for PR-24 (integration glue + edge cases): TBD
+- **If > 1500 LOC remaining** → calibration warning: earlier PRs slacked-off TDD and tests piled up. Action: spend 1 day reviewing PR-05..PR-20 test coverage; if any module is < 80% covered for its scope, file a remediation sub-PR before PR-24 opens.
+- **If ≤ 1500 LOC remaining** → TDD discipline held; PR-24 stays at its estimated 5-day scope.
+- This is a **soft signal**, not a hard block. Goal: catch test-debt accumulation early enough that PR-24 doesn't balloon to 8+ days.
+
 ## Plan feasibility re-check
 
 - Phase 5 estimate: 2.5 weeks

@@ -4,7 +4,7 @@ date: TBD
 reviewers: []
 outcome: TBD
 phase_closing: Phase 3 — Ingestion pipeline
-prs_included: PR-13, PR-14, PR-15, PR-16, PR-17, PR-18, PR-19
+prs_included: PR-13, PR-14, PR-15a, PR-15b, PR-16, PR-17, PR-18, PR-19
 ---
 
 # Milestone M4 — Live ingestion — Review
@@ -27,6 +27,7 @@ prs_included: PR-13, PR-14, PR-15, PR-16, PR-17, PR-18, PR-19
 - [ ] Auto-harvest dedup + capacity cap + confidence reinforce/decay tested
 - [ ] System prompt under 4K tokens (verify via tokenizer)
 - [ ] Live-mode test passes deterministically with `LLM_SEED=42`
+- [ ] **R9 (Pydantic schema bloat) confirmed in live call**: `len(json.dumps(ParsedExercise.model_json_schema())) < 30 KB` measured at PR-05 AND the OpenAI structured-outputs API accepts the schema without rejection or truncation in the actual `free_fall_simple` smoke run. PR-05 acceptance enforced this at design time; this checks runtime behaviour. If the schema comes back rejected → R9 mitigation kicks in immediately (refactor before PR-15b lands)
 
 ## Live LLM cost tracking
 
