@@ -409,7 +409,7 @@ When a CI run fails, the order of investigation matches the order of likelihood,
 | `test_acceptance.py::<fixture>` fails on `must_not_contain_rule_families` | A v2 shortcut leaked back in — search the codebase for the family ID, it's almost always in a generator that wasn't ported with the `excludes` filter applied | `MIGRATION_AND_RISKS.md §"Discard list"` |
 | `test_acceptance.py::<fixture>` fails on `expected_goal_value` | Sign convention or unit mismatch. Run with `--diagnostic-report` flag (PR-22 CLI) to dump the path with its `produced_value` chain | `ARCHITECTURE.md §"v2 Reference Notes — projectile_launch_pair_laws"` |
 | `test_variant_id_stability.py` fails | Set/dict iteration in a generator, or `id()` in a hash | `PR_DETAILS.md` PR-01 (RuleVariant fingerprint) |
-| `test_families_md.py` fails | Either undocumented family in code OR documented family with no fixture using it | `PR_DETAILS.md` PR-25 |
+| `test_families_md.py` fails | Either undocumented family in code OR documented family with no fixture using it | `PR_DETAILS.md` PR-25a (structural) / PR-25b (content gate, v3.x) |
 | Live mode (`pytest -m live`) regression but stub mode green | Prompt drift — Step 2 LLM produced a different `ParsedExercise` than the fixture. Diff the outputs; either the prompt regressed or the fixture is now obsolete | `ARCHITECTURE.md §RQ-15, §RQ-16` |
 | `test_ingest_statement.py::test_stage_2_retry_auto_harvest` fails but other ingestion tests pass | Auto-harvest hook order — Stage 2 retry succeeded but `correction_store.harvest()` not called, or called with wrong stage tag | `ARCHITECTURE.md §"correction_store.harvest"` |
 

@@ -2590,6 +2590,28 @@ class CorrectionExample:
 
 **Auto-harvest policy**: only successful retries harvest. If all retries fail, nothing is stored (the case is a genuine extraction failure, not a correction-worthy pattern). Manual review of auto-harvested entries is expected before they are treated as first-class corrections — they are tagged `source="auto_harvest"` so a reviewer can filter.
 
+**Auto-harvest data quality controls** — three guards prevent the store from drifting into a poison source:
+
+1. **Capacity cap with LRU eviction**: `MAX_CORRECTIONS = 500` per `corrections.json`. When `len(corrections) >= 500` and a new auto-harvest entry arrives, the oldest `auto_harvest` entry (by `harvested_at`) is evicted; `manual` entries are never auto-evicted. The cap protects against unbounded JSON growth (a runaway retry loop would otherwise dump hundreds of near-duplicate corrections).
+
+2. **Confidence scoring**: each `CorrectionExample` carries a `confidence: float` field, default `1.0` for `manual` and `0.6` for `auto_harvest`. When a new auto-harvest entry arrives whose lookup key collides with an existing entry but whose `correct_output` **disagrees**, both entries' confidence is multiplied by `0.5`. When they **agree** (same `correct_output` for the same key), the existing entry's confidence is bumped toward `1.0` via `confidence = 1 - 0.5 * (1 - confidence)`. Result: contradictory auto-harvests decay; reinforced ones strengthen.
+
+3. **Confidence-weighted retrieval**: `query_by_text` ranks by `confidence * jaccard_similarity` (not raw Jaccard); `query` exact-match returns entries sorted by `confidence` descending. Top-3 cap at injection time. An entry whose confidence falls below `0.2` is excluded from retrieval (kept in the file for audit but treated as inert).
+
+Schema additions to `CorrectionExample`:
+
+```python
+@dataclass(frozen=True)
+class CorrectionExample:
+    # ... existing fields ...
+    confidence: float = 1.0               # NEW — drives retrieval ranking
+    harvested_at: str | None = None       # NEW — ISO 8601, used for LRU eviction
+```
+
+Schema additions to `corrections.json` per entry: `"confidence": 0.6`, `"harvested_at": "2026-04-30T..."`. Entries from PR-17 ship with `schema_version: 1` already supporting these fields (no migration); the version-bump path remains DF-3.
+
+**Manual-review queue is deferred to v3.x.** A `corrections.pending.json` file with a teacher-promotion workflow was considered but adds UI overhead without clear v3.0 value — the confidence-decay mechanism above provides organic protection. If real-world data shows the decay is insufficient (e.g. a tight cluster of mutually-reinforcing wrong corrections), the v3.x manual-review queue layers on top of this contract without breaking it.
+
 **Persistence ordering**: writes are atomic (write to `corrections.json.tmp`, `os.replace`). The file is UTF-8, 2-space indented, with `ensure_ascii=False` so Greek statements stay readable in PRs.
 
 **v2 corrections — discarded, not migrated.** The v3 `corrections.json` starts **empty**. Any corrections accumulated in v2 (whether from ad-hoc `correction_store.py` entries or any other channel) are **not** ported. Rationale: v2's correction format is coupled to `scenario_id` lookup keys and ambiguous symbol normalisation that no longer exists in v3 (see RQ-1, RQ-13, OQ-5). Migrating them would require translating each v2 correction into the v3 `(statement, regime_tags, phase_counts, phase_events)` schema — a per-entry manual exercise that is not worth the effort given the v2 store's small size and the fact that v3 auto-harvest will repopulate the store organically as Stage 2 retries succeed. Cost of discarding: a few weeks of slightly-less-helpful corrections during early v3 deployment until auto-harvest catches up. Cost of migrating: SME translation work that produces lower-quality entries than auto-harvest will. Discard wins.
@@ -3427,6 +3449,44 @@ Every rule generator that needs trig imports from `_trig.py`. Direct `math.sin/c
 **Why not radians-throughout**: the LLM and the student both think in degrees. Storing radians would require a degrees↔radians conversion at both LLM ingestion (incoming) and PathTree rendering (outgoing), with two more places where the conversion can be forgotten. Storing degrees pushes the conversion to the single place that absolutely must do it (numeric trig), which is also the place that already imports math anyway.
 
 **Scope of the contract**: applies to every angle quantity in `quantities.py`. If a future quantity (e.g. `omega` angular velocity) needs different units (rad/s for angular velocity is more natural), it is documented at that quantity's helper and gets its own `_trig.py` companion. The general principle: each quantity declares its unit at definition time; conversions live in named helpers, never inline.
+
+---
+
+### IBD-4: Numeric tolerance policy — RESOLVED
+
+**Problem**: floating-point comparisons appear in three load-bearing places: (1) fixture assertions (`expected_goal_value` comparison in `tests/fixtures/acceptance/*/expected_paths.json`), (2) the future matcher's `student.expected_value ≈ S.produced_value` check (RQ-6), and (3) any future "is this state already known?" guard. Without a single decision, each call site picks its own tolerance and they will drift. The Greek-curriculum value range spans ~`1e-3` (small masses, μs, fractions) to ~`1e6` (kinetic energies of macro objects in J), and several legitimate goals pass through `0` (`vy` at apex, `vs` at instantaneous rest). No single absolute *or* single relative tolerance handles this range correctly.
+
+**Decision**: **Hybrid tolerance via `math.isclose`** with system-wide defaults `rel_tol=1e-6`, `abs_tol=1e-9`. Encoded once in `shared_kernel/domain/numeric.py`:
+
+```python
+import math
+
+# Single source of truth for "are these two scalar quantities equal?"
+QUANTITY_REL_TOL = 1e-6
+QUANTITY_ABS_TOL = 1e-9
+
+def quantities_equal(a: float, b: float) -> bool:
+    """Hybrid tolerance: relative for large values, absolute for zero-crossing.
+    Used by fixture assertions and future matcher value comparison."""
+    return math.isclose(a, b, rel_tol=QUANTITY_REL_TOL, abs_tol=QUANTITY_ABS_TOL)
+```
+
+**Where it applies**:
+- **Fixture assertions** (`tests/fixtures/acceptance/`): replaces the per-fixture `tolerance: 0.001` field. The `expected_paths.json` schema drops the `tolerance` field; the assertion uses `quantities_equal(actual, expected)` unconditionally.
+- **Future matcher** (v3.x): `S.produced_value ≈ student.expected_value` resolves to `quantities_equal(S.produced_value, student.expected_value)`.
+- **Anywhere else** that compares two `produced_value` floats for equality.
+
+**Where it does NOT apply**:
+- **`_derivation_fingerprint`**: stays variant-id-set-based; never compares floats.
+- **`SolverState.has(goal)`**: dictionary `in` check; the goal QuantityRef either is or isn't a key.
+- **`is_finite_number(x)`**: NaN/Inf rejection only — orthogonal concern.
+
+**Why the chosen defaults**: `rel_tol=1e-6` keeps a 7-digit physics answer agreeing to its first 6 significant figures (sufficient against unit mismatches and sign-convention bugs which always show up in the most-significant digit). `abs_tol=1e-9` lets a `vy=0` apex value match `vy=1e-12` (numerical-noise zero) without forcing every-rule-author to think about scale. Both are tight enough that real physics divergence (a wrong formula gives ≥ 0.1% relative error) is caught immediately.
+
+**Cross-references**:
+- `numeric.py` lives in `shared_kernel/domain/` (subject-agnostic — math, not physics). Implemented in PR-03 (already adds `is_finite_number` there).
+- The fixture-schema simplification (drop `tolerance` field) is a PR-24 concern — `tests/fixtures/acceptance/*/expected_paths.json` regenerated without the field, fixture-loader updated.
+- The matcher contract (§"Teacher → Matcher Contract") references this section as the source of truth for `≈`.
 
 ---
 

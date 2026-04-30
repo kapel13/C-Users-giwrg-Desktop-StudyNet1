@@ -1,8 +1,47 @@
 # PR Details — prototype_v3
 
-> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 25 PRs: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
+> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 26 v3.0 PRs (PR-00 + PR-01..PR-25a) + the v3.x deferred PR-25b: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
 >
 > **All ARCHITECTURE.md section names below refer to `prototype_v3/ARCHITECTURE.md` unless prefixed with `v2`.**
+
+---
+
+## Phase 0 — Project scaffolding (PR-00)
+
+### PR-00 — Repo tooling: `pyproject.toml`, `pytest.ini`, `.pre-commit-config.yaml`, `.ruff.toml`
+
+**Goal**: ship the build/test/lint scaffolding every subsequent PR depends on. No production code, no v3 logic — just the tooling skeleton so `pytest`, `ruff`, and `pre-commit` run cleanly from a fresh checkout.
+
+**Files** (created):
+```
+prototype_v3/
+├── pyproject.toml            (dependencies, build config, coverage config)
+├── pytest.ini                (or [tool.pytest.ini_options] inside pyproject.toml — pick one, document)
+├── .pre-commit-config.yaml   (ruff check, ruff format, pytest -m "not live")
+└── .ruff.toml                (line length, target python, rule selections)
+```
+
+**Key implementation notes**:
+1. **`pyproject.toml`** declares:
+   - Python ≥ 3.11 (matches v2 baseline)
+   - Runtime deps: `pydantic>=2.5`, `openai>=1.0`, `streamlit` (for PR-22), nothing else mandatory at this phase
+   - Dev deps: `pytest>=7.4`, `pytest-cov`, `ruff`, `pre-commit`
+   - `[tool.coverage.run]` source = `["prototype_v3"]`, omit student-side and UI per `testing-and-ci.md §6` exclusions
+   - `[tool.coverage.report]` `fail_under = 80`
+2. **`pytest.ini`** (or `[tool.pytest.ini_options]`):
+   - `testpaths = ["prototype_v3/tests"]`
+   - `markers = ["live: requires real LLM API key (manual / nightly)"]`
+   - Default: `--strict-markers -m "not live"`
+3. **`.pre-commit-config.yaml`**: `ruff check` + `ruff format` (auto-fix safe), `pytest -m "not live" --maxfail=1` (fast smoke). No mypy at PR-00 — added later only if value is shown.
+4. **`.ruff.toml`**: line length 110, target `py311`, ignore `E501` only in `families.md`-adjacent generated docstrings if any.
+
+**Acceptance criteria**:
+- Fresh `pip install -e .[dev]` succeeds.
+- `pre-commit run --all-files` passes on the empty/skeleton repo.
+- `pytest` runs (zero tests collected is OK — exits 0 with `-p no:cacheprovider`-equivalent).
+- `ruff check prototype_v3/` exits 0.
+
+**Dep**: none. Lands first.
 
 ---
 
@@ -132,7 +171,7 @@ prototype_v3/path_discovery/engines/numerical_bfs/
 3. **Goal check** is now `state.has(goal)`, not `goal_reached(state, exercise.goal)`. The `goal_reaching.py` file becomes a one-liner or is collapsed — implementer's call. Document in the file header.
 4. **`paths_saturated`**: at end of BFS, set the field to `True` iff `len(discovered) == config.max_paths and queue` (queue still has work). False if queue emptied or `max_depth` cut it off cleanly.
 5. **Lazy dedup** — port v2 verbatim. The `visited: set[frozenset]` is None until `len(queue) > config.max_queue_size`, then seeded with all currently-queued fingerprints and stays active for the rest of the run.
-6. **Numerical guards** — `try/except (ArithmeticError, ValueError)` + `is_finite_number(produced_value)` check. `is_finite_number` lives in `physics/engine/validators.py` in v2 — for v3 either move to `shared_kernel/` (small generic helper, ~3 lines: `math.isfinite(x) and not isnan(x)`) or duplicate in BFS engine. **Decision: move to `shared_kernel/domain/numeric.py`** so the solver isn't coupled to physics. This is a 3-line addition to PR-01 (or a minimal follow-up file in this PR — implementer's call, document in PR description).
+6. **Numerical guards** — `try/except (ArithmeticError, ValueError)` + `is_finite_number(produced_value)` check. `is_finite_number` lives in `physics/engine/validators.py` in v2 — for v3 either move to `shared_kernel/` (small generic helper, ~3 lines: `math.isfinite(x) and not isnan(x)`) or duplicate in BFS engine. **Decision: move to `shared_kernel/domain/numeric.py`** so the solver isn't coupled to physics. This is a 3-line addition to PR-01 (or a minimal follow-up file in this PR — implementer's call, document in PR description). The same `numeric.py` ships `quantities_equal(a, b)` per **§IBD-4 (Numeric tolerance policy)** — `math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-9)` — used by fixture assertions and the future matcher. Constants `QUANTITY_REL_TOL` and `QUANTITY_ABS_TOL` are exported alongside.
 7. **`DiscoveryConfig`** lives in `discovery_engine.py`, defaults: `max_depth=10`, `max_paths=200` (raised from v2's 80 — see RQ-8 note on calibration), `max_queue_size=500_000`.
 
 **Acceptance criteria**:
@@ -197,7 +236,7 @@ prototype_v3/llm_core/
 
 ### PR-04b — `tests/architecture/test_import_graph.py` (early CI guard)
 
-**Goal**: install the import-graph invariant **immediately after Phase 1** so subsequent code PRs cannot regress the dependency graph silently. The remaining four guards (trig, kwargs, variant_id, families.md) ship in PR-06 acceptance / PR-23 / PR-25 when the modules they validate exist.
+**Goal**: install the import-graph invariant **immediately after Phase 1** so subsequent code PRs cannot regress the dependency graph silently. The remaining four guards (trig, kwargs, variant_id, families.md) ship in PR-06 acceptance / PR-23 / PR-25a when the modules they validate exist.
 
 **Files**:
 ```
@@ -262,6 +301,10 @@ prototype_v3/subject_modules/physics/domain/
 6. Multi-goal: `goals: list[GoalSpec]` is non-empty (validator rule 11). Single-question exercises still wrap in a 1-element list — per the fixtures' convention, the goal id is `"alpha"` by default.
 7. `GoalSpec.id` regex: `^[a-z][a-z0-9_]*$` (lowercase ASCII identifier). Stage 2 rule `invalid_goal_id_format`.
 8. `goal.extra_known` collisions with `exercise.known` raise the **warning** `goal_extra_known_overrides_known` (not an error). Intentional override is valid for parameter-variation sub-questions.
+9. **`KNOWN_REGIME_TAGS` forward-reference pattern**: `KNOWN_REGIME_TAGS` lives in `regime_rule_registry.py` (PR-13), but `parsed_exercise.py` (this PR) needs it for `SegmentRegime.tags` membership validation. To avoid a circular import while preserving fail-fast Stage 1 validation:
+   - In this PR define a private `_PLACEHOLDER_REGIME_TAGS: frozenset[str]` at module top, populated with the same set documented in ARCHITECTURE.md §"regime_rule_registry.py" (verbatim copy, ~13 entries).
+   - `SegmentRegime` validator iterates `tags` and rejects entries not in `_PLACEHOLDER_REGIME_TAGS`.
+   - **PR-13 cleanup is a HARD acceptance criterion of PR-13**: `_PLACEHOLDER_REGIME_TAGS` is deleted from this file, replaced with `from prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry import KNOWN_REGIME_TAGS`. PR-13 acceptance also asserts `_PLACEHOLDER_REGIME_TAGS` no longer exists in `parsed_exercise.py` (drift guard).
 
 **Acceptance criteria**:
 - Every field of every model has a unit test: valid case + at least one invalid case for each Stage 2 error code.
@@ -565,6 +608,23 @@ prototype_v3/subject_modules/physics/domain/
    - Family: `cross_body.composite_system_newton`.
    - **`input_names=()` is REQUIRED** for these rules (multi-body, same symbol from different bodies); the BFS uses `QuantityRef.render()` strings as kwargs keys per the fallback in §"compute_fn kwargs convention".
    - Add this generator to the explicit allowlist in `tests/architecture/test_rule_kwargs_contract.py` (PR-23).
+   - **Connected-component sketch** (full spec in ARCHITECTURE.md §"interaction_rules.py"):
+     ```
+     for segment in {p.segment for p in exercise.newton_third_law_pairs}:
+         # Build undirected graph: nodes = body indices appearing in this segment
+         edges = set()
+         for n3 in exercise.newton_third_law_pairs:
+             if n3.segment == segment:
+                 # require ALSO a same_ax / same_as relation between the two bodies
+                 if has_shared_accel_relation(exercise.relations, n3.body_a, n3.body_b, segment):
+                     edges.add(frozenset({n3.body_a, n3.body_b}))
+         # Union-find (or DFS) over edges → components: list[frozenset[int]]
+         components = connected_components(edges)
+         for comp in components:
+             if len(comp) >= 2:
+                 emit composite_newton_rule(comp, segment, exercise)
+     ```
+     Use union-find (cleaner) or DFS — implementer's call. Test cases pin both the 3-body chain (full transitive closure) and the 4-body disjoint-pair partition.
 6. **`linking_laws.py`** — module docstring only, no functions, no imports of this module from elsewhere. The slot is reserved for v3.y rope/spring/Atwood per the curriculum roadmap.
 
 **Acceptance criteria**:
@@ -647,6 +707,8 @@ prototype_v3/subject_modules/physics/domain/
   - `_extract_force_indices` returns `{1, 2}` when `exercise.known` has `fx1|p0|p1|b1` and `goal.quantity` is `F2|p0|p1|b1`.
   - `_segment_force_indices` returns `{1}` for segment `(p0, p1)` and `set()` for segment `(p1, p2)` when only `fx1|p0|p1|b1` is in `exercise.known` (verifies per-segment scoping vs body-level union).
   - Friction tokens are excluded: an exercise with `fx_friction|p0|p1|b1` in `exercise.known` produces `_extract_force_indices == set()` and `_segment_force_indices(..., p0, p1) == set()` (proves friction never enters the indexed-force path).
+  - **IBD-2 Case 3 — partition + tag-transition**: 3-segment timeline tagged `[constant_acceleration_shared, constant_acceleration_shared, constant_acceleration_shared]` with `inclined_plane` on segment 2 only. Partition must yield `flat_shared = {seg1, seg3}` (NOT contiguous!) and `inclined_shared = {seg2}`. Assert NO cross-frame linking rule is emitted (flat ↔ inclined never linked) AND that `flat_shared` does NOT emit linking rules either, because the two flat segments are not consecutive (linking shared-accel across a non-shared segment is meaningless). This pins the contract: partition is by frame-tag, but linking-rule emission ALSO requires segment contiguity within the partition.
+  - **IBD-2 Case 3 — single-segment no-op**: 1-segment timeline tagged `[constant_acceleration_shared]` (no other segment to link with) → zero linking rules emitted. Tag is silently inert.
 - All 8 acceptance fixtures: BFS produces ≥ 1 path for every goal.
 
 **Dep**: PR-07, PR-08, PR-09, PR-10, PR-11.
@@ -696,7 +758,8 @@ prototype_v3/subject_modules/physics/ingestion/engine/
   - Every value in `_BOOTSTRAP_KEYWORD_TAGS` is in `KNOWN_REGIME_TAGS`.
   - `resolve_segment_rule_families` correctly partitions a 2-segment exercise: segment 1 (`["rough_surface", "moving_right"]`) gets friction families; segment 2 (`["no_friction"]`) does NOT (the v2 bug would have).
   - `inclined_plane` segment correctly excludes `dynamics.weight_y` and `kinematics.const_accel` (flat-frame).
-- `tests/architecture/test_families_md.py` (set up here, gated in PR-25): every family in any `TagRuleEffect.includes` will need a `families.md` entry by PR-25.
+- `tests/architecture/test_families_md.py` (set up here, gated in PR-25a): every family in any `TagRuleEffect.includes` will need a `families.md` entry by PR-25a.
+- **Placeholder cleanup (drift guard for PR-05)**: this PR removes `_PLACEHOLDER_REGIME_TAGS` from `physics/domain/parsed_exercise.py` and replaces the validator's reference with `from regime_rule_registry import KNOWN_REGIME_TAGS`. Add `tests/physics/test_no_placeholder_regime_tags.py`: AST scan asserts the symbol `_PLACEHOLDER_REGIME_TAGS` does not appear in any file under `prototype_v3/subject_modules/physics/domain/`. The test exists as a permanent regression guard.
 
 **Dep**: PR-07..PR-11 (need to know the family names that exist).
 
@@ -789,6 +852,20 @@ prototype_v3/subject_modules/physics/ingestion/engine/
    Διόρθωσέ τα και ξανα-εξάγαγε.
    ```
 6. **Token budget awareness** — keep static prompt under 4K tokens. Examples are part of the static prompt.
+7. **Choreography sketch** (the two builders' message shapes — drives test introspection in PR-19):
+   ```
+   build_cot_prompt(statement, *, corrections, structural_feedback=None) → messages =
+       [ {role: system, content: SYSTEM_PROMPT},
+         {role: user,   content: <corrections_block?>},        # only if corrections non-empty
+         {role: user,   content: <structural_feedback?>},      # only on attempt-3 retry
+         {role: user,   content: f"Άσκηση:\n{statement}"} ]
+   build_extraction_prompt(statement, cot_reasoning, *, validation_feedback=None) → messages =
+       [ {role: system,    content: SYSTEM_PROMPT},
+         {role: user,      content: f"Άσκηση:\n{statement}"},
+         {role: assistant, content: cot_reasoning},            # ← Step-1 CoT replayed verbatim
+         {role: user,      content: <validation_feedback?>} ]  # only on attempt-2 retry
+   ```
+   The `assistant`-role replay of Step 1 is the introspection signal used by `RetryingStubLLMAdapter` to distinguish CoT from extraction calls (see PR-19 acceptance).
 
 **Acceptance criteria**:
 - `tests/ingestion/test_prompt_builder.py`:
@@ -863,7 +940,7 @@ prototype_v3/subject_modules/physics/ingestion/
 - §DF-3 — schema versioning policy (Option 1: sequential `int` + migrate-on-load)
 
 **Key implementation notes**:
-1. **`CorrectionExample` dataclass** — frozen, with `regime_tags: tuple[str, ...]`, `phase_counts: tuple[int, ...]`, `phase_events: tuple[str, ...]`, `source: "manual" | "auto_harvest"`, `harvest_stage: str | None`. Full field list in spec.
+1. **`CorrectionExample` dataclass** — frozen, with `regime_tags: tuple[str, ...]`, `phase_counts: tuple[int, ...]`, `phase_events: tuple[str, ...]`, `source: "manual" | "auto_harvest"`, `harvest_stage: str | None`, **and the new data-quality fields** `confidence: float = 1.0` (default `0.6` for `auto_harvest`) and `harvested_at: str | None` (ISO-8601). Full field list in ARCHITECTURE.md §"correction_store.py" + §"Auto-harvest data quality controls".
 2. **`build_lookup_key(exercise: ParsedExercise) -> frozenset[str]`** — combines:
    - All regime tags across all body timelines (flattened set)
    - Sorted phase counts per body, encoded as `phase_count:N` strings
@@ -871,9 +948,16 @@ prototype_v3/subject_modules/physics/ingestion/
    Returns one opaque `frozenset[str]`.
 3. **`query(exercise) -> list[CorrectionExample]`** — calls `build_lookup_key` then `llm_core.correction_store.lookup(key)`. **Tags-only fallback** if exact-match returns 0 entries: build `frozenset(all_regime_tags)` only, retry.
 4. **`query_by_text(statement_text, top_k=2) -> list[CorrectionExample]`** — Jaccard similarity ≥ 0.3, tokenize on whitespace + punctuation. Used by Step 1 (CoT) injection per RQ-15 (where no `ParsedExercise` exists yet — only the statement text).
-5. **`harvest(statement_text, wrong_extraction, correct_extraction, *, reason, stage)`** — auto-harvest hook called by `ingest_statement` after a successful Stage 2 retry. Constructs a `CorrectionExample` with `source="auto_harvest"`, computes the lookup key from the **correct** extraction (so future similar correct extractions match), appends to `corrections.json`. Deduplicates: if `(statement, wrong_output, correct_output)` already exists, no-op.
-6. **Atomic JSON write**: write to `corrections.json.tmp`, then `os.replace`. UTF-8, 2-space indent, `ensure_ascii=False`.
-7. **`corrections.json`** ships **empty**: `{"schema_version": 1, "corrections": []}`. v2 corrections are NOT migrated (per the discard decision in §"v2 corrections — discarded, not migrated").
+5. **`harvest(statement_text, wrong_extraction, correct_extraction, *, reason, stage)`** — auto-harvest hook called by `ingest_statement` after a successful Stage 2 retry. Constructs a `CorrectionExample` with `source="auto_harvest"`, `confidence=0.6`, `harvested_at=datetime.now(timezone.utc).isoformat()`, computes the lookup key from the **correct** extraction, appends to `corrections.json`. Deduplicates: if `(statement, wrong_output, correct_output)` already exists, no-op.
+6. **Capacity cap with LRU eviction** (§"Auto-harvest data quality controls"): `MAX_CORRECTIONS = 500`. When `len(corrections) >= MAX_CORRECTIONS` and a new auto-harvest entry arrives, evict the oldest entry whose `source == "auto_harvest"` (by `harvested_at`); `manual` entries are NEVER evicted. If all 500 entries are `manual`, raise `CorrectionStoreFull` rather than silently dropping (defensive — should not happen in practice, but explicit failure beats silent loss).
+7. **Confidence reinforce/decay on key collision**: when `harvest` is called and `build_lookup_key(correct_extraction)` collides with an existing entry's key:
+   - If existing entry's `correct_output == correct_extraction`: bump existing `confidence ← 1 - 0.5 * (1 - confidence)` (asymptotically toward 1.0). No new entry written.
+   - If existing entry's `correct_output != correct_extraction`: both existing and new entries' `confidence ← confidence * 0.5` (decay). New entry written with `confidence = 0.6 * 0.5 = 0.3` so the contradiction propagates immediately.
+8. **Confidence-weighted retrieval**:
+   - `query(exercise)`: exact-key lookup, results sorted by `confidence` descending. Entries with `confidence < 0.2` are filtered out (kept in file for audit).
+   - `query_by_text(statement_text, top_k=2)`: ranks by `confidence * jaccard_similarity` (not raw Jaccard), threshold the product at `≥ 0.3 * 0.6 = 0.18`. Top-`top_k` returned.
+9. **Atomic JSON write**: write to `corrections.json.tmp`, then `os.replace`. UTF-8, 2-space indent, `ensure_ascii=False`.
+10. **`corrections.json`** ships **empty**: `{"schema_version": 1, "corrections": []}`. v2 corrections are NOT migrated (per the discard decision in §"v2 corrections — discarded, not migrated").
 
 **Acceptance criteria**:
 - `tests/ingestion/test_correction_store.py`:
@@ -882,6 +966,12 @@ prototype_v3/subject_modules/physics/ingestion/
   - Auto-harvest dedup: storing the same `(statement, wrong, correct)` twice → only 1 entry.
   - JSON file written atomically (mock `os.replace` to verify).
   - `query_by_text` Jaccard threshold filters correctly.
+  - **Capacity cap**: pre-populate 500 auto-harvest entries; harvest a 501st → oldest `auto_harvest` entry evicted (by `harvested_at`); 1 `manual` entry pre-pinned at the start of the list survives.
+  - **All-manual full store**: pre-populate 500 manual entries; harvest the 501st (auto) → raises `CorrectionStoreFull`. No silent drop.
+  - **Confidence reinforce on agreement**: harvest twice with same `(key, correct_output)` but different `wrong_output` → 1 entry, confidence climbs from `0.6 → 0.8` (asymptotic formula).
+  - **Confidence decay on contradiction**: harvest two entries with same lookup key but different `correct_output` → both entries' confidence drops by `0.5×` (existing: `0.6 → 0.3`; new: written with `0.3`).
+  - **Confidence-weighted retrieval**: store one entry with `confidence=0.9` and one with `confidence=0.15` (below threshold); `query` returns only the 0.9 entry.
+  - **`query_by_text` weighted ranking**: two entries with identical Jaccard similarity but different confidence (0.9 vs 0.5) → higher-confidence entry ranks first.
 
 **Dep**: PR-04.
 
@@ -970,6 +1060,37 @@ prototype_v3/subject_modules/physics/ingestion/application/use_cases/
 3. **Live mode** (default): full retry loop per RQ-16. Track `original_wrong_payload` (attempt 1) for auto-harvest. On success after retry, call `correction_store.harvest`.
 4. **Outcome codes**: `ready` (Stage 1+2+3 all clean), `needs_review` (Stage 1+2 clean, Stage 3 warnings or `collision_out_of_scope_v3`), `error` (any unrecoverable Stage 1 failure or all 3 retries failed).
 5. **`_guarded_result(...)` helper**: produces `TeacherStatementIngestionResult` with `outcome_code="error"`, error list as `IngestionIssue(severity="error")`. Used on terminal failure.
+6. **Retry-loop sketch** (full pseudocode in ARCHITECTURE.md §"ingest_statement use case — orchestration"):
+   ```
+   corrections = correction_store.query_by_text(statement, top_k=3)   # RQ-15
+   structural_feedback = None
+   validation_feedback = None
+   step1_cache = None
+   wrong_payload_attempt_1 = None
+
+   for attempt in (1, 2, 3):
+       if attempt in (1, 3):                               # tier-2 escalation re-runs Step 1
+           step1_cache = llm.parse_structured(
+               build_cot_prompt(statement, corrections=corrections,
+                                structural_feedback=structural_feedback),
+               CotReasoningModel)
+       extraction = llm.parse_structured(
+           build_extraction_prompt(statement, step1_cache,
+                                   validation_feedback=validation_feedback),
+           ParsedExercise)
+       if attempt == 1: wrong_payload_attempt_1 = extraction.model_dump_json()
+       errs = stage2_validate(extraction)
+       if not errs:
+           if attempt > 1:
+               correction_store.harvest(statement, wrong_payload_attempt_1,
+                                        extraction.model_dump_json(),
+                                        reason=..., stage="stage_2_cross_reference")
+           return success(extraction)
+       if attempt == 1: validation_feedback = errs
+       elif attempt == 2: structural_feedback = accumulate(prior_errs, errs)
+   return _guarded_result(...)                             # all 3 attempts failed
+   ```
+   Counts: happy path = 2 calls; one retry = 3 calls; full escalation = 5 calls (Step 1 ×2 + Step 2 ×3).
 
 **Acceptance criteria**:
 - **Stub LLM adapter contract**: the stub adapter used by these tests (`RetryingStubLLMAdapter` in `tests/test_helpers.py`) tracks calls via an instance counter. The `LLMAdapter.parse_structured` Protocol takes only `(messages, response_format)` — there is no implicit stage tag in the call. The stub therefore distinguishes Step 1 (CoT) from Step 2 (extraction) by **message-shape introspection** (Step 2 prompts include the prior CoT as an `assistant` message; Step 1 prompts do not) AND/OR a per-instance call counter that yields different responses on the Nth call. Both options are valid; pick one and document in the test_helpers docstring. This is the canonical pattern for all retry-related tests below.
@@ -1121,10 +1242,12 @@ prototype_v3/interfaces/
    ```
    so any caller learns immediately.
 3. **Streamlit app** — multi-goal UI: per-question dropdown selects which goal's PathTree to render. PathTree visualization: list of paths, each path as ordered `PathStep` rows with formula text. Diagnostic mode shows GapReport when no path is found.
+4. **No `name_el` dependency** (PR-25 split decision): the v3.0 streamlit/CLI **must NOT read `name_el` from `families.md`**. Display family names by `id` (English/dotted) or by `name_en` from the YAML frontmatter. The `name_el` field is `TBD` in the v3.0 skeleton and only filled by PR-25b before the matcher cycle. If a future v3.0 UI tweak wants Greek family names in display surfaces, it is responsible for promoting `name_el` for THE families it surfaces — not opening a v3.x dependency.
 
 **Acceptance criteria**:
 - `tests/interfaces/test_cli_generate_path_trees.py`: cached mode on `free_fall_simple` produces a JSON file with `path_trees.alpha.paths` non-empty.
 - `tests/evaluation/test_streamlit_app_smoke.py`: app boots, renders the home page, no exceptions when fed `multi_goal_simple` fixture.
+- **`name_el` independence**: `tests/architecture/test_no_name_el_dependency.py` (regex scan over every `.py` under `prototype_v3/interfaces/`) asserts no source file contains the string literal `"name_el"` and no code path reads that key from a parsed YAML object. ~10 LOC.
 
 **Dep**: PR-20, PR-21.
 
@@ -1141,7 +1264,7 @@ prototype_v3/tests/architecture/
 ├── test_trig_imports.py            (already shipped in PR-06 — not touched here)
 ├── test_rule_kwargs_contract.py    (NEW)
 ├── test_variant_id_stability.py    (NEW)
-├── test_families_md.py             (NEW skeleton; full data in PR-25)
+├── test_families_md.py             (NEW skeleton; structural validation in PR-25a, content gate in v3.x PR-25b)
 └── (scripts/validate_fixtures.py — at repo root or scripts/)
 ```
 
@@ -1156,7 +1279,7 @@ prototype_v3/tests/architecture/
    - If `input_names` is non-empty → assert `len(input_names) == len(needs)`
    - If `input_names` is empty → assert the generator file path is in the explicit multi-body allowlist (`physics/domain/interaction_rules.py` only in v3.0). The allowlist lives in this test file as a module-level constant so future additions go through code review.
 2. **`test_variant_id_stability.py`**: call `all_rules_for_exercise(exercise)` twice on the same `ParsedExercise` instance, with `random.seed(0)` and `PYTHONHASHSEED=0` left **unset** (deliberately) — the `variant_id` formatter must be deterministic without any process-level seeding. Compare the set of `rv.id` values; assert equality. Run on each of the 8 acceptance fixtures (parametrized). Catches: set-iteration leaks, dict-hash randomization escaping into the id, reliance on `id(obj)` or `hash(...)` of unstable objects in the formatter.
-3. **`test_families_md.py`** (skeleton): asserts `subject_modules/physics/domain/families.md` exists and contains at least one valid YAML block. Full validation (every runtime family has a markdown entry; every active markdown entry has a `defined_in` resolving to an importable function) lands in PR-25 along with the actual catalogue content.
+3. **`test_families_md.py`** (skeleton): asserts `subject_modules/physics/domain/families.md` exists and contains at least one valid YAML block. Full **structural** validation (every runtime family has a markdown entry; every active markdown entry has a `defined_in` resolving to an importable function; `name_en` non-empty) lands in PR-25a alongside the skeleton catalogue. **Content** gate (`name_el != "TBD"`, `curriculum_tag != "TBD"`, `example != "TBD"`) lands in v3.x PR-25b.
 4. **`scripts/validate_fixtures.py`**: standalone script. For every fixture in `tests/fixtures/acceptance/*.parsed_exercise.json`:
    - Load with `ParsedExercise.model_validate_json` (Stage 1)
    - Run `validate_parsed_exercise(parsed)` (Stage 2)
@@ -1174,7 +1297,7 @@ prototype_v3/tests/architecture/
 
 ---
 
-## Phase 6 — Acceptance & polish (PR-24 … PR-25)
+## Phase 6 — Acceptance & polish (PR-24 … PR-25a; PR-25b deferred to v3.x)
 
 ### PR-24 — Full test suite (acceptance + unit + integration)
 
@@ -1232,9 +1355,14 @@ prototype_v3/tests/
        trees = generate_path_trees(exercise)
        for goal_id, expected_goal in expected.items():
            tree = trees[goal_id]
-           # 1. Check goal value
+           # 0. No saturation in v3.0 acceptance suite (calibration policy — see "Saturation guard" below)
+           assert not tree.paths_saturated, (
+               f"{fixture_id}/{goal_id}: tree saturated at max_paths={config.max_paths}; "
+               f"either raise the cap or reduce rule-library branching"
+           )
+           # 1. Check goal value (uses §IBD-4 hybrid tolerance — math.isclose)
            goal_path = tree.paths[0]   # or any path
-           assert abs(goal_path.steps[-1].produced_value - expected_goal["expected_goal_value"]) < expected_goal["tolerance"]
+           assert quantities_equal(goal_path.steps[-1].produced_value, expected_goal["expected_goal_value"])
            # 2. Check must_contain_rule_families
            emitted_families = {step.family for path in tree.paths for step in path.steps}
            for fam in expected_goal["must_contain_rule_families"]:
@@ -1244,6 +1372,8 @@ prototype_v3/tests/
                assert fam not in emitted_families
            # 4. Check min_paths_per_strategy (semantic — implementer maps strategy names to family-set checks)
    ```
+   **Saturation guard policy** (RQ-8 calibration): every v3.0 acceptance fixture MUST complete BFS without `paths_saturated=True`. A saturated tree means the matcher's oracle is incomplete — `paths_saturated=True` triggers off-tree fallback even on apparent matches (per "Implications for v3.0" #2), so saturation in acceptance fixtures defeats the test's purpose. If a fixture saturates, the resolution is either (a) raise `DiscoveryConfig.max_paths` and re-run, or (b) tighten the rule library to reduce branching. Both are explicit, traceable changes — neither hides path explosion.
+   **Tolerance policy** (§IBD-4): comparisons use `quantities_equal(a, b)` from `shared_kernel/domain/numeric.py` — `math.isclose(rel_tol=1e-6, abs_tol=1e-9)`. The per-fixture `tolerance` field in `expected_paths.json` is **deprecated**: this PR removes it from all 8 fixtures and uses the global hybrid tolerance.
 2. **Stub LLM adapter** in `tests/conftest.py`:
    ```python
    class StubLLMAdapter:
@@ -1260,22 +1390,41 @@ prototype_v3/tests/
 - At least 1 fixture passes live mode (smoke).
 - `pytest -q prototype_v3/` reports ≥ 90% coverage on the new code.
 - All 5 architecture invariants (PR-23) green.
+- **No saturation**: every fixture's `path_trees[goal_id].paths_saturated` is `False`. Saturated → block PR until cap raised or rule library tightened (per RQ-8 calibration policy).
+- **Tolerance-field cleanup**: this PR removes the `"tolerance": 0.001` field from all 8 `expected_paths.json` files (currently present in 14 places per the fixture audit). Comparison logic uses `quantities_equal()` from `shared_kernel/domain/numeric.py` per §IBD-4. The fixture-loader rejects unknown keys — so the field must be removed, not just ignored.
+- The `NOTES.md` reference at line 242 to `tolerance = 0.001` is also updated to cite §IBD-4 instead.
 
 **Dep**: PR-22.
 
 ---
 
-### PR-25 — `physics/domain/families.md` + CI gate
+### PR-25a — `physics/domain/families.md` skeleton + structural CI gate
 
-**Goal**: ship the family catalogue companion document and wire its CI test.
+**Goal**: ship the structural CI gate that ensures **every emitted family has an entry**. Greek-language curriculum content is deferred to **PR-25b** (start of v3.x, when the recognizer/matcher cycle begins). The structural gate is what prevents drift; the content is what feeds matcher feedback rendering — and the matcher does not run in v3.0.
 
 **Files**:
 ```
 prototype_v3/subject_modules/physics/domain/
-└── families.md                  (NEW — YAML-fronted Markdown catalogue)
+└── families.md                  (NEW — YAML-fronted Markdown catalogue, skeleton entries only)
 prototype_v3/tests/architecture/
 └── test_families_md.py          (full implementation, replaces PR-23 skeleton)
 ```
+
+**Skeleton entry shape** (one per family emitted by any `TagRuleEffect.includes`):
+
+```markdown
+---
+id: kinematics.const_accel
+name_en: Constant-acceleration kinematics (1D)
+name_el: TBD                       # ← filled by PR-25b
+curriculum_tag: TBD                # ← filled by PR-25b
+example: TBD                       # ← filled by PR-25b
+---
+```
+
+**What this PR does NOT include**: Greek family names, curriculum-chapter mapping, worked examples, recognizer skill annotations. All marked `TBD`. **PR-25b** (a v3.x prerequisite for the matcher) replaces every `TBD` with real content.
+
+**v3.0 streamlit UI does not consume `families.md`** — the CLI displays families by their `id` strings (English / dotted), and the streamlit app currently mirrors that. If a downstream change adds a UI surface that shows Greek family names before the matcher cycle starts, that change is responsible for promoting `name_el` from `TBD` to real content for the families it displays — not the whole catalogue, not retroactively. **This is verified during PR-22**: the streamlit/CLI smoke tests assert no code path reads `name_el` from `families.md`.
 
 **ARCHITECTURE.md anchors**:
 - §"Companion artifact: subject_modules/physics/domain/families.md" — schema, fields, authoritative-source rule
@@ -1285,28 +1434,46 @@ prototype_v3/tests/architecture/
    ```yaml
    ---
    - id: kinematics.const_accel
-     greek_name: Ομαλά μεταβαλλόμενη κίνηση
-     description: >
-       Velocity, displacement, and time relations under constant acceleration.
-     curriculum: Α' Λυκείου — Κεφ. 1.2
+     name_en: Constant-acceleration kinematics (1D)
+     name_el: TBD                  # ← PR-25b
+     curriculum_tag: TBD            # ← PR-25b
+     example: TBD                   # ← PR-25b
      status: active                # active | reserved | deprecated
      introduced_in: v3.0
      defined_in: physics/domain/core_laws.py::kinematics_1d_const_accel_core_laws
    ```
-2. **CI test (`test_families_md.py`)**:
+2. **CI test (`test_families_md.py`)** — **structural only in PR-25a**:
    - Build full rule library on the 8 acceptance fixtures, union all `family` strings.
    - Parse `families.md` YAML blocks.
    - Assert: every runtime family has a matching `id` entry with `status=active`.
    - Assert: every active entry's `defined_in` resolves to an importable function.
+   - Assert: `name_en` is non-empty (English name is required at PR-25a — used as fallback display).
+   - **NOT asserted in PR-25a**: `name_el != "TBD"`, `curriculum_tag != "TBD"`, `example != "TBD"`. These are PR-25b acceptance.
    - Assert: no orphan entries (active families that runtime never emits) — relax to a warning if the family is reserved for a different fixture set.
-3. **Implementer's effort** for the markdown is real but not creative — it's catalog work. Each entry is mechanical: read the family ID off `regime_rule_registry.py` includes lists, look up the generator function, copy the Greek name from the `prompt_builder.py` system prompt or the spec section.
+3. **Implementer's effort** for the skeleton markdown is mechanical: read the family ID off `regime_rule_registry.py` includes lists, look up the generator function, write `name_en` from the family's purpose (Constant-acceleration kinematics, Newton 2nd law on flat, etc.), leave the rest as `TBD`.
 
 **Acceptance criteria**:
-- `families.md` validates against runtime — CI green.
-- `tests/architecture/test_families_md.py` is no longer a skeleton.
-- M7 milestone reached: every family the BFS could emit is documented; every doc'd family points at code.
+- `families.md` skeleton validates against runtime — CI green for the structural gate.
+- `tests/architecture/test_families_md.py` enforces the structural invariants above.
+- M7 milestone reached for v3.0: every family the BFS could emit has an entry; every entry points at code.
 
 **Dep**: PR-12, PR-23.
+
+---
+
+### PR-25b — `families.md` Greek content + curriculum mapping (v3.x prerequisite, NOT in v3.0)
+
+**Goal**: replace every `TBD` in `families.md` with `name_el` (Greek name), `curriculum_tag` (curriculum chapter), and `example` (one-sentence Greek student-facing description). Tightens the CI gate to reject `TBD` values.
+
+**Why deferred to v3.x**: the matcher (which renders Greek feedback to students) is a v3.x deliverable. The Greek-name vocabulary will likely shift once recognizer/matcher contracts are concrete (e.g. a family may need to split into `skill:newton_2_x_axis` vs `skill:newton_2_y_axis` for granular feedback). Filling the content now over-fits to a contract that is not yet locked. The streamlit/CLI in v3.0 displays family `id` strings — no Greek surface in the v3.0 UX.
+
+**Files** (modified):
+- `families.md` — every `TBD` replaced.
+- `tests/architecture/test_families_md.py` — gate tightened: `assert name_el != "TBD"` and analogous for the other content fields. Becomes the PR-25b acceptance signal.
+
+**Trigger**: this PR lands as the first PR of the v3.x recognizer/matcher cycle, before any code that consumes `name_el`. It is a hard prerequisite of any matcher feedback-rendering PR.
+
+**Dep**: PR-25a (skeleton), v3.x recognizer scope confirmed.
 
 ---
 

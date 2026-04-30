@@ -190,7 +190,7 @@ Only `APEX`, `GROUND_IMPACT`, `SAME_LEVEL` exist in v3. v2's `HORIZ_LAUNCH`, `FR
 
 ### 4.6 Family naming changes
 
-A non-exhaustive list of family ID renames; the full catalogue is `physics/domain/families.md` (PR-25). These all show up in fixture `must_contain` / `must_not_contain` lists, so the rename is enforced by fixture validation.
+A non-exhaustive list of family ID renames; the full catalogue is `physics/domain/families.md` (PR-25a skeleton in v3.0; PR-25b fills Greek content in v3.x). These all show up in fixture `must_contain` / `must_not_contain` lists, so the rename is enforced by fixture validation.
 
 | v2 family | v3 family |
 |---|---|

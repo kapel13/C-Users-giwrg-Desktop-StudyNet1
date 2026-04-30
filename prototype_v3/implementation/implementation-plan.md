@@ -62,7 +62,7 @@ The job is to fill the v3 skeleton with real code that satisfies the architectur
 | 5 | **Two-step LLM** — Step 1 CoT + Step 2 structured extraction; corrections injected at Step 1 | `physics/ingestion/` |
 | 6 | **`|` separator in `QuantityRef.render()`** — breaking change; semantic phase names (`launch_0`, `apex_1`) need disambiguation | every persisted artifact |
 
-The work splits into **6 phases / 25 PRs**, sized so that each PR is independently reviewable and ships with green CI.
+The work splits into **7 phases / 27 PR slots** (PR-00 + 25 v3.0 PRs with PR-25 split into PR-25a structural skeleton in v3.0 and PR-25b deferred Greek content as a v3.x prerequisite). Each PR is independently reviewable and ships with green CI.
 
 ---
 
@@ -84,13 +84,28 @@ A fifth rule covers the multi-body kwargs convention (`ARCHITECTURE.md §"comput
 ## 2. Phase overview & milestones
 
 ```
-Phase 1 — Foundation                     (PR-01 … PR-04 + PR-04b)  Dep: none.   Sets the core types every other PR imports; PR-04b ships the import-graph CI guard.
+Phase 0 — Project scaffolding            (PR-00)            Dep: none.        pyproject/pytest/ruff/pre-commit. Lands first.
+Phase 1 — Foundation                     (PR-01 … PR-04 + PR-04b)  Dep: PR-00. Sets the core types every other PR imports; PR-04b ships the import-graph CI guard.
 Phase 2 — Physics domain (laws)          (PR-05 … PR-12)    Dep: Phase 1.     New rule families + ported v2 generators.
 Phase 3 — Ingestion pipeline             (PR-13 … PR-17)    Dep: Phase 2.     LLM prompt, mappers, canonicalizer, corrections.
 Phase 4 — Application & orchestration    (PR-18 … PR-20)    Dep: Phase 2+3.   Use cases, DTOs, two-step LLM orchestrator.
 Phase 5 — Bootstrap / interfaces / CI    (PR-21 … PR-23)    Dep: Phase 1–4.   DI container, CLIs, architecture invariants.
-Phase 6 — Acceptance & polish            (PR-24 … PR-25)    Dep: all prior.   Full acceptance suite + families.md catalogue.
+Phase 6 — Acceptance & polish            (PR-24 … PR-25a)   Dep: all prior.   Full acceptance suite + families.md skeleton catalogue. PR-25b ships at the start of v3.x.
 ```
+
+### Phase-level Definitions of Done
+
+A phase is closed only when **both** the per-PR Definitions of Done (§5) hold for every PR in the phase **and** the corresponding milestone gate below has passed:
+
+| Phase | Closes on milestone | Operational check |
+|---|---|---|
+| Phase 0 | (no milestone) | PR-00 lands; `pre-commit run --all-files` and `pytest -m "not live"` exit 0 on empty repo |
+| Phase 1 | M1 (Solver alive) | `discover_paths` runs end-to-end; `tests/architecture/test_import_graph.py` green |
+| Phase 2 | M3 (Inclined + energy) | All 4 single-body acceptance fixtures pass with handcrafted `ParsedExercise` |
+| Phase 3 | M4 (Live ingestion) | `free_fall_simple` solves end-to-end from a real Greek statement via live LLM |
+| Phase 4 | M5 (Multi-body) | `two_body_contact_flat` + `encounter_simple` pass end-to-end (cached + live) |
+| Phase 5 | M6 (All architecture invariants) | All 5 CI guards green simultaneously on `main` |
+| Phase 6 | M7 (Acceptance complete) | All 8 fixtures pass via cached and live; `families.md` validates |
 
 ### Milestone gates
 
@@ -112,7 +127,8 @@ Phase 6 — Acceptance & polish            (PR-24 … PR-25)    Dep: all prior. 
 
 | PR | Title | Phase | Dep | LOC est | ARCHITECTURE.md anchor |
 |---|---|---|---|---|---|
-| PR-01 | `shared_kernel/domain` — generic solver primitives | 1 | — | ~250 | §"Core Data Structures" → QuantityRef / RuleVariant / SolverState; §IBD-1; §RQ-1 |
+| PR-00 | Repo tooling — `pyproject.toml`, `pytest.ini`, `.pre-commit-config.yaml`, `.ruff.toml` | 0 | — | ~120 | (no anchor — meta) |
+| PR-01 | `shared_kernel/domain` — generic solver primitives | 1 | PR-00 | ~250 | §"Core Data Structures" → QuantityRef / RuleVariant / SolverState; §IBD-1; §RQ-1 |
 | PR-02 | `path_discovery/domain` — Path, PathStep, PathTree, path_tree_io | 1 | PR-01 | ~200 | §"PathStep / Path / PathTree"; §"PathTree persistence format" |
 | PR-03 | `path_discovery/engines/numerical_bfs` — subject-agnostic BFS | 1 | PR-01, PR-02 | ~150 | §"path_discovery/engines/numerical_bfs/"; §RQ-2; §RQ-12 |
 | PR-04 | `llm_core` — LLMAdapter Protocol, OpenAIAdapter, generic correction store | 1 | — | ~150 | §"llm_core/"; §OD-4 (generic half) |
@@ -137,9 +153,10 @@ Phase 6 — Acceptance & polish            (PR-24 … PR-25)    Dep: all prior. 
 | PR-22 | `interfaces/cli/*` + `interfaces/streamlit/app.py` | 5 | PR-20, PR-21 | ~250 | §"interfaces" (implicit via v2 ports) |
 | PR-23 | `tests/architecture/*` — final 3 invariant guards (rule_kwargs, variant_id, families_md skeleton) + scripts/validate_fixtures.py | 5 | all prior | ~220 | §"Architecture invariants enforced by CI"; §"Offline fixture validator" |
 | PR-24 | Acceptance, unit, integration tests — physics + ingestion + path_discovery + evaluation | 6 | PR-22 | ~3500 | §RQ-11 + every fixture's `NOTES.md` entry |
-| PR-25 | `physics/domain/families.md` + CI gate `test_families_md` | 6 | PR-12 | ~600 (md) | §"Companion artifact: families.md" |
+| PR-25a | `physics/domain/families.md` skeleton + structural CI gate `test_families_md` (TBD content) | 6 | PR-12 | ~200 (md) | §"Companion artifact: families.md" |
+| PR-25b | `families.md` Greek content + curriculum mapping — **DEFERRED to v3.x (matcher cycle prerequisite)** | v3.x | PR-25a | ~400 (md) | §"Companion artifact: families.md"; §"Teacher → Matcher Contract" #5 |
 
-**Total estimated net new code:** ~14 K LOC code + ~4 K LOC tests + ~600 lines of `families.md`. Estimates revised upward from a first-pass count — `prompt_builder.py` reaches ~1200 LOC once the 4K-token system prompt and 9 worked examples are written out, and `tests/` reaches ~3500 LOC once every Stage-2 error code, every fixture × cached/live mode, and every rule-family unit test is enumerated. Numbers are guidance, not contracts.
+**Total estimated net new code (v3.0 only, excluding deferred PR-25b):** ~14 K LOC code + ~4 K LOC tests + ~120 LOC tooling (PR-00) + ~200 lines of `families.md` skeleton. PR-25b (~400 lines of Greek/curriculum content) ships as the first PR of the v3.x matcher cycle. Estimates revised upward from a first-pass count — `prompt_builder.py` reaches ~1200 LOC once the 4K-token system prompt and 9 worked examples are written out, and `tests/` reaches ~3500 LOC once every Stage-2 error code, every fixture × cached/live mode, and every rule-family unit test is enumerated. Numbers are guidance, not contracts.
 
 **Timeline**: **12–16 weeks for one engineer working serially** through the critical path (PR-01 → PR-07 → PR-08 → PR-09 → PR-10 → PR-12 → PR-19 → PR-20 → PR-22 → PR-24). **8–10 weeks if Phase 2 (PR-05..PR-12) and Phase 3 (PR-13..PR-17) are parallelized across two engineers**, with PR-04 (llm_core) running in parallel with the entire physics-domain chain. The critical path itself stays 10 PRs regardless of parallelization. Calibrate after the first 3 PRs ship — if PR-01..PR-03 land in the expected band, the rest of the estimate is reliable; if they overshoot by >50%, treat the upper end of each range as the floor.
 
@@ -178,12 +195,12 @@ PR-16 (mappers)         ──────────────────�
                                                                                                   PR-24 (test suite)
                                                                                                         │
                                                                                                         ▼
-                                                                                                  PR-25 (families.md)
+                                                                                                  PR-25a (families.md skeleton)
 ```
 
 **Critical path** (longest dependency chain that gates M7): PR-01 → PR-07 → PR-08 → PR-09 → PR-10 → PR-12 → PR-19 → PR-20 → PR-22 → PR-24. Roughly 10 PRs.
 
-**Parallelizable**: PR-04 (llm_core) is independent of the entire physics-domain chain and can ship in parallel with PR-05..PR-12. PR-25 (families.md) can be drafted as PR-12 lands and only needs the CI gate at the end.
+**Parallelizable**: PR-04 (llm_core) is independent of the entire physics-domain chain and can ship in parallel with PR-05..PR-12. PR-25a (families.md skeleton) can be drafted as PR-12 lands and only needs the structural CI gate at the end.
 
 ---
 
@@ -250,7 +267,7 @@ If a PR turns out to need any of these, **stop and escalate** — it likely mean
 
 | Risk | Probability | Impact | Mitigation |
 |---|---|---|---|
-| **Drift between `ARCHITECTURE.md` and code** as PRs land | high | high | CI gate `tests/architecture/test_families_md.py` (PR-23 + PR-25) + reviewer mandate to cite exact section |
+| **Drift between `ARCHITECTURE.md` and code** as PRs land | high | high | CI gate `tests/architecture/test_families_md.py` (PR-23 skeleton + PR-25a structural) + reviewer mandate to cite exact section |
 | **`max_paths` cap (200) too tight for compound exercises** | medium | medium | `paths_saturated` flag exposed (PR-02); calibrate per fixture in PR-24; bump default if `two_body_contact_flat` saturates |
 | **Cross-body BFS deadlock not fully unblocked** by `composite_system_newton_rules` | low | high | PR-11 includes targeted unit test for the worst-case (3kg/2kg push) before integration; M5 milestone gate |
 | **`variant_id` accidentally non-deterministic** (set iteration, dict-hash randomization) | medium | high | CI gate `test_variant_id_stability.py` runs `all_rules_for_exercise` twice and compares (PR-23) |
@@ -288,6 +305,7 @@ If a PR turns out to need any of these, **stop and escalate** — it likely mean
 
 By M7 (end of Phase 6), the following must exist in `prototype_v3/`:
 
+- [ ] `pyproject.toml`, `pytest.ini`, `.pre-commit-config.yaml`, `.ruff.toml` — repo tooling (PR-00)
 - [ ] `shared_kernel/domain/` — fully populated (5 files)
 - [ ] `path_discovery/` — domain + engine + use cases (~10 files)
 - [ ] `llm_core/` — adapter + correction store (3 files)
@@ -299,7 +317,7 @@ By M7 (end of Phase 6), the following must exist in `prototype_v3/`:
 - [ ] `tests/architecture/` — 5 guards
 - [ ] `tests/fixtures/acceptance/` — 8 fixtures (statement.txt + parsed_exercise.json + expected_paths.json each) [already present in repo; verify CI passes them]
 - [ ] `tests/{physics,parsing,path_discovery,evaluation}/` — full v3 test suite
-- [ ] `subject_modules/physics/domain/families.md` — runtime-validated catalogue
+- [ ] `subject_modules/physics/domain/families.md` — runtime-validated **skeleton** catalogue (PR-25a; `name_el`/`curriculum_tag`/`example` filled by v3.x PR-25b before the matcher ships)
 - [ ] `scripts/validate_fixtures.py` — offline fixture validator
 - [ ] `prototype_v3/ARCHITECTURE.md` — gains a final «Implementation status: complete» note in the introduction; otherwise unchanged
 
