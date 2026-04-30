@@ -41,9 +41,7 @@ def _step_with_greek_formula() -> PathStep:
     return PathStep(
         variant_id="energy.work_gravity::w_grav_segment::launch_0::impact_1::b1",
         family="energy.work_gravity",
-        produced=QuantityRef(
-            name="W_gravity", phase="launch_0", end_phase="impact_1", body=1
-        ),
+        produced=QuantityRef(name="W_gravity", phase="launch_0", end_phase="impact_1", body=1),
         produced_value=300.0,
         formula_text="έργο βάρους: W = m·g·(y₀−y₁)",
     )
@@ -81,9 +79,7 @@ class TestRoundTrip:
     def test_multi_goal_round_trips(self) -> None:
         tree_alpha = PathTree(paths=(Path(steps=(_step_vy_impact(),)),))
         tree_beta = PathTree(paths=(Path(steps=(_step_with_greek_formula(),)),))
-        blob = dump_path_trees(
-            exercise_id="multi_goal", path_trees={"alpha": tree_alpha, "beta": tree_beta}
-        )
+        blob = dump_path_trees(exercise_id="multi_goal", path_trees={"alpha": tree_alpha, "beta": tree_beta})
         loaded = load_path_trees(blob)
         assert loaded == {"alpha": tree_alpha, "beta": tree_beta}
 

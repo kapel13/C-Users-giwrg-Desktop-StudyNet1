@@ -85,18 +85,8 @@ class TestSignature:
         b = QuantityRef(name="m", body=1)
         c = QuantityRef(name="vx", phase="p0", body=1)
 
-        s_ab = (
-            SolverState()
-            .with_quantity(a, 9.81)
-            .with_quantity(b, 2.0)
-            .with_quantity(c, 5.0)
-        )
-        s_ba = (
-            SolverState()
-            .with_quantity(c, 5.0)
-            .with_quantity(b, 2.0)
-            .with_quantity(a, 9.81)
-        )
+        s_ab = SolverState().with_quantity(a, 9.81).with_quantity(b, 2.0).with_quantity(c, 5.0)
+        s_ba = SolverState().with_quantity(c, 5.0).with_quantity(b, 2.0).with_quantity(a, 9.81)
         assert s_ab.signature() == s_ba.signature()
 
     def test_signature_includes_values(self) -> None:

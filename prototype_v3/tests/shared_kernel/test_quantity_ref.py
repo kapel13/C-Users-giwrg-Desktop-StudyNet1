@@ -173,14 +173,14 @@ class TestMalformedInputs:
     @pytest.mark.parametrize(
         "bad",
         [
-            "",                      # empty string
-            "m|badphase",            # 2 parts, body field starts with 'b' but non-digit
-            "m|x1",                  # 2 parts, body field missing 'b' prefix entirely
-            "x|p1|b0",               # body=0 (must be positive)
-            "x|p1|bnotanumber",      # 'b' prefix but non-digit body
-            "a|b|c|d|e|f",           # too many parts
-            "vx||b1",                # empty phase
-            "||",                    # all empty
+            "",  # empty string
+            "m|badphase",  # 2 parts, body field starts with 'b' but non-digit
+            "m|x1",  # 2 parts, body field missing 'b' prefix entirely
+            "x|p1|b0",  # body=0 (must be positive)
+            "x|p1|bnotanumber",  # 'b' prefix but non-digit body
+            "a|b|c|d|e|f",  # too many parts
+            "vx||b1",  # empty phase
+            "||",  # all empty
         ],
     )
     def test_malformed_raises_invariant_violation(self, bad: str) -> None:

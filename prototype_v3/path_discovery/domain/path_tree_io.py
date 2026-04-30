@@ -58,9 +58,7 @@ def dump_path_trees(
     return {
         "schema_version": CURRENT_SCHEMA_VERSION,
         "exercise_id": exercise_id,
-        "path_trees": {
-            goal_id: _dump_tree(tree) for goal_id, tree in path_trees.items()
-        },
+        "path_trees": {goal_id: _dump_tree(tree) for goal_id, tree in path_trees.items()},
     }
 
 
@@ -107,16 +105,12 @@ def load_path_trees(blob: dict[str, Any]) -> dict[str, PathTree]:
     version = blob["schema_version"]
     if version != CURRENT_SCHEMA_VERSION:
         raise InvariantViolation(
-            f"Unknown PathTree schema_version: {version!r} "
-            f"(loader supports {CURRENT_SCHEMA_VERSION})"
+            f"Unknown PathTree schema_version: {version!r} " f"(loader supports {CURRENT_SCHEMA_VERSION})"
         )
     if "path_trees" not in blob or not isinstance(blob["path_trees"], dict):
         raise InvariantViolation("PathTree blob missing 'path_trees' dict")
 
-    return {
-        goal_id: _load_tree(tree_blob)
-        for goal_id, tree_blob in blob["path_trees"].items()
-    }
+    return {goal_id: _load_tree(tree_blob) for goal_id, tree_blob in blob["path_trees"].items()}
 
 
 def _load_tree(tree_blob: dict[str, Any]) -> PathTree:
