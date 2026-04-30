@@ -165,6 +165,32 @@ Estimates παρακάτω είναι **per-PR effort για έναν senior Pyt
 
 Η ποιότητα προστατεύεται από **4 ανεξάρτητα review επίπεδα** που τρέχουν σε διαφορετικούς ρυθμούς. Κάθε επίπεδο έχει διαφορετικό σκοπό, διαφορετικά κριτήρια, διαφορετική διάρκεια. **Καμία φάση δεν αρχίζει χωρίς να έχει περάσει το αμέσως προηγούμενο gate.**
 
+### 5.0 Πού καταγράφονται τα reviews — `reviews/` directory
+
+Όλα τα reviews (πάνω από PR-level) γράφονται μέσα στο `prototype_v3/implementation/reviews/`:
+
+```
+reviews/
+├── README.md                    ← workflow και conventions
+├── milestones/                  ← M1–M7 milestone gate reviews (pre-created stubs)
+├── retrospectives/              ← Phase 0–6 retros (pre-created stubs)
+├── weekly/                      ← `week-NN.md` (one new file each Monday)
+├── spot-checks/                 ← `YYYY-MM-DD-<topic>.md` (when red flag triggers)
+└── lessons-learned.md           ← rolling log, append as you go
+```
+
+**Τα stub files υπάρχουν ήδη** για τα 7 milestones και τα 7 phase retros, με frontmatter `status: pending`. Όταν κάνεις review, ανοίγεις το αντίστοιχο file, αλλάζεις σε `status: in_progress`, γεμίζεις το template, και τέλος `status: complete` με το `outcome` field.
+
+**Process invariant:** πριν ξεκινήσει η επόμενη φάση, το milestone file ΠΡΕΠΕΙ να είναι `status: complete`. Αυτό ελέγχεται με:
+
+```bash
+grep -L "status: complete" prototype_v3/implementation/reviews/milestones/M<N>-*.md
+```
+
+Αν επιστρέφει το file, η φάση δεν είναι κλειστή — δεν ανοίγεις PR της επόμενης.
+
+Για PR-level reviews → GitHub PR description (ΟΧΙ στο `reviews/` dir). Για lessons → append στο `lessons-learned.md` καθώς δουλεύεις, **όχι** στο τέλος.
+
 ### 5.1 Per-PR review (κάθε PR, ~30–60 min)
 
 **Πότε:** Πριν από κάθε merge. Καμία εξαίρεση.
@@ -490,6 +516,7 @@ Copy this στο milestone review issue/doc:
 | Risk έχει κάλυψη; | `migration-and-risks.md §6` (risk register) |
 | Σύγκρουση μεταξύ docs | `ARCHITECTURE.md` wins. Bug στο ARCHITECTURE → escalate via §5.5 |
 | Δεν ξέρω πότε review | §5 παραπάνω |
+| Πού γράφω το review | `reviews/README.md` (§5.0 παραπάνω) |
 | PR template λείπει | §6.1 |
 
 ---

@@ -1,0 +1,3 @@
+# Architecture spot-checks land here as `YYYY-MM-DD-<topic>.md`.
+# Triggered by red flags from implementation-instructions.md §7 or spec ambiguity.
+# Free-form — record: trigger, decision, ARCHITECTURE.md update (if any), follow-up actions.
