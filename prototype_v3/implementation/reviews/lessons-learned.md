@@ -118,6 +118,18 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [process] Dispatcher splitting into per-frame helpers improves testability (PR-12)
+
+The `all_physics_rules` dispatcher in skill_rules.py is the most complex code in the project — 30+ family checks, 5 distinct dispatch branches (flat / inclined / energy / structural / shared-accel partition). Initially planned as one giant function. Split into 3 inner helpers: `_dispatch_flat_segment`, `_dispatch_inclined_segment`, `_dispatch_energy_segment`. Each has a clear single responsibility (frame-specific or cross-cutting). The flat-vs-inclined branch in the main loop is now a 2-line if/else. Result: 100% coverage achieved with targeted single-flag tests (one test per gated family) — would have been miserable to test with one monolithic function.
+
+References: `skill_rules.py::_dispatch_flat_segment / _dispatch_inclined_segment / _dispatch_energy_segment`.
+
+## 2026-05-01 — [physics] Single-segment conservative run is NOT a no-op for energy conservation (PR-12)
+
+Initial test assumption: «if only segment 2 is conservative (rough seg 1 blocks), no `energy.mechanical_conservation` rules emit.» Wrong. The conservative-run partitioning treats a single conservative segment as a 1-element run, and `energy_mechanical_conservation_rules(("phase_a", "phase_b"), body)` emits 2 rules (forward + reverse) for that 2-phase span. Physically correct: Em IS preserved across a smooth segment, regardless of what the previous segment did. The «blocking» property is that no conservation rule SPANS the rough segment — i.e., no rule like `Em[start] = Em[stop]` is emitted, only within-run rules like `Em[surface_change] = Em[stop]`. Lesson: when testing conservative-run partitioning, assert on the SPAN of emitted rules, not on their COUNT.
+
+References: `skill_rules.py::all_physics_rules` (energy mechanical conservation loop), `test_skill_rules.py::test_friction_segment_blocks_conservation`.
+
 ## 2026-05-01 — [process] When in doubt about cross-cutting helper placement, search ARCHITECTURE.md first (PR-11)
 
 PR-11's `composite_system_newton_rules` needed `_segment_force_indices` for internal/external force classification. Initial draft had it as a local private helper. Research-based search of ARCHITECTURE.md found §RQ-9 explicitly resolves placement to `skill_rules.py` (PR-12). Lesson: when adding a helper that LOOKS subject-specific but might be reused, grep for its name in ARCHITECTURE.md before deciding placement. Often the spec already answered the question. The cost of grepping = 30 seconds; the cost of refactoring later = a separate PR. Applied here as parametric injection (`segment_force_indices=None` arg with regex fallback) — PR-11 ships standalone, PR-12 plugs in canonical helper without breaking changes.

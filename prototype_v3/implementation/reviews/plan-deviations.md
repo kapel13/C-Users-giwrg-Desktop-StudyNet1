@@ -121,6 +121,27 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-12 — `rules_for_body` and `all_rules_for_exercise` take `segment_rule_families` as parametric injection
+
+**Spec source**: `ARCHITECTURE.md` §"skill_rules.py — two-level rule assembly" lines 770-794. Pr-details PR-12 §1.
+**What the spec says**: Spec example shows `seg_families = resolve_segment_rule_families(timeline.segment_regimes)` inlined inside `rules_for_body`. `resolve_segment_rule_families` lives in `physics/ingestion/engine/regime_rule_registry.py` (PR-13).
+**What we did**: PR-12 takes `segment_rule_families` as parametric arg (Path α from §6.1 review). `rules_for_body(exercise, body, segment_rule_families)`, `all_rules_for_exercise(exercise, segment_rule_families_per_body)`. PR-13 will provide the resolution layer that builds the dict from `BodyTimeline.segment_regimes` and feeds it to these functions.
+**Why**: pr-details PR-12 lists deps PR-07..PR-11 (no PR-13). Inlining the resolution call would create a dep on PR-13's `regime_rule_registry`, contradicting the spec's own dep declaration. Parametric injection ships PR-12 standalone with hand-built `seg_families` test inputs and lets PR-13 add a higher-level wrapper without changing PR-12's signature.
+**Spec sanction**: implicit (spec assumes PR-13 helper exists; we made the boundary parametric to ship PR-12 first).
+**Implications / follow-up**:
+  - PR-13 will add a wrapper like `all_rules_for_exercise_resolved(exercise) -> tuple[RuleVariant, ...]` that builds `segment_rule_families_per_body` via `resolve_segment_rule_families` and delegates to `all_rules_for_exercise`.
+  - The 8-fixture-BFS-pass acceptance criterion of PR-12 is **deferred to PR-13** (the M2 gate moves to PR-13 where ingestion-side resolution exists).
+  - Tests use semantic phase names (`release`, `impact`, `contact_0`) and hand-built `seg_families` to verify dispatcher logic.
+
+## PR-12 — `_FORCE_IDX` regex covers all 4 axes (`fxN`, `fyN`, `fsN`, `fnN`) plus `FN`/`th_FN`
+
+**Spec source**: pr-details PR-12 §8 shows `r"^f[xy](\d+)\||^F(\d+)\||^th_F(\d+)\|"` (only `fx`, `fy`).
+**What the spec says**: Pattern restricts to flat-frame 2 axes.
+**What we did**: Used `r"^f[xysn](\d+)\||^F(\d+)\||^th_F(\d+)\|"` — 4 axes (`x`, `y`, `s`, `n`).
+**Why**: Slope-frame indexed forces (`fs1`, `fn1`) ARE genuine indexed force components per the symbol convention (ARCHITECTURE.md §"inclined_frame_force_decomposition_rules"). Excluding them would mean inclined exercises with external forces fail force-index extraction. PR-11's `composite_system_newton_rules` already used the 4-axis form internally; PR-12's canonical version matches.
+**Spec sanction**: implicit (spec example was incomplete; ARCHITECTURE.md symbol convention covers all 4 axes).
+**Implications / follow-up**: Friction tokens (`fx_friction`, `fs_friction`, `f`) still excluded by regex anchoring (no digit follows). Tests verify both flat (`fx1`/`fy1`) and slope-frame (`fs1`/`fn1`) recognition.
+
 ## PR-11 — `composite_system_newton_rules` takes optional `segment_force_indices` arg (parametric injection)
 
 **Spec source**: `ARCHITECTURE.md` §RQ-9 + line 920 explicitly resolves force-index helpers placement to `skill_rules.py` (PR-12), not the law modules.
