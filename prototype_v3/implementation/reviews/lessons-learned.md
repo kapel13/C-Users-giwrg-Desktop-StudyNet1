@@ -118,6 +118,18 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [physics] `W_applied` and `W_net` are intentionally redundant (PR-10)
+
+`W_applied` (sum of external-force works) and `W_net` (total work including gravity + friction + external) are emitted as **separate** families with **no direct equation linking them**. This is by design (ARCHITECTURE.md line 1555): the BFS reaches `W_net` via two independent chains — one through individual `W_Fi` terms and one through `W_applied` — and dedup collapses fingerprint-equivalent paths. The redundancy is the point. Don't try to unify them under `W_net = W_gravity + W_friction + W_applied` — that would couple two families that should remain mathematically independent (e.g. teacher asks for `W_applied` directly even when no `W_net` exists in the exercise).
+
+References: `energy_laws.py` `energy_work_applied_sum_rules` + `energy_work_net_sum_rules`, ARCHITECTURE.md §"Relation to W_net".
+
+## 2026-05-01 — [physics] Atomic decomposition (RQ-5) survives BFS path explosion (PR-10)
+
+The kinetic-energy chain in v3 is `Ek → vm → vx,vy` (3 hops) where v2 had a single `Ek = ½·m·vy²` shortcut. Concern: would the longer chain produce a path explosion? Empirically no — `derivation_fingerprint` (PR-03) treats path order as irrelevant, so all reorderings of the same rule set collapse to one path. Atomic decomposition adds rule-firing diversity (more chains the BFS can try) without inflating the final PathTree's path count for typical exercises. The size penalty is on rule-library construction time (12 families vs 1 in v2), which is paid once per exercise — milliseconds.
+
+References: `energy_laws.py` (atomic decomposition principle pinned via `TestAtomicDecompositionRQ5`), `derivation_fingerprint` in `cycle_detection.py`.
+
 ## 2026-04-30 — [process] Closure-factory helpers extracted at the duplication threshold (PR-09 / PR-09b)
 
 PR-08 introduced `_make_unsigned_sum_fn` and friends as module-private factories in `dynamics_laws.py`, then PR-08 duplicated unsigned pair into `structural_laws.py`, and PR-09 duplicated all four into `inclined_plane_laws.py` — third copy. The user-approved refactor rule is «extract when ≥4 modules use the helper, not before». Rather than wait for PR-10 (`energy_laws.py`) to be the silent fourth duplicator, the extraction was done as a small standalone refactor PR (PR-09b) so PR-10 starts with a clean slate. Result: 46 lines of duplicated code removed, factories live in `shared_kernel/domain/compute_fn_factories.py`, `safe_div` lives in `shared_kernel/domain/numeric.py`. Process lesson: when you can predict the next duplicator, extract one PR ahead — keeps the consumer PR focused on its actual feature work.

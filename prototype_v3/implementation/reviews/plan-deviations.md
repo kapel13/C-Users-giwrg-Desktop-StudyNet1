@@ -121,6 +121,18 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-10 — energy_laws.py emits 12 families, not 11 as stated in pr-details
+
+**Spec source**: `pr-details.md` PR-10 §2 lists "11 rule families" but the actual list contains 12 entries (work_external_force_flat AND work_external_force_inclined are separate families per ARCHITECTURE.md lines 1505 + 1518; work_applied_sum AND work_net_sum are also separate per lines 1530 + 1557).
+**What the spec says**: "11 rule families" header but 12-entry bulleted list immediately below.
+**What we did**: Implemented 12 generators / 12 families exactly as ARCHITECTURE.md specifies. The "11" in pr-details is a typo — counting the bullets gives 12.
+**Why**: ARCHITECTURE.md is the authoritative source for the family taxonomy; pr-details summarizes it. Where they conflict on a counting detail, follow ARCHITECTURE.md verbatim.
+**Spec sanction**: implicit (ARCHITECTURE.md takes precedence; pr-details count is a typo).
+**Implications / follow-up**:
+  - All 12 generators implemented + tested. None merged.
+  - PR-12 caller dispatcher (skill_rules.all_physics_rules) calls all 12 separately per the integration snippet in ARCHITECTURE.md lines 1587-1640.
+  - If pr-details.md is updated post-implementation, the "11" → "12" should be corrected (low priority — informational only).
+
 ## PR-09b — Closure factories + safe_div centralized in shared_kernel
 
 **Spec source**: not in spec (refactor PR; user-approved process improvement).
