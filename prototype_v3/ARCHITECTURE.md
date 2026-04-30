@@ -314,27 +314,29 @@ class ParsedExercise(BaseModel):
 
     @model_validator(mode="after")
     def validate_structure(self) -> "ParsedExercise":
-        # 1. body_timelines non-empty; body indices unique and form 1..body_count
-        # 2. Per timeline: all phase_events keys must be in that timeline's phases
-        # 3. Per timeline: all segment from_phase/to_phase must be in that timeline's phases
-        # 4. Per timeline: all segment tags must be in KNOWN_REGIME_TAGS
-        # 5. All QuantityRef renders in `known`, in every `goal.quantity`, and in every
-        #    `goal.extra_known` key must parse cleanly
-        # 6. Per interaction: all body_phases keys must be valid body indices ≤ body_count
-        # 7. Per interaction: each body_phases[i] must be in body_timelines[i].phases
-        # 7b. Per interaction: if shared_time_from is set, its keys must be valid body
+        #  1. body_timelines non-empty; body indices unique and form 1..body_count
+        #  2. Per timeline: all phase_events keys must be in that timeline's phases
+        #  3. Per timeline: all phase_events values must be members of PhysicsEvent
+        #     (lowercase string enum: "apex", "ground_impact", "same_level")
+        #  4. Per timeline: all segment from_phase/to_phase must be in that timeline's phases
+        #  5. Per timeline: all segment tags must be in KNOWN_REGIME_TAGS
+        #  6. All QuantityRef renders in `known`, in every `goal.quantity`, and in every
+        #     `goal.extra_known` key must parse cleanly
+        #  7. Per interaction: all body_phases keys must be valid body indices ≤ body_count
+        #  8. Per interaction: each body_phases[i] must be in body_timelines[i].phases
+        #  9. Per interaction: if shared_time_from is set, its keys must be valid body
         #     indices ≤ body_count, and each shared_time_from[i] must be in
         #     body_timelines[i].phases
-        # 8. Per NewtonThirdLawPair: body_a != body_b; both ≤ body_count
-        # 9. Per NewtonThirdLawPair: segment (start, end) must appear as a SegmentRegime
-        #    in BOTH body_a's and body_b's timelines (shared interaction interval)
-        # 10. Per NewtonThirdLawPair: force_index_a must appear in at least one of
+        # 10. Per NewtonThirdLawPair: body_a != body_b; both ≤ body_count
+        # 11. Per NewtonThirdLawPair: segment (start, end) must appear as a SegmentRegime
+        #     in BOTH body_a's and body_b's timelines (shared interaction interval)
+        # 12. Per NewtonThirdLawPair: force_index_a must appear in at least one of
         #     `known`, any `goal.quantity`, or any `goal.extra_known` key, of the form
         #     f[xysn]{i}|start|end|b{body_a} or F{i}|start|end|b{body_a} or
         #     th_F{i}|start|end|b{body_a} (flat-frame axes x,y OR inclined-frame axes s,n);
         #     same for force_index_b with body_b
-        # 11. `goals` is non-empty; every `goal.id` is unique within the list
-        # 12. Each `goal.id` is a non-empty lowercase ASCII identifier (regex `[a-z][a-z0-9_]*`)
+        # 13. `goals` is non-empty; every `goal.id` is unique within the list
+        # 14. Each `goal.id` is a non-empty lowercase ASCII identifier (regex `[a-z][a-z0-9_]*`)
         # Raises ValidationError on any violation.
         ...
 ```
@@ -523,6 +525,8 @@ class PathTree:
 - **Small enough**: a typical `PathTree` has 5–60 paths × 3–10 steps × ~6 small fields per step → 50–500 KB per exercise per goal serialized. SQLite/Postgres `JSONB` storage is happy at that size; bulk-import of 10K exercises stays under 5 GB. Migration to a binary format if scale ever warrants is a local change.
 
 **Schema versioning**: the top-level `schema_version: int` field follows the same DF-3 sequential-version + migrate-on-load policy as `corrections.json`. v3.0 ships at `schema_version: 1`. Field add-without-rename → no version bump. Field rename or restructure → bump and write a `_migrate_v1_to_v2` chain in the loader.
+
+**Forward-compat field defaults at `schema_version: 1`**: a missing `paths_saturated` key on a `tree_blob` defaults to `False` — see the loader's `tree_blob.get("paths_saturated", False)` below. Same convention for `dedup_activated`. This is intentional and is **not** treated as a malformed payload: it lets early v3.0-pre fixtures (written before the field was finalized) and any out-of-band tooling that omits the flag round-trip through the loader without bumping `schema_version`. Unknown `schema_version` values, by contrast, raise — only missing-field tolerance is granted; unknown-version tolerance is not.
 
 **`variant_id` stability contract**: every `RuleVariant.id` is deterministic from `(family, scope_tuple, body_index, named_inverse_or_forward)` — the `id` formatter MUST be a pure function of these inputs and MUST NOT include line numbers, hashes, memory addresses, or other ephemeral data. This is the contract that makes recompute-on-demand match. Implementer note: a CI test (`tests/architecture/test_variant_id_stability.py`) that re-runs `all_rules_for_exercise` twice on the same `ParsedExercise` and asserts the two `id` sets are equal catches accidental nondeterminism (e.g. set-iteration order leaking into the id, dict-hash randomization).
 
@@ -723,11 +727,13 @@ def event_constraints(
 
 Each event produces a small set of `RuleVariant`s with `needs=()` (zero-argument) or with specific dependencies:
 
-| Event | Constraint |
-|---|---|
-| `APEX` | `vy_phase = 0` |
-| `SAME_LEVEL` | `dy_first_to_last = 0` (segment quantity spanning full trajectory) |
-| `GROUND_IMPACT` | `y_phase = 0` + signed `vy` fallback |
+| Event | Constraint | `RuleVariant.family` |
+|---|---|---|
+| `APEX` | `vy_phase = 0` | `events.apex` |
+| `SAME_LEVEL` | `dy_first_to_last = 0` (segment quantity spanning full trajectory) | `events.same_level` |
+| `GROUND_IMPACT` | `y_phase = 0` + signed `vy` fallback | `events.ground_impact` |
+
+**Family naming convention**: every `RuleVariant` emitted by `event_constraints()` carries a family string with the `events.` prefix (`events.apex`, `events.ground_impact`, `events.same_level`). This makes events a distinct family domain from the solution-strategy domains (`kinematics.*`, `energy.*`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*`, `cross_body.*`, `structural.*`). The strategy bucketer in `min_paths_per_strategy` uses this prefix to skip event steps when classifying a path's bucket — see RQ-11.
 
 **Scope of `PhysicsEvent`**: only **observable physical events during motion** — moments a teacher would mark on a trajectory diagram and that constrain quantities the BFS would otherwise be unable to derive. Initial conditions (zero starting velocity, single-axis launch) are **not** events — they belong in `ParsedExercise.known` as direct quantity emissions. See v2 Reference Notes for the full rationale on why `HORIZ_LAUNCH` and `FREE_FALL_DROP` were removed from this enum.
 
@@ -911,7 +917,9 @@ If no force indices are found for the body, `collinear_force_sum_rules` is not c
 
 ##### `_segment_force_indices(exercise, body, start, end)` — segment-scoped variant
 
-Used by `energy_laws.py` (mechanical-conservation gating, work-of-external-force-per-segment generation, work-net-sum term-list assembly). Same matching logic as `_extract_force_indices`, but additionally constrained to the specific segment by inspecting the QuantityRef scope tail. A force quantity is segment-scoped — its render string is `f<comp><i>|<start>|<end>|b<body>` (e.g. `fx1|launch_0|impact_1|b1`), or `F<i>|<start>|<end>|b<body>` for the magnitude form, or `th_F<i>|<start>|<end>|b<body>` for the angle form. The helper filters on the full `|<start>|<end>|b<body>` tail:
+**Placement**: lives in `skill_rules.py`, alongside `_extract_force_indices` (per RQ-9). Both helpers inspect `ParsedExercise` (a physics-level object) and are called only from `all_physics_rules()` — they belong with their caller, not with the law modules. Neither `dynamics_laws.py` nor `energy_laws.py` import these helpers: `all_physics_rules()` computes the index sets per segment and passes them as parameters into the law generators (see the dispatcher snippets at the end of this file).
+
+Used (indirectly via `all_physics_rules`) for `energy_laws.py` mechanical-conservation gating, work-of-external-force-per-segment generation, and work-net-sum term-list assembly. Same matching logic as `_extract_force_indices`, but additionally constrained to the specific segment by inspecting the QuantityRef scope tail. A force quantity is segment-scoped — its render string is `f<comp><i>|<start>|<end>|b<body>` (e.g. `fx1|launch_0|impact_1|b1`), or `F<i>|<start>|<end>|b<body>` for the magnitude form, or `th_F<i>|<start>|<end>|b<body>` for the angle form. The helper filters on the full `|<start>|<end>|b<body>` tail:
 
 ```python
 def _segment_force_indices(
@@ -2544,7 +2552,7 @@ Physics-specific wrapper over `llm_core/correction_store.py`. `scenario_id` is n
       "correction_reason": "LLM omitted segment_regimes for the ascent phase",
       "regime_tags": ["projectile_launch", "free_flight"],
       "phase_counts": [3],
-      "phase_events": ["APEX", "GROUND_IMPACT"],
+      "phase_events": ["apex", "ground_impact"],
       "source": "manual" | "auto_harvest",
       "harvested_at": "2026-04-16T12:34:56Z",
       "harvest_stage": "stage_2_cross_reference" | null
@@ -2593,7 +2601,7 @@ def ingest_statement(
     statement_text: str,
     extraction_payload: str | None = None,
     *,
-    container: dict,
+    container: Container,
     skip_cot: bool = False,
     max_validation_retries: int = 3,
 ) -> TeacherStatementIngestionResult:
@@ -2735,9 +2743,9 @@ Cost profile: most successful extractions land at attempt 1. Most retries clear 
 Two thin use cases wrap `ingest_statement` and the BFS to provide a stable
 application contract for the CLI and any UI:
 
-- **`generate_paths_from_statement(statement_text, extraction_payload, *, container, discovery_config=None)`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_trees(parsed_exercise)` (returns `dict[goal_id, PathTree]`) → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
+- **`generate_paths_from_statement(statement_text: str, extraction_payload: str, *, container: Container, discovery_config: DiscoveryConfig | None = None) -> TeacherStatementPathFlowResult`** — cached/fixture mode. Calls `ingest_statement(..., skip_cot=True)` → `generate_path_trees(parsed_exercise)` (returns `dict[goal_id, PathTree]`) → composes `TeacherStatementPathFlowResult`. No LLM call. Used by the test suite and by any caller that already has a Step 2 JSON.
 
-- **`generate_paths_from_live_statement(statement_text, *, container, discovery_config=None)`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature.
+- **`generate_paths_from_live_statement(statement_text: str, *, container: Container, discovery_config: DiscoveryConfig | None = None) -> TeacherStatementPathFlowResult`** — live LLM mode. Runs the two-step extraction (Step 1 CoT + Step 2 structured) via `container["llm_adapter"]`, serializes the Step 2 output to JSON, and delegates to `generate_paths_from_statement` with `skip_cot=True` on the nested `ingest_statement` call. All LLM-provider, API-key, and model configuration comes from the container — no adapter/api_key/model kwargs on the signature.
 
   **Exception scope** (narrow, not blanket): only **provider-level exceptions** are caught and converted to a `TeacherStatementPathFlowResult(outcome_code="guarded", path_trees={}, ...)` with a single `IngestionIssue(code="llm_provider_failure")`. The set is:
 
@@ -3045,7 +3053,7 @@ Outcome (aggregate, per the per-goal report):
 |---|---|---|---|
 | `ready` | Clean extraction, no warnings | Yes | No |
 | `needs_review` | Valid extraction, suspicious flags (e.g. empty rule set, weak regime tagging) | Yes | **Yes** — surface to UI |
-| `weak` | `ok=False` warnings only, goal likely reachable | Yes | Optional |
+| `weak` *(reserved, never produced in v3.0)* | Forward-compat slot; was the single-goal "warnings only, goal likely reachable" case. Subsumed by `needs_review` in v3.0 multi-goal mode. | n/a | n/a |
 | `fallback` | `ok=False` blocking fields, partial solve possible | Yes | Yes |
 | `guarded` | Stage 1/2 unrecoverable failure or LLM provider error | No | Yes (cannot proceed) |
 
@@ -3747,12 +3755,28 @@ class DiscoveryConfig:
 
 **API key source**: env var takes precedence; `.env` file as fallback via `python-dotenv`. If neither exists → raise `RuntimeError` on first LLM call (not on import).
 
-**Container**: simple dict-based DI, same pattern as v2. No DI framework for v3.0.
+**Container**: dict-based DI with a strict static schema. `Container` is a `TypedDict` defined in `bootstrap/container.py`; `build_container` returns it; every consumer (`ingest_statement`, `generate_paths_from_statement`, `generate_paths_from_live_statement`) types its `container` parameter as `Container`. mypy strict catches missing-key bugs at type-check time; the dict-access pattern (`container["llm_adapter"]`) is unchanged from v2 ergonomics. No DI framework, no runtime schema validator — the TypedDict is the schema.
+
+**`Container` TypedDict** (canonical definition, lives in `bootstrap/container.py`):
+
+```python
+from typing import TypedDict
+from llm_core.llm_adapter import LLMAdapter
+from path_discovery.engines.numerical_bfs import DiscoveryConfig
+from subject_modules.physics.ingestion.correction_store import PhysicsCorrectionStore
+
+class Container(TypedDict):
+    llm_adapter: LLMAdapter                    # provider-agnostic LLM interface
+    discovery_config: DiscoveryConfig          # BFS algorithmic params
+    correction_store: PhysicsCorrectionStore   # physics-specific correction lookup + harvest
+```
+
+All three keys are required. Future expansion (logger, telemetry, alternate stores) is added via `NotRequired[X]` (Python 3.11+) when the second consumer materialises — premature for v3.0.
 
 **Provider selection in `container.py`**:
 
 ```python
-def build_container(settings: BootstrapSettings) -> dict:
+def build_container(settings: BootstrapSettings) -> Container:
     match settings.llm_provider:
         case "openai":
             adapter = OpenAIAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
@@ -3760,10 +3784,18 @@ def build_container(settings: BootstrapSettings) -> dict:
             adapter = AnthropicAdapter(api_key=settings.openai_api_key, model=settings.llm_model)
         case _:
             raise ValueError(f"Unknown llm_provider: {settings.llm_provider}")
-    return {"llm_adapter": adapter, "discovery_config": DiscoveryConfig()}
+    return {
+        "llm_adapter": adapter,
+        "discovery_config": DiscoveryConfig(),
+        "correction_store": PhysicsCorrectionStore.from_file(
+            "subject_modules/physics/ingestion/corrections.json"
+        ),
+    }
 ```
 
 The key `openai_api_key` is intentionally named generically in the env var (`LLM_API_KEY` is also acceptable) — the provider determines how the key is used, not the field name.
+
+**Layering note**: `bootstrap/container.py` deliberately imports from `subject_modules/physics/` (for `PhysicsCorrectionStore`). This is the one allowed top-down coupling in the dependency graph — the bootstrap layer's job is to wire concrete subject implementations into the generic interfaces. The architecture invariant tests in `tests/architecture/test_import_graph.py` exempt `bootstrap/` from the «no `subject_modules.physics` imports» rule that applies to `path_discovery/`, `llm_core/`, and `shared_kernel/`.
 
 **Token / cost budget per exercise** (back-of-envelope, gpt-4o pricing as of 2026-04: $2.50/1M input, $10/1M output, ~4 chars per token for mixed Greek/English):
 
@@ -3785,9 +3817,9 @@ These are estimates, not contracts — refine after the first batch of real extr
 
 ### RQ-9: `_extract_force_indices()` placement and edge cases — RESOLVED
 
-**Decision**: The function lives in `skill_rules.py`. It inspects `ParsedExercise` (a physics-level object) and is called only from `all_physics_rules()` — it belongs with its caller, not in `dynamics_laws.py`.
+**Decision**: Both `_extract_force_indices(exercise, body)` (body-level) and `_segment_force_indices(exercise, body, start, end)` (segment-level) live in `skill_rules.py`, together with their shared `_FORCE_IDX` regex and `_all_quantity_keys(exercise)` helper. They inspect `ParsedExercise` (a physics-level object) and are called only from `all_physics_rules()` — they belong with their caller, not in `dynamics_laws.py` or `energy_laws.py`. The law generators do not import these helpers; instead `all_physics_rules()` computes the index sets per body / per segment and passes them as parameters into the law calls (see the dispatcher snippets in §"Integration with all_physics_rules()" for the exact call shape).
 
-Force indices are extracted from the **union** of `exercise.known`, every `goal.quantity` in `exercise.goals`, and every key in every `goal.extra_known` (see `_all_quantity_keys()` helper in `dynamics_laws.py`). If any sub-question asks for `fx1` but `F1`/`th_F1` are not given, the decomposition rules must still be generated — the BFS may derive `F1` and `th_F1` through other paths (Newton's law, geometry, etc.). Force indices are computed **once per body** for the whole exercise (not per goal); the rule library is shared across goals' BFS runs.
+Force indices are extracted from the **union** of `exercise.known`, every `goal.quantity` in `exercise.goals`, and every key in every `goal.extra_known` (see `_all_quantity_keys()` helper). If any sub-question asks for `fx1` but `F1`/`th_F1` are not given, the decomposition rules must still be generated — the BFS may derive `F1` and `th_F1` through other paths (Newton's law, geometry, etc.). Force indices at the body level are computed **once per body** for the whole exercise (not per goal); the rule library is shared across goals' BFS runs. Segment-level indices are computed **once per (body, segment)** at rule-generation time and passed into the law generators that consume them.
 
 ---
 
@@ -3804,7 +3836,7 @@ def infer_event_constraints(phase_events: dict[str, str], body: int, phases: lis
     return tuple(rules)
 ```
 
-Unknown event names raise `ValueError` (fail fast). An event name that doesn't map to `PhysicsEvent` means the LLM extraction was wrong — silently skipping would produce incorrect solver behavior. The `ParsedExercise.validate_structure()` validator should also check event names against `PhysicsEvent` values, catching this even earlier.
+Unknown event names raise `ValueError` (fail fast). An event name that doesn't map to `PhysicsEvent` means the LLM extraction was wrong — silently skipping would produce incorrect solver behavior. This is the second line of defence: `ParsedExercise.validate_structure()` rule #3 already enforces `PhysicsEvent` membership at Stage 1, so reaching `event_constraints` with an unknown name implies a bypass of that validator.
 
 ---
 
@@ -3819,7 +3851,49 @@ For each of the 6 acceptance exercises, a triplet of files under `tests/fixtures
 1. `<id>.statement.txt` — the Greek problem statement, verbatim.
 2. `<id>.parsed_exercise.json` — the expected `ParsedExercise` JSON (the Step 2 output the LLM should produce on this statement, by hand if necessary).
 3. `<id>.expected_paths.json` — JSON object **keyed by `goal_id`**, one entry per `GoalSpec` in the fixture's `parsed_exercise.json`. Each entry is a per-goal expected-paths block with the following fields:
-   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy for **this specific goal's PathTree** (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family domain prefixes: `kinematics.*` → `"kinematic"`, `energy.*` → `"energy"`, `dynamics.*` ∪ `flat.*` ∪ `inclined_plane.*` → `"newton"`, `cross_body.*` → `"cross_body"`, `structural.*` is not a strategy on its own (composition rules support every strategy). A path is bucketed by the highest-prefix family appearing in its steps; if multiple buckets co-occur, the path counts once for each. **Pure-`structural.*` paths** (no kinematic / energy / newton / cross_body family appears, only `structural.x_composition` / `structural.y_composition` / `structural.segment_composition`) are bucketed as **`"kinematic"`**: composition is the position/displacement skeleton on which kinematic reasoning rests, and a goal reachable through structural composition alone (e.g. `dx|p_i|p_j` from `x|p_i` and `x|p_j` directly given) is operationally a kinematic answer ("subtract the endpoints"). This convention keeps the bucket set closed and avoids a separate `"structural"` bucket that would never be the architecturally interesting outcome. **Event-family steps** (rules emitted by `events.py`'s `event_constraints()` — e.g. the `GROUND_IMPACT` signed-`vy` fallback) **do not have their own bucket** and **do not bucket the path**: they are passed through transparently and the path is bucketed by its dominant non-event family. Rationale: events encode initial/boundary conditions and closure rules, not solution strategies; a path that closes via `GROUND_IMPACT` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step, not a separate "events" strategy. Same convention applies to all current and future event families (`APEX`, `SAME_LEVEL`, `GROUND_IMPACT`, plus any later additions). Assertion: `len(paths_in_bucket(b)) >= min_paths_per_strategy[b]` for every `b` in this goal's dict.
+   - `min_paths_per_strategy: dict[str, int]` — minimum number of paths per high-level strategy for **this specific goal's PathTree** (e.g. `{"kinematic": 2, "energy": 1}`). Strategy buckets are derived from rule-family prefixes; the algorithm is canonical (set semantics — a path that touches multiple strategies counts in each):
+
+     ```python
+     _BUCKET_PREFIXES: dict[str, str | None] = {
+         "kinematics.":     "kinematic",
+         "energy.":         "energy",
+         "dynamics.":       "newton",
+         "flat.":           "newton",
+         "inclined_plane.": "newton",
+         "cross_body.":     "cross_body",
+         "structural.":     "_structural",   # marker — promoted to "kinematic" only on pure-structural paths
+         "events.":         None,            # passthrough — never buckets a path on its own
+     }
+
+     def bucket_of(family: str) -> str | None:
+         for prefix, bucket in _BUCKET_PREFIXES.items():
+             if family.startswith(prefix):
+                 return bucket
+         raise ValueError(f"Unknown family prefix in path step: {family!r}")
+
+     def path_buckets(path: Path) -> frozenset[str]:
+         raw = {bucket_of(s.family) for s in path.steps}
+         raw.discard(None)                          # event steps drop out
+         if raw == {"_structural"}:                 # pure-structural → kinematic
+             return frozenset({"kinematic"})
+         raw.discard("_structural")                 # mixed → drop the structural marker
+         if not raw:
+             # Pure-event path or empty: cannot happen in correct rule libraries.
+             # Fail loudly so an unexpected path-shape regression is caught immediately.
+             raise AssertionError(f"Path has no bucketable strategy family: {path}")
+         return frozenset(raw)                      # type: ignore[arg-type]
+
+     def paths_in_bucket(tree: PathTree, bucket: str) -> list[Path]:
+         return [p for p in tree.paths if bucket in path_buckets(p)]
+     ```
+
+     **Bucket semantics** (set, not single-pick):
+     - A path with `kinematics.const_accel` and `energy.work_energy_theorem` steps counts in **both** `"kinematic"` and `"energy"` buckets.
+     - **Pure-`structural.*` paths** (no kinematic / energy / newton / cross_body family appears, only `structural.x_composition` / `structural.y_composition` / `structural.segment_composition`) are bucketed as `"kinematic"`: composition is the position/displacement skeleton on which kinematic reasoning rests, and a goal reachable through structural composition alone (e.g. `dx|p_i|p_j` from `x|p_i` and `x|p_j` directly given) is operationally a kinematic answer ("subtract the endpoints"). This convention keeps the bucket set closed and avoids a separate `"structural"` bucket that would never be the architecturally interesting outcome.
+     - **Event-family steps** (`events.apex`, `events.ground_impact`, `events.same_level` — see `events.py` family naming convention above) do not bucket a path on their own. They pass through transparently, and the path is bucketed by its non-event families. Rationale: events encode boundary/closure conditions, not solution strategies; a path that closes via `events.ground_impact` after deriving `vm` from energy conservation is an *energy* path that happens to use an event-based final step.
+     - **Pure-event paths** (every step is `events.*`) raise `AssertionError`: such a path means the rule library is producing a goal-reaching chain from event constraints alone, which would indicate either a missing strategy family or a fixture under-specification — fail-fast catches the regression at CI time.
+
+     Assertion the test runner enforces: `len(paths_in_bucket(tree, b)) >= min_paths_per_strategy[b]` for every `b` in this goal's dict.
    - `must_contain_rule_families: list[str]` — every family ID listed here must appear in at least one `PathStep` across **this goal's** PathTree. Catches "the BFS reached the goal but skipped the architectural decision under test" regressions.
    - `must_not_contain_rule_families: list[str]` — no family ID listed here may appear in any `PathStep` of **this goal's** PathTree. Catches "v2 shortcut crept back in" regressions, e.g. `["rough_surface.constraint_normal_horizontal", "rough_surface.constraint_horizontal_net_force"]` for any flat-surface goal.
    - `expected_goal_value: float` — the numerical answer the BFS must produce for **this goal's** `quantity`, taken from any path's final `produced_value` in `path_trees[goal_id]`. Pinned with a tolerance so the fixture catches sign-convention bugs that `min_paths_per_strategy` cannot. Sign matters — for free-fall `vy_impact` the value is negative.

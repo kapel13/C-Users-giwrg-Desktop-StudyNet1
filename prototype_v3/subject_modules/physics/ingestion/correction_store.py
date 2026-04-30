@@ -34,7 +34,7 @@ JSON schema (one entry per correction):
           "correction_reason": "LLM omitted segment_regimes for ascent",
           "regime_tags":   ["projectile_launch", "free_flight"],
           "phase_counts":  [3],
-          "phase_events":  ["APEX", "GROUND_IMPACT"],
+          "phase_events":  ["apex", "ground_impact"],
           "source":        "manual" | "auto_harvest",
           "harvested_at":  "2026-04-16T12:34:56Z",
           "harvest_stage": "stage_2_cross_reference" | null

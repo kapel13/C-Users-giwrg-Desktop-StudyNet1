@@ -375,7 +375,7 @@ Exact derivation: body A starts at `y = 20`, `vy = 0`; body B starts at `y = 0`,
 **Validator coverage**: this fixture exercises Stage 2 cross-reference checks specific to the encounter pipeline:
 - `unknown_body_in_interaction` (would fire if `body_phases` referenced body 3)
 - `unknown_phase_in_interaction` (would fire if `body_phases[1] = "meet_2"` which is not in body 1's timeline)
-- `shared_time_from` validation (validator rule 7b) — the per-body start phases must be valid
+- `shared_time_from` validation (validator rule 9) — the per-body start phases must be valid
 - `unknown_phase_in_relation` (after mapper conversion) — the produced `RelationSpec`s' phase fields must resolve
 
 These are not regression tests in this fixture (the fixture is well-formed) but the offline fixture validator (`scripts/validate_fixtures.py`) does exercise them on every CI run — a future malformed fixture would surface here.

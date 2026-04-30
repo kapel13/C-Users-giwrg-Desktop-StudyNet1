@@ -4,8 +4,8 @@
       "body": 1,
       "phases": ["launch_0", "apex_1", "impact_2"],
       "phase_events": {
-        "apex_1": "APEX",
-        "impact_2": "SAME_LEVEL"
+        "apex_1": "apex",
+        "impact_2": "same_level"
       },
       "segment_regimes": [
         {

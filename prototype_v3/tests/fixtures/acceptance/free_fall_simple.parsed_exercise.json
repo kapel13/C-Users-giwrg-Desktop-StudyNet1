@@ -4,7 +4,7 @@
       "body": 1,
       "phases": ["drop_0", "impact_1"],
       "phase_events": {
-        "impact_1": "GROUND_IMPACT"
+        "impact_1": "ground_impact"
       },
       "segment_regimes": [
         {
