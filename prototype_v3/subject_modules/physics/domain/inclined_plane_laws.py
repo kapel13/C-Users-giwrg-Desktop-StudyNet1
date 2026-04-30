@@ -27,18 +27,21 @@ All gating (regime tags) lives in `skill_rules.py` (PR-12); this module
 emits rules unconditionally from its parameters. Trig contract (IBD-3):
 every angle goes through `_trig.py`.
 
-Helper duplication note: closure factories `_make_unsigned_sum_fn` /
-`_make_signed_sum_fn` etc. are duplicated in `dynamics_laws.py` and
-`structural_laws.py`. Logged as a future-refactor candidate in
-lessons-learned.md (PR-09 entry). Threshold for centralization is ≥4
-modules; current = 3.
+Closure factories (`make_unsigned_sum_fn`, `make_signed_sum_fn`, etc.)
+and `safe_div` live in `shared_kernel/domain/` (centralized in PR-09b
+after the third duplication; see lessons-learned and plan-deviations).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from prototype_v3.shared_kernel.domain import RuleVariant
+from prototype_v3.shared_kernel.domain import (
+    RuleVariant,
+    make_signed_solve_fn,
+    make_signed_sum_fn,
+    make_unsigned_solve_fn,
+    make_unsigned_sum_fn,
+    safe_div,
+)
 from prototype_v3.subject_modules.physics.domain._trig import (
     acos_deg,
     asin_deg,
@@ -70,56 +73,10 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     state,
 )
 
-# ----------------------------------------------------------------------
-# Numeric utilities (private, module-local — see lessons-learned PR-09)
-# ----------------------------------------------------------------------
+# Module-local zero guard for sign-direction checks (e.g. `fs_friction > +_ZERO_GUARD`
+# contradicting `sliding_down`). NOT a division guard — those use `safe_div` from
+# shared_kernel.numeric. Same numeric value (1e-12).
 _ZERO_GUARD = 1e-12
-
-
-def _safe_div(numerator: float, denominator: float) -> float:
-    if abs(denominator) < _ZERO_GUARD:
-        raise ValueError("division by zero")
-    return numerator / denominator
-
-
-def _make_unsigned_sum_fn(names: tuple[str, ...]) -> Callable[..., float]:
-    """`compute_fn` for `produces = Σ kwargs[name]` (all coefficients +1)."""
-
-    def fn(**kwargs: float) -> float:
-        return sum(kwargs[n] for n in names)
-
-    return fn
-
-
-def _make_unsigned_solve_fn(lhs_name: str, other_names: tuple[str, ...]) -> Callable[..., float]:
-    """Inverse of an all-+1-coefficient sum: `target = lhs - Σ others`."""
-
-    def fn(**kwargs: float) -> float:
-        return kwargs[lhs_name] - sum(kwargs[n] for n in other_names)
-
-    return fn
-
-
-def _make_signed_sum_fn(signed_names: tuple[tuple[str, int], ...]) -> Callable[..., float]:
-    """`compute_fn` for `produces = Σ sign · kwargs[name]`."""
-
-    def fn(**kwargs: float) -> float:
-        return sum(sign * kwargs[n] for n, sign in signed_names)
-
-    return fn
-
-
-def _make_signed_solve_fn(
-    lhs_name: str,
-    target_sign: int,
-    others_signed: tuple[tuple[str, int], ...],
-) -> Callable[..., float]:
-    """Inverse of a signed sum: `target = (lhs - Σ s·other) / target_sign`."""
-
-    def fn(**kwargs: float) -> float:
-        return (kwargs[lhs_name] - sum(s * kwargs[n] for n, s in others_signed)) / target_sign
-
-    return fn
 
 
 # ======================================================================
@@ -400,7 +357,7 @@ def inclined_perp_force_sum_rules(
             input_names=term_names,
             produces=fnn_ref,
             formula_text=f"{fnn_ref.render()} = {rendered_sum}",
-            compute_fn=_make_signed_sum_fn(signed_pairs),
+            compute_fn=make_signed_sum_fn(signed_pairs),
         )
     ]
 
@@ -419,7 +376,7 @@ def inclined_perp_force_sum_rules(
                     f"{target_ref.render()} = "  # type: ignore[attr-defined]
                     f"({fnn_ref.render()} - signed-sum-of-others) / ({target_sign:+d})"
                 ),
-                compute_fn=_make_signed_solve_fn("fnn", target_sign, others_signed),
+                compute_fn=make_signed_solve_fn("fnn", target_sign, others_signed),
             )
         )
 
@@ -473,7 +430,7 @@ def inclined_newton_perp_rules(start: str, end: str, body: int) -> tuple[RuleVar
             input_names=("fnn", "m"),
             produces=an_perp_ref,
             formula_text=f"{an_perp_ref.render()} = {fnn_ref.render()}/{m_ref.render()}",
-            compute_fn=lambda *, fnn, m: _safe_div(fnn, m),
+            compute_fn=lambda *, fnn, m: safe_div(fnn, m),
         ),
         RuleVariant(
             id=f"{fam}::m::{suffix}",
@@ -482,7 +439,7 @@ def inclined_newton_perp_rules(start: str, end: str, body: int) -> tuple[RuleVar
             input_names=("fnn", "an_perp"),
             produces=m_ref,
             formula_text=f"{m_ref.render()} = {fnn_ref.render()}/{an_perp_ref.render()}",
-            compute_fn=lambda *, fnn, an_perp: _safe_div(fnn, an_perp),
+            compute_fn=lambda *, fnn, an_perp: safe_div(fnn, an_perp),
         ),
     )
 
@@ -515,7 +472,7 @@ def inclined_newton_slope_rules(start: str, end: str, body: int) -> tuple[RuleVa
             input_names=("fns", "m"),
             produces=as_ref,
             formula_text=f"{as_ref.render()} = {fns_ref.render()}/{m_ref.render()}",
-            compute_fn=lambda *, fns, m: _safe_div(fns, m),
+            compute_fn=lambda *, fns, m: safe_div(fns, m),
         ),
         RuleVariant(
             id=f"{fam}::m::{suffix}",
@@ -524,7 +481,7 @@ def inclined_newton_slope_rules(start: str, end: str, body: int) -> tuple[RuleVa
             input_names=("fns", "as"),
             produces=m_ref,
             formula_text=f"{m_ref.render()} = {fns_ref.render()}/{as_ref.render()}",
-            compute_fn=lambda **kw: _safe_div(kw["fns"], kw["as"]),
+            compute_fn=lambda **kw: safe_div(kw["fns"], kw["as"]),
         ),
     )
 
@@ -565,7 +522,7 @@ def inclined_slope_force_sum_rules(
             input_names=term_names,
             produces=fns_ref,
             formula_text=f"{fns_ref.render()} = {rendered_sum}",
-            compute_fn=_make_unsigned_sum_fn(term_names),
+            compute_fn=make_unsigned_sum_fn(term_names),
         )
     ]
 
@@ -586,7 +543,7 @@ def inclined_slope_force_sum_rules(
                 input_names=("fns", *other_names),
                 produces=target_ref,  # type: ignore[arg-type]
                 formula_text=f"{target_ref.render()} = {fns_ref.render()}{rendered_others}",  # type: ignore[attr-defined]
-                compute_fn=_make_unsigned_solve_fn("fns", other_names),
+                compute_fn=make_unsigned_solve_fn("fns", other_names),
             )
         )
 

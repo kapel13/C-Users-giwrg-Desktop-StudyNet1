@@ -25,7 +25,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from prototype_v3.shared_kernel.domain import RuleVariant
+from prototype_v3.shared_kernel.domain import (
+    RuleVariant,
+    make_unsigned_solve_fn,
+    make_unsigned_sum_fn,
+)
 from prototype_v3.subject_modules.physics.domain.policies import (
     ADDITIVE_SEGMENT_NAMES,
 )
@@ -33,27 +37,6 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     segment,
     state,
 )
-
-
-# ----------------------------------------------------------------------
-# Variable-arity sum builders (mirror of dynamics_laws helpers)
-# ----------------------------------------------------------------------
-def _make_unsigned_sum_fn(names: tuple[str, ...]) -> Callable[..., float]:
-    """Build `compute_fn` for `produces = Σ kwargs[name]`."""
-
-    def fn(**kwargs: float) -> float:
-        return sum(kwargs[n] for n in names)
-
-    return fn
-
-
-def _make_unsigned_solve_fn(lhs_name: str, other_names: tuple[str, ...]) -> Callable[..., float]:
-    """Build inverse: `target = lhs - Σ others`."""
-
-    def fn(**kwargs: float) -> float:
-        return kwargs[lhs_name] - sum(kwargs[n] for n in other_names)
-
-    return fn
 
 
 # ======================================================================
@@ -204,7 +187,7 @@ def structural_segment_composition_rules(
                         input_names=term_names,
                         produces=whole_ref,
                         formula_text=f"{whole_ref.render()} = {rendered_forward}",
-                        compute_fn=_make_unsigned_sum_fn(term_names),
+                        compute_fn=make_unsigned_sum_fn(term_names),
                     )
                 )
 
@@ -225,7 +208,7 @@ def structural_segment_composition_rules(
                             formula_text=(
                                 f"{target_ref.render()} = " f"{whole_ref.render()}{rendered_others}"
                             ),
-                            compute_fn=_make_unsigned_solve_fn("whole", other_names),
+                            compute_fn=make_unsigned_solve_fn("whole", other_names),
                         )
                     )
 

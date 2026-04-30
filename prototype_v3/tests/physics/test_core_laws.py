@@ -18,7 +18,6 @@ import math
 import pytest
 
 from prototype_v3.subject_modules.physics.domain.core_laws import (
-    _safe_div,
     _solve_forward_time,
     _solve_time_from_velocity,
     kinematics_1d_const_accel_core_laws,
@@ -324,28 +323,19 @@ class TestDeterminism:
 
 
 # ----------------------------------------------------------------------
-# Trig contract — uses _trig.py (degrees), not radians
+# `_safe_div` was promoted to public `safe_div` in shared_kernel/numeric.py
+# (PR-09b). Direct unit tests for it now live in
+# `tests/shared_kernel/test_numeric.py::TestSafeDiv`. This file no longer
+# duplicates those tests — coverage of safe_div via core_laws.py call sites
+# is exercised by the kinematic-rule tests below (e.g. zero-`dt` guards).
 # ----------------------------------------------------------------------
-class TestSafeDiv:
-    def test_normal_division(self) -> None:
-        assert _safe_div(10.0, 2.0) == 5.0
-
-    def test_zero_divisor_raises(self) -> None:
-        with pytest.raises(ValueError, match="division by zero"):
-            _safe_div(10.0, 0.0)
-
-    def test_near_zero_divisor_raises(self) -> None:
-        with pytest.raises(ValueError):
-            _safe_div(10.0, 1e-15)
-
-
 class TestSolveForwardTime:
     def test_zero_acceleration_falls_back_to_disp_over_vel(self) -> None:
         # |acc| < zero-guard → t = disp/vel
         assert _solve_forward_time(disp=10.0, vel=2.0, acc=0.0) == pytest.approx(5.0)
 
     def test_zero_acceleration_zero_velocity_raises(self) -> None:
-        # disp/0 → ValueError via _safe_div
+        # disp/0 → ValueError via safe_div
         with pytest.raises(ValueError):
             _solve_forward_time(disp=10.0, vel=0.0, acc=0.0)
 

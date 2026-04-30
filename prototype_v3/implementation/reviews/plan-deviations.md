@@ -121,6 +121,20 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-09b — Closure factories + safe_div centralized in shared_kernel
+
+**Spec source**: not in spec (refactor PR; user-approved process improvement).
+**What we did**: Extracted four closure factories (`make_unsigned_sum_fn`, `make_unsigned_solve_fn`, `make_signed_sum_fn`, `make_signed_solve_fn`) into a new module `shared_kernel/domain/compute_fn_factories.py`. Promoted `_safe_div` (private in `core_laws.py` / `dynamics_laws.py` / `inclined_plane_laws.py`) to public `safe_div` in `shared_kernel/domain/numeric.py`. Renamed all call sites; deleted the duplicates in physics modules.
+**Why**: The factories were duplicated in three modules (`dynamics_laws`, `structural_laws`, `inclined_plane_laws`) by PR-09. The threshold rule from lessons-learned was «refactor when ≥4 modules use them». PR-10 (`energy_laws.py`) would be the fourth; the user approved doing the extraction as a small standalone PR before PR-10 to keep PR-10 focused. Same logic for `safe_div` (used in 3 modules already, would hit a fourth in `energy_laws`).
+**Spec sanction**: approved-by-user (chat-level review).
+**Implications / follow-up**:
+  - All four physics-rule modules (`core_laws`, `dynamics_laws`, `structural_laws`, `inclined_plane_laws`) now import the helpers from `shared_kernel.domain`.
+  - 46 lines of duplicated code removed.
+  - `tests/shared_kernel/test_compute_fn_factories.py` (NEW, 13 tests) and `test_numeric.py::TestSafeDiv` (9 new tests) pin the direct API.
+  - Tests in `test_core_laws.py::TestSafeDiv` removed (covered by `test_numeric.py`).
+  - `shared_kernel/domain/__init__.py` re-exports the new public symbols + `DIVISION_ZERO_GUARD` constant.
+  - The lessons-learned «threshold for centralization» entry updated: refactored at threshold rather than crossing it.
+
 ## PR-09 — `_kinematics_1d_const_accel` / `_kinematics_1d_uniform` promoted to public
 
 **Spec source**: `ARCHITECTURE.md` §"inclined_kinematics_const_accel_laws" (line 1261) — «Delegates to `_kinematics_1d_const_accel(start, end, body, vel="vs", acc="as", disp="ds")` from `core_laws.py`».

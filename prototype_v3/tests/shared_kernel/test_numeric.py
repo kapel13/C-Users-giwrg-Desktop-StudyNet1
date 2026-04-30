@@ -5,19 +5,25 @@ Per ARCHITECTURE.md §IBD-4 (Numeric tolerance policy).
 The module ships:
   is_finite_number(x: float) -> bool      # NaN/Inf rejection (carried from v2)
   quantities_equal(a: float, b: float)    # math.isclose hybrid tolerance
+  safe_div(numerator, denominator)        # zero-guarded division (PR-09b)
   QUANTITY_REL_TOL = 1e-6
   QUANTITY_ABS_TOL = 1e-9
+  DIVISION_ZERO_GUARD = 1e-12
 """
 
 from __future__ import annotations
 
 import math
 
+import pytest
+
 from prototype_v3.shared_kernel.domain.numeric import (
+    DIVISION_ZERO_GUARD,
     QUANTITY_ABS_TOL,
     QUANTITY_REL_TOL,
     is_finite_number,
     quantities_equal,
+    safe_div,
 )
 
 
@@ -125,3 +131,41 @@ class TestQuantitiesEqualDelegatesToIsclose:
         ]:
             expected = math.isclose(a, b, rel_tol=QUANTITY_REL_TOL, abs_tol=QUANTITY_ABS_TOL)
             assert quantities_equal(a, b) is expected
+
+
+# ----------------------------------------------------------------------
+# safe_div — zero-guarded division (PR-09b)
+# ----------------------------------------------------------------------
+class TestSafeDiv:
+    def test_normal_division(self) -> None:
+        assert safe_div(10.0, 2.0) == 5.0
+
+    def test_negative_numerator(self) -> None:
+        assert safe_div(-10.0, 2.0) == -5.0
+
+    def test_negative_denominator(self) -> None:
+        assert safe_div(10.0, -2.0) == -5.0
+
+    def test_zero_numerator_nonzero_denominator(self) -> None:
+        assert safe_div(0.0, 5.0) == 0.0
+
+    def test_zero_denominator_raises(self) -> None:
+        with pytest.raises(ValueError, match="division by zero"):
+            safe_div(10.0, 0.0)
+
+    def test_near_zero_denominator_raises(self) -> None:
+        # |denom| < DIVISION_ZERO_GUARD ⇒ rejected
+        with pytest.raises(ValueError, match="division by zero"):
+            safe_div(10.0, 1e-13)
+
+    def test_near_zero_negative_denominator_raises(self) -> None:
+        with pytest.raises(ValueError, match="division by zero"):
+            safe_div(10.0, -1e-13)
+
+    def test_just_above_guard_succeeds(self) -> None:
+        # Denominator at exactly the guard threshold passes
+        result = safe_div(1.0, DIVISION_ZERO_GUARD * 10)
+        assert math.isfinite(result)
+
+    def test_division_zero_guard_constant_value(self) -> None:
+        assert DIVISION_ZERO_GUARD == 1e-12

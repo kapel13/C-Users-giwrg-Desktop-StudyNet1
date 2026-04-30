@@ -30,7 +30,7 @@ Direct math.{sin,cos,...} imports are CI-forbidden in this file
 
 from __future__ import annotations
 
-from prototype_v3.shared_kernel.domain import RuleVariant
+from prototype_v3.shared_kernel.domain import RuleVariant, safe_div
 from prototype_v3.subject_modules.physics.domain._trig import (
     acos_deg,
     asin_deg,
@@ -40,19 +40,13 @@ from prototype_v3.subject_modules.physics.domain._trig import (
 from prototype_v3.subject_modules.physics.domain.quantities import segment, state
 
 # ----------------------------------------------------------------------
-# Numeric utilities (private)
+# Numeric utilities (private to this module)
+#
+# `safe_div` lives in shared_kernel.domain.numeric (PR-09b refactor).
+# The two solver helpers below are kinematic-specific (quadratic root
+# selection, time-from-velocity-update) so they stay here.
 # ----------------------------------------------------------------------
 _ZERO_GUARD = 1e-12
-
-
-def _safe_div(numerator: float, denominator: float) -> float:
-    """Division with a small zero guard.
-
-    Raises ValueError on degenerate divisor; the BFS catches and skips.
-    """
-    if abs(denominator) < _ZERO_GUARD:
-        raise ValueError("division by zero")
-    return numerator / denominator
 
 
 def _solve_forward_time(*, disp: float, vel: float, acc: float) -> float:
@@ -62,7 +56,7 @@ def _solve_forward_time(*, disp: float, vel: float, acc: float) -> float:
     Otherwise solves the quadratic, picks the non-negative root.
     """
     if abs(acc) < _ZERO_GUARD:
-        return _safe_div(disp, vel)
+        return safe_div(disp, vel)
     discriminant = vel * vel + 2.0 * acc * disp
     if discriminant < 0:
         raise ValueError("no real time root for displacement update")
@@ -136,7 +130,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("vel_start", "vel_end", "dt"),
             produces=acc_ref,
             formula_text=f"{acc_ref.render()} = ({vel_end.render()} - {vel_start.render()})/{dt_ref.render()}",
-            compute_fn=lambda *, vel_start, vel_end, dt: _safe_div(vel_end - vel_start, dt),
+            compute_fn=lambda *, vel_start, vel_end, dt: safe_div(vel_end - vel_start, dt),
         ),
         RuleVariant(
             id=f"{family}::dt_from_v0_v_a::{start}::{end}::b{body}",
@@ -166,7 +160,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("disp", "acc", "dt"),
             produces=vel_start,
             formula_text=f"{vel_start.render()} = ({disp_ref.render()} - ½·{acc_ref.render()}·{dt_ref.render()}²)/{dt_ref.render()}",
-            compute_fn=lambda *, disp, acc, dt: _safe_div(disp - 0.5 * acc * dt * dt, dt),
+            compute_fn=lambda *, disp, acc, dt: safe_div(disp - 0.5 * acc * dt * dt, dt),
         ),
         RuleVariant(
             id=f"{family}::acc_from_disp_v0_t::{start}::{end}::b{body}",
@@ -175,7 +169,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("disp", "vel_start", "dt"),
             produces=acc_ref,
             formula_text=f"{acc_ref.render()} = 2·({disp_ref.render()} - {vel_start.render()}·{dt_ref.render()})/{dt_ref.render()}²",
-            compute_fn=lambda *, disp, vel_start, dt: _safe_div(2.0 * (disp - vel_start * dt), dt * dt),
+            compute_fn=lambda *, disp, vel_start, dt: safe_div(2.0 * (disp - vel_start * dt), dt * dt),
         ),
         RuleVariant(
             id=f"{family}::dt_from_disp_v0_a::{start}::{end}::b{body}",
@@ -194,7 +188,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("vel_start", "vel_end", "disp"),
             produces=acc_ref,
             formula_text=f"{acc_ref.render()} = ({vel_end.render()}² - {vel_start.render()}²)/(2·{disp_ref.render()})",
-            compute_fn=lambda *, vel_start, vel_end, disp: _safe_div(
+            compute_fn=lambda *, vel_start, vel_end, disp: safe_div(
                 vel_end * vel_end - vel_start * vel_start, 2.0 * disp
             ),
         ),
@@ -205,7 +199,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("vel_start", "vel_end", "acc"),
             produces=disp_ref,
             formula_text=f"{disp_ref.render()} = ({vel_end.render()}² - {vel_start.render()}²)/(2·{acc_ref.render()})",
-            compute_fn=lambda *, vel_start, vel_end, acc: _safe_div(
+            compute_fn=lambda *, vel_start, vel_end, acc: safe_div(
                 vel_end * vel_end - vel_start * vel_start, 2.0 * acc
             ),
         ),
@@ -226,7 +220,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("disp", "vel_end", "dt"),
             produces=vel_start,
             formula_text=f"{vel_start.render()} = 2·{disp_ref.render()}/{dt_ref.render()} - {vel_end.render()}",
-            compute_fn=lambda *, disp, vel_end, dt: _safe_div(2.0 * disp, dt) - vel_end,
+            compute_fn=lambda *, disp, vel_end, dt: safe_div(2.0 * disp, dt) - vel_end,
         ),
         RuleVariant(
             id=f"{family}::vel_end_from_avg::{start}::{end}::b{body}",
@@ -235,7 +229,7 @@ def kinematics_1d_const_accel_parametric(
             input_names=("disp", "vel_start", "dt"),
             produces=vel_end,
             formula_text=f"{vel_end.render()} = 2·{disp_ref.render()}/{dt_ref.render()} - {vel_start.render()}",
-            compute_fn=lambda *, disp, vel_start, dt: _safe_div(2.0 * disp, dt) - vel_start,
+            compute_fn=lambda *, disp, vel_start, dt: safe_div(2.0 * disp, dt) - vel_start,
         ),
     )
 
@@ -280,7 +274,7 @@ def kinematics_1d_uniform_parametric(
             input_names=("disp", "dt"),
             produces=vel_start,
             formula_text=f"{vel_start.render()} = {disp_ref.render()}/{dt_ref.render()}",
-            compute_fn=lambda *, disp, dt: _safe_div(disp, dt),
+            compute_fn=lambda *, disp, dt: safe_div(disp, dt),
         ),
         RuleVariant(
             id=f"{family}::dt_from_disp_v::{start}::{end}::b{body}",
@@ -289,7 +283,7 @@ def kinematics_1d_uniform_parametric(
             input_names=("disp", "vel"),
             produces=dt_ref,
             formula_text=f"{dt_ref.render()} = {disp_ref.render()}/{vel_start.render()}",
-            compute_fn=lambda *, disp, vel: _safe_div(disp, vel),
+            compute_fn=lambda *, disp, vel: safe_div(disp, vel),
         ),
         RuleVariant(
             id=f"{family}::vel_end_equals_vel_start::{start}::{end}::b{body}",
@@ -368,7 +362,7 @@ def projectile_vertical_motion_laws(start: str, end: str, body: int) -> tuple[Ru
             input_names=("vy_start", "vy_end", "dt"),
             produces=ay_ref,
             formula_text=f"{ay_ref.render()} = ({vy_end.render()} - {vy_start.render()})/{dt_ref.render()}",
-            compute_fn=lambda *, vy_start, vy_end, dt: _safe_div(vy_end - vy_start, dt),
+            compute_fn=lambda *, vy_start, vy_end, dt: safe_div(vy_end - vy_start, dt),
         ),
         RuleVariant(
             id=f"{fam_v}::dt::{start}::{end}::b{body}",
@@ -397,7 +391,7 @@ def projectile_vertical_motion_laws(start: str, end: str, body: int) -> tuple[Ru
             input_names=("dy", "ay", "dt"),
             produces=vy_start,
             formula_text=f"{vy_start.render()} = ({dy_ref.render()} - ½·{ay_ref.render()}·{dt_ref.render()}²)/{dt_ref.render()}",
-            compute_fn=lambda *, dy, ay, dt: _safe_div(dy - 0.5 * ay * dt * dt, dt),
+            compute_fn=lambda *, dy, ay, dt: safe_div(dy - 0.5 * ay * dt * dt, dt),
         ),
         RuleVariant(
             id=f"{fam_d}::dt::{start}::{end}::b{body}",

@@ -36,6 +36,11 @@ import math
 QUANTITY_REL_TOL: float = 1e-6
 QUANTITY_ABS_TOL: float = 1e-9
 
+# Zero guard for `safe_div` and degenerate-divisor checks across rule modules.
+# Tighter than QUANTITY_ABS_TOL because this is a pre-division guard, not an
+# equality test — only catches values numerically indistinguishable from 0.
+DIVISION_ZERO_GUARD: float = 1e-12
+
 
 def is_finite_number(value: float) -> bool:
     """Return True iff `value` is a finite real (not NaN, not ±Inf)."""
@@ -52,3 +57,19 @@ def quantities_equal(a: float, b: float) -> bool:
     - Real divergence rejected: `5.0` ≢ `2.6458` (regression-failure pattern).
     """
     return math.isclose(a, b, rel_tol=QUANTITY_REL_TOL, abs_tol=QUANTITY_ABS_TOL)
+
+
+def safe_div(numerator: float, denominator: float) -> float:
+    """Division with a zero-guard suitable for rule-engine compute_fn callbacks.
+
+    Raises `ValueError("division by zero")` when `|denominator| < 1e-12`.
+    The BFS engine catches `ValueError` and skips the offending rule fire,
+    so this is the canonical way to express «produces a result only when the
+    divisor is non-zero» without polluting compute_fn callers with try/except.
+
+    Centralized here (PR-09b) to remove duplication across `core_laws`,
+    `dynamics_laws`, and `inclined_plane_laws`.
+    """
+    if abs(denominator) < DIVISION_ZERO_GUARD:
+        raise ValueError("division by zero")
+    return numerator / denominator

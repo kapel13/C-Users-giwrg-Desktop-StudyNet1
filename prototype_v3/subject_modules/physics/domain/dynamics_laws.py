@@ -27,9 +27,14 @@ Trig contract (IBD-3): every angle goes through `_trig.py`.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from prototype_v3.shared_kernel.domain import RuleVariant
+from prototype_v3.shared_kernel.domain import (
+    RuleVariant,
+    make_signed_solve_fn,
+    make_signed_sum_fn,
+    make_unsigned_solve_fn,
+    make_unsigned_sum_fn,
+    safe_div,
+)
 from prototype_v3.subject_modules.physics.domain._trig import (
     acos_deg,
     asin_deg,
@@ -50,66 +55,10 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     segment,
 )
 
-# ----------------------------------------------------------------------
-# Numeric utilities (private, module-local per v2 pattern)
-# ----------------------------------------------------------------------
+# Module-local zero guard kept for sign-direction guards (fx_friction sign
+# checks against ±_ZERO_GUARD); not a division guard, so it does NOT use
+# shared_kernel.numeric.DIVISION_ZERO_GUARD by name. Same numeric value.
 _ZERO_GUARD = 1e-12
-
-
-def _safe_div(numerator: float, denominator: float) -> float:
-    if abs(denominator) < _ZERO_GUARD:
-        raise ValueError("division by zero")
-    return numerator / denominator
-
-
-# ----------------------------------------------------------------------
-# Variable-arity sum builders (closures over name lists; default-arg
-# capture avoids the late-binding lambda gotcha)
-# ----------------------------------------------------------------------
-def _make_unsigned_sum_fn(names: tuple[str, ...]) -> Callable[..., float]:
-    """Build `compute_fn` for `produces = Σ kwargs[name]` (all coefficients +1)."""
-
-    def fn(**kwargs: float) -> float:
-        return sum(kwargs[n] for n in names)
-
-    return fn
-
-
-def _make_unsigned_solve_fn(lhs_name: str, other_names: tuple[str, ...]) -> Callable[..., float]:
-    """Build inverse of an all-+1-coefficient sum: `target = lhs - Σ others`."""
-
-    def fn(**kwargs: float) -> float:
-        return kwargs[lhs_name] - sum(kwargs[n] for n in other_names)
-
-    return fn
-
-
-def _make_signed_sum_fn(
-    signed_names: tuple[tuple[str, int], ...],
-) -> Callable[..., float]:
-    """Build `compute_fn` for `produces = Σ sign · kwargs[name]`."""
-
-    def fn(**kwargs: float) -> float:
-        return sum(sign * kwargs[n] for n, sign in signed_names)
-
-    return fn
-
-
-def _make_signed_solve_fn(
-    lhs_name: str,
-    target_sign: int,
-    others_signed: tuple[tuple[str, int], ...],
-) -> Callable[..., float]:
-    """Build inverse of a signed sum equation `lhs = target_sign·target + Σ s·other`.
-
-    Solve: `target = (lhs - Σ s·other) / target_sign`. Coefficients are ±1
-    in this codebase, so the division is integer-exact.
-    """
-
-    def fn(**kwargs: float) -> float:
-        return (kwargs[lhs_name] - sum(s * kwargs[n] for n, s in others_signed)) / target_sign
-
-    return fn
 
 
 # ======================================================================
@@ -155,7 +104,7 @@ def newton_axis_laws(
                         input_names=("fnx", "m"),
                         produces=ax,
                         formula_text=f"{ax.render()} = {fnx.render()}/{mass.render()}",
-                        compute_fn=lambda *, fnx, m: _safe_div(fnx, m),
+                        compute_fn=lambda *, fnx, m: safe_div(fnx, m),
                     ),
                     RuleVariant(
                         id=f"dynamics.newton_y::fny::{start}::{end}::b{body}",
@@ -173,7 +122,7 @@ def newton_axis_laws(
                         input_names=("fny", "m"),
                         produces=ay,
                         formula_text=f"{ay.render()} = {fny.render()}/{mass.render()}",
-                        compute_fn=lambda *, fny, m: _safe_div(fny, m),
+                        compute_fn=lambda *, fny, m: safe_div(fny, m),
                     ),
                 )
             )
@@ -244,7 +193,7 @@ def weight_magnitude_laws(
                         input_names=("w", "g"),
                         produces=mass,
                         formula_text=f"{mass.render()} = {w.render()}/{grav.render()}",
-                        compute_fn=lambda *, w, g: _safe_div(w, g),
+                        compute_fn=lambda *, w, g: safe_div(w, g),
                     ),
                     RuleVariant(
                         id=f"dynamics.weight_magnitude::g::{start}::{end}::b{body}",
@@ -253,7 +202,7 @@ def weight_magnitude_laws(
                         input_names=("w", "m"),
                         produces=grav,
                         formula_text=f"{grav.render()} = {w.render()}/{mass.render()}",
-                        compute_fn=lambda *, w, m: _safe_div(w, m),
+                        compute_fn=lambda *, w, m: safe_div(w, m),
                     ),
                 )
             )
@@ -294,7 +243,7 @@ def friction_scalar_laws(
                         input_names=("f", "n"),
                         produces=mu,
                         formula_text=f"{mu.render()} = {f.render()}/{n.render()}",
-                        compute_fn=lambda *, f, n: _safe_div(f, n),
+                        compute_fn=lambda *, f, n: safe_div(f, n),
                     ),
                     RuleVariant(
                         id=f"dynamics.friction::n::{start}::{end}::b{body}",
@@ -303,7 +252,7 @@ def friction_scalar_laws(
                         input_names=("f", "mu"),
                         produces=n,
                         formula_text=f"{n.render()} = {f.render()}/{mu.render()}",
-                        compute_fn=lambda *, f, mu: _safe_div(f, mu),
+                        compute_fn=lambda *, f, mu: safe_div(f, mu),
                     ),
                 )
             )
@@ -463,7 +412,7 @@ def collinear_force_sum_rules(
             input_names=term_names,
             produces=fnx_ref,
             formula_text=f"{fnx_ref.render()} = {rendered_sum}",
-            compute_fn=_make_unsigned_sum_fn(term_names),
+            compute_fn=make_unsigned_sum_fn(term_names),
         )
     ]
 
@@ -485,7 +434,7 @@ def collinear_force_sum_rules(
                 input_names=("fnx", *other_names),
                 produces=target_ref,  # type: ignore[arg-type]
                 formula_text=f"{target_ref.render()} = {fnx_ref.render()}{rendered_others}",  # type: ignore[attr-defined]
-                compute_fn=_make_unsigned_solve_fn("fnx", other_names),
+                compute_fn=make_unsigned_solve_fn("fnx", other_names),
             )
         )
 
@@ -542,7 +491,7 @@ def flat_fy_force_sum_rules(
             input_names=term_names,
             produces=fny_ref,
             formula_text=f"{fny_ref.render()} = {rendered_sum}",
-            compute_fn=_make_signed_sum_fn(signed_pairs),
+            compute_fn=make_signed_sum_fn(signed_pairs),
         )
     ]
 
@@ -562,7 +511,7 @@ def flat_fy_force_sum_rules(
                     f"{target_ref.render()} = "  # type: ignore[attr-defined]
                     f"({fny_ref.render()} - signed-sum-of-others) / ({target_sign:+d})"
                 ),
-                compute_fn=_make_signed_solve_fn("fny", target_sign, others_signed),
+                compute_fn=make_signed_solve_fn("fny", target_sign, others_signed),
             )
         )
 
@@ -629,7 +578,7 @@ def flat_newton_y_rules(
             input_names=("fny", "m"),
             produces=ay_ref,
             formula_text=f"{ay_ref.render()} = {fny_ref.render()}/{m_ref.render()}",
-            compute_fn=lambda *, fny, m: _safe_div(fny, m),
+            compute_fn=lambda *, fny, m: safe_div(fny, m),
         ),
         RuleVariant(
             id=f"{fam}::m::{suffix}",
@@ -638,7 +587,7 @@ def flat_newton_y_rules(
             input_names=("fny", "ay"),
             produces=m_ref,
             formula_text=f"{m_ref.render()} = {fny_ref.render()}/{ay_ref.render()}",
-            compute_fn=lambda *, fny, ay: _safe_div(fny, ay),
+            compute_fn=lambda *, fny, ay: safe_div(fny, ay),
         ),
     )
 

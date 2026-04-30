@@ -118,11 +118,11 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
-## 2026-04-30 — [process] Closure-factory helpers triplicated; refactor when ≥4 modules use them (PR-09)
+## 2026-04-30 — [process] Closure-factory helpers extracted at the duplication threshold (PR-09 / PR-09b)
 
-PR-08 introduced `_make_unsigned_sum_fn` / `_make_unsigned_solve_fn` / `_make_signed_sum_fn` / `_make_signed_solve_fn` as module-private factory functions in `dynamics_laws.py`. PR-08 also duplicated the unsigned pair into `structural_laws.py`. PR-09 needed all four again — duplicated into `inclined_plane_laws.py`. This is the **third** copy. The threshold for centralization is "≥4 modules use the helper" (so the cost of an extra import outweighs the cost of duplication). When `energy_laws.py` (PR-10) needs them, that triggers the refactor: extract into a shared module like `shared_kernel/domain/compute_fn_factories.py` (subject-agnostic, just RuleVariant-shaped) and update all callers in one PR.
+PR-08 introduced `_make_unsigned_sum_fn` and friends as module-private factories in `dynamics_laws.py`, then PR-08 duplicated unsigned pair into `structural_laws.py`, and PR-09 duplicated all four into `inclined_plane_laws.py` — third copy. The user-approved refactor rule is «extract when ≥4 modules use the helper, not before». Rather than wait for PR-10 (`energy_laws.py`) to be the silent fourth duplicator, the extraction was done as a small standalone refactor PR (PR-09b) so PR-10 starts with a clean slate. Result: 46 lines of duplicated code removed, factories live in `shared_kernel/domain/compute_fn_factories.py`, `safe_div` lives in `shared_kernel/domain/numeric.py`. Process lesson: when you can predict the next duplicator, extract one PR ahead — keeps the consumer PR focused on its actual feature work.
 
-References: `dynamics_laws.py` `_make_*_sum_fn`, `structural_laws.py` `_make_*_sum_fn`, `inclined_plane_laws.py` `_make_*_sum_fn`.
+References: `shared_kernel/domain/compute_fn_factories.py` (new in PR-09b), plan-deviations PR-09b.
 
 ## 2026-04-30 — [physics] Slope-frame lambda for compute_fn cannot use `as` keyword in `*, ` form (PR-09)
 
