@@ -118,6 +118,18 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [process] When in doubt about cross-cutting helper placement, search ARCHITECTURE.md first (PR-11)
+
+PR-11's `composite_system_newton_rules` needed `_segment_force_indices` for internal/external force classification. Initial draft had it as a local private helper. Research-based search of ARCHITECTURE.md found §RQ-9 explicitly resolves placement to `skill_rules.py` (PR-12). Lesson: when adding a helper that LOOKS subject-specific but might be reused, grep for its name in ARCHITECTURE.md before deciding placement. Often the spec already answered the question. The cost of grepping = 30 seconds; the cost of refactoring later = a separate PR. Applied here as parametric injection (`segment_force_indices=None` arg with regex fallback) — PR-11 ships standalone, PR-12 plugs in canonical helper without breaking changes.
+
+References: ARCHITECTURE.md §RQ-9 line ~3888, PR-11 plan-deviations entry, `interaction_rules.py::composite_system_newton_rules`.
+
+## 2026-05-01 — [physics] `input_names=()` is for MULTI-BODY rules only, not all cross-body (PR-11)
+
+Initial draft assumed all cross-body rules (N3 + encounter + composite) should use `input_names=()` for safety. Research showed only `composite_system_newton_rules` needs this — composite genuinely aggregates same-symbol quantities from different bodies (`m|b1`, `m|b2`, ...) where flat `m` keyword would collide. N3 linking has only 1 input per rule (one body's force), so `("f",)` is unambiguous. Encounter rules same: `("v",)` for the single value being copied. Lesson: «empty input_names» is a fallback for symbol-collision cases, not a blanket cross-body convention. Apply it sparingly so the architecture-contract test (`test_rule_kwargs_contract.py`) keeps tight allowlists.
+
+References: ARCHITECTURE.md §IBD-2 «compute_fn kwargs convention», ARCHITECTURE.md §interaction_rules.py lines 1875-1879, PR-11 §6.1 review.
+
 ## 2026-05-01 — [physics] `W_applied` and `W_net` are intentionally redundant (PR-10)
 
 `W_applied` (sum of external-force works) and `W_net` (total work including gravity + friction + external) are emitted as **separate** families with **no direct equation linking them**. This is by design (ARCHITECTURE.md line 1555): the BFS reaches `W_net` via two independent chains — one through individual `W_Fi` terms and one through `W_applied` — and dedup collapses fingerprint-equivalent paths. The redundancy is the point. Don't try to unify them under `W_net = W_gravity + W_friction + W_applied` — that would couple two families that should remain mathematically independent (e.g. teacher asks for `W_applied` directly even when no `W_net` exists in the exercise).

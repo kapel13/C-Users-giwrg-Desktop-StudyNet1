@@ -121,6 +121,27 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-11 — `composite_system_newton_rules` takes optional `segment_force_indices` arg (parametric injection)
+
+**Spec source**: `ARCHITECTURE.md` §RQ-9 + line 920 explicitly resolves force-index helpers placement to `skill_rules.py` (PR-12), not the law modules.
+**What the spec says**: «Both `_extract_force_indices` and `_segment_force_indices` live in `skill_rules.py` per RQ-9 — don't put either here.»
+**What we did**: `composite_system_newton_rules(exercise, segment_force_indices=None)` accepts an optional pre-computed dict from PR-12 callers. When None, falls back to a private `_segment_force_indices_internal` regex-based extraction so PR-11 standalone tests work. PR-12 will pass the canonical dict from `skill_rules.py`.
+**Why**: PR-11 implements before PR-12, so we cannot import the canonical helper. The two options were (a) duplicate the regex helper privately, or (b) parametric injection with internal fallback. We chose (b) per Q1 research: the function signature is forward-compatible — when PR-12 lands, `all_physics_rules` builds the dict once and passes it in, eliminating duplicate regex parsing without breaking PR-11's standalone test contract.
+**Spec sanction**: implicit (spec assumes PR-12 helper exists; we made the boundary parametric to ship PR-11 first).
+**Implications / follow-up**:
+  - PR-12 caller will pass `segment_force_indices` for performance (avoid double-parsing).
+  - The internal `_segment_force_indices_internal` private helper is module-local; PR-12 can keep it for as long as both modules are stable, or remove it once `skill_rules.py` is the canonical source.
+  - Tests pin both paths: explicit dict injection AND fallback (None).
+
+## PR-11 — N3 linking uses `input_names=("f",)`, NOT empty (only composite uses empty)
+
+**Spec source**: ARCHITECTURE.md §"compute_fn kwargs convention" + spec lines 1875-1879.
+**What the spec says**: §IBD-2 distinguishes per-body rules (non-empty `input_names`) from multi-body rules (`input_names=()` with render-string keys). Composite is explicitly multi-body; N3 is per-pair but each rule has only ONE need.
+**What we did**: N3 linking rules emit `input_names=("f",)` (single-name kwargs). Only `composite_system_newton_rules` uses `input_names=()`. Encounter rules use `input_names=("v",)` similarly.
+**Why**: N3 connects two single-body force quantities (`F_a_axis = -F_b_axis`); each rule has exactly 1 `needs` and 1 `produces`. The single keyword `f` is unambiguous — no symbol collision. The empty-names fallback is reserved for genuine multi-body sums (composite Newton aggregates `m|b1`, `m|b2`, ... where flat `m` keyword would collide).
+**Spec sanction**: implicit (spec specifies empty only for composite; this is the natural reading).
+**Implications / follow-up**: PR-23 architecture-guard test (`test_rule_kwargs_contract.py`) only allowlists `composite_system_newton_rules` for empty `input_names`. N3 + encounter pass the standard non-empty contract.
+
 ## PR-10 — energy_laws.py emits 12 families, not 11 as stated in pr-details
 
 **Spec source**: `pr-details.md` PR-10 §2 lists "11 rule families" but the actual list contains 12 entries (work_external_force_flat AND work_external_force_inclined are separate families per ARCHITECTURE.md lines 1505 + 1518; work_applied_sum AND work_net_sum are also separate per lines 1530 + 1557).
