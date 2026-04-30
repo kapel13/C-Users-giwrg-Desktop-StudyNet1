@@ -1,0 +1,35 @@
+# Pre-commit hooks — prototype_v3
+# Per PR-00 §3: ruff check + ruff format (auto-fix safe), pytest -m "not live"
+# fast smoke. No mypy at PR-00.
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.7
+    hooks:
+      - id: ruff
+        args: ["--fix", "--exit-non-zero-on-fix"]
+        files: ^prototype_v3/
+      - id: ruff-format
+        files: ^prototype_v3/
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        files: ^prototype_v3/
+      - id: end-of-file-fixer
+        files: ^prototype_v3/
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: pytest-fast-smoke
+        name: pytest fast smoke (non-live)
+        entry: pytest -m "not live" --maxfail=1 -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+        # Run on push, not on every commit — keeps commit feedback fast.
+        # Push gate ensures CI is unlikely to fail on the remote.

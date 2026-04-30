@@ -4,3 +4,23 @@ __pycache__/
 .env
 node_modules/
 .next/
+
+# Python build / packaging
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Pre-commit
+.pre-commit/
+
+# Editors
+.vscode/
+.idea/

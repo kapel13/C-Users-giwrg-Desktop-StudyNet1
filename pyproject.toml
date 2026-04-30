@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studynet1"
+version = "0.3.0a0"
+description = "StudyNet1 — multi-subject educational solver (prototype_v3)"
+requires-python = ">=3.11"
+readme = "README.md"
+authors = [{ name = "StudyNet1" }]
+license = { text = "Proprietary" }
+
+dependencies = [
+    "pydantic>=2.5,<3",
+    "openai>=2,<3",
+    "streamlit>=1.40,<2",
+    "sympy>=1.14,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.5",
+    "pre-commit>=3.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["prototype_v3*"]
+exclude = ["prototype_v2*", "prototype*", "tests*"]
+
+# ----------------------------------------------------------------------
+# pytest — configured here per PR-00 §2 (single source of truth, no pytest.ini)
+# ----------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "7.4"
+testpaths = ["prototype_v3/tests"]
+addopts = "--strict-markers -m 'not live'"
+markers = [
+    "live: requires a real LLM API key (manual / nightly only — never on CI)",
+]
+
+# ----------------------------------------------------------------------
+# coverage — enabled when invoked via pytest-cov
+# Exclusions per testing-and-ci.md §6
+# ----------------------------------------------------------------------
+[tool.coverage.run]
+source = ["prototype_v3"]
+branch = true
+omit = [
+    # Student-side modules deferred to v3.x (recognizer/matcher cycle)
+    "prototype_v3/student_input_parser/*",
+    "prototype_v3/submission_evaluation/*",
+    # UI surfaces — covered by smoke tests, not unit-level coverage
+    "prototype_v3/interfaces/streamlit/*",
+    "prototype_v3/interfaces/cli/*",
+    # Symbolic engine placeholder (future sympy work)
+    "prototype_v3/path_discovery/engines/symbolic/*",
+    # Test helpers and fixtures themselves
+    "prototype_v3/tests/*",
+    "**/__init__.py",
+]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = false
+precision = 1
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]

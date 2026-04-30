@@ -1,0 +1,53 @@
+# Ruff configuration — prototype_v3
+# Line length 110, target Python 3.11 per PR-00 spec.
+
+target-version = "py311"
+line-length = 110
+
+# Limit ruff's reach to the v3 codebase. v2 is reference-only and not enforced.
+src = ["prototype_v3"]
+extend-exclude = [
+    "prototype_v2",
+    "prototype_v3/tests/golden",
+]
+
+[lint]
+# Conservative selection: pycodestyle errors + warnings, pyflakes, isort,
+# bugbear, pyupgrade, comprehensions, simple anti-patterns. No formatting
+# rules here — `ruff format` handles those.
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "UP",   # pyupgrade
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+    "PL",   # pylint subset
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "E501",     # line too long — handled by formatter; long Greek strings need slack
+    "PLR0913",  # too many arguments — rule generators legitimately take 5–7 args
+    "PLR2004",  # magic value comparison — physics tests use literal expected values
+    "PLR0911",  # too many return statements — validators
+    "PLR0912",  # too many branches — validators
+    "PLR0915",  # too many statements — validators
+    "SIM108",   # ternary collapse — readability call
+    "RUF001",   # ambiguous unicode in strings — Greek physics docs use ↔, →, etc.
+    "RUF002",   # ambiguous unicode in docstrings — math minus (−), Greek letters intentional
+    "RUF003",   # ambiguous unicode in comments — same reason
+]
+
+[lint.per-file-ignores]
+# Tests get more slack: assertions, fixtures, magic numbers are the point.
+"prototype_v3/tests/**/*.py" = ["PLR2004", "B011", "PLR0913"]
+
+[lint.isort]
+known-first-party = ["prototype_v3"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

@@ -33,6 +33,12 @@ When writing entries, prepend one of:
 
 <!-- Newest at bottom. Append as you go. -->
 
+## 2026-04-30 — [tooling] Ruff RUF001/002/003 fire on Greek/math docstrings (PR-00)
+
+The v3 stub files contain mathematical Unicode (`−`, `↔`, `→`) and Greek letters in docstrings — intentional and important for physics readability. Ruff's default config flags these as "ambiguous unicode" (RUF002 in docstrings, RUF001 in strings, RUF003 in comments). Initial PR-00 ruff run produced 22 false-positive errors. **Fix**: ignore RUF001/002/003 globally in `.ruff.toml`. The rules are designed for ASCII-only codebases; physics docs need Unicode and the v2 reference codebase uses it everywhere.
+
+References: `.ruff.toml:42-45`, ARCHITECTURE.md uses `↔`, `−`, `Σ` extensively.
+
 <!-- Example:
 ## 2026-05-03 — [physics] Inclined plane sign convention bites at φ=45° (PR-09)
 
