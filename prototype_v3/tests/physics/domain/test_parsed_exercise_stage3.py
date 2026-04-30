@@ -41,7 +41,11 @@ def _clean_exercise() -> ParsedExercise:
                 body=1,
                 phases=["p0", "p1"],
                 phase_events={"p1": "ground_impact"},
-                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight", "constant_acceleration"])],
+                segment_regimes=[
+                    SegmentRegime(
+                        from_phase="p0", to_phase="p1", tags=["free_flight", "constant_acceleration"]
+                    )
+                ],
             )
         ],
         known={"m|b1": 2.0, "g": 9.81, "vy|p0|b1": 0.0, "y|p0|b1": 30.0},

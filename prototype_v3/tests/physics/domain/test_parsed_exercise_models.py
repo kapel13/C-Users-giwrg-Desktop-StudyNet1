@@ -101,9 +101,7 @@ class TestSegmentRegime:
             SegmentRegime(from_phase="p0", to_phase="p1", tags=[tag])
 
     def test_multiple_tags_accepted(self) -> None:
-        s = SegmentRegime(
-            from_phase="p0", to_phase="p1", tags=["rough_surface", "moving_right"]
-        )
+        s = SegmentRegime(from_phase="p0", to_phase="p1", tags=["rough_surface", "moving_right"])
         assert "rough_surface" in s.tags
         assert "moving_right" in s.tags
 
@@ -234,16 +232,12 @@ class TestRelationSpec:
         ["same_x", "same_y", "same_dt", "same_ax", "same_as", "same_vm", "same_phi"],
     )
     def test_canonical_kinds_accepted(self, kind: str) -> None:
-        r = RelationSpec(
-            kind=kind, body_a=1, body_b=2, phase_a="p0", phase_b="p0"
-        )
+        r = RelationSpec(kind=kind, body_a=1, body_b=2, phase_a="p0", phase_b="p0")
         assert r.kind == kind
 
     def test_unknown_kind_rejected(self) -> None:
         with pytest.raises(ValidationError):
-            RelationSpec(
-                kind="same_unknown", body_a=1, body_b=2, phase_a="p0", phase_b="p0"
-            )
+            RelationSpec(kind="same_unknown", body_a=1, body_b=2, phase_a="p0", phase_b="p0")
 
     def test_default_end_phases_empty_strings(self) -> None:
         r = RelationSpec(kind="same_x", body_a=1, body_b=2, phase_a="p0", phase_b="p0")
@@ -294,16 +288,12 @@ class TestNewtonThirdLawPair:
 class TestInteractionSpec:
     @pytest.mark.parametrize("itype", ["encounter", "overtake", "collision"])
     def test_canonical_types_accepted(self, itype: str) -> None:
-        i = InteractionSpec(
-            type=itype, body_phases={1: "p0", 2: "p0"}, axes=["x"]
-        )
+        i = InteractionSpec(type=itype, body_phases={1: "p0", 2: "p0"}, axes=["x"])
         assert i.type == itype
 
     def test_unknown_type_rejected(self) -> None:
         with pytest.raises(ValidationError):
-            InteractionSpec(
-                type="random", body_phases={1: "p0", 2: "p0"}, axes=["x"]
-            )
+            InteractionSpec(type="random", body_phases={1: "p0", 2: "p0"}, axes=["x"])
 
     @pytest.mark.parametrize("axes", [["x"], ["y"], ["x", "y"]])
     def test_canonical_axes(self, axes: list[str]) -> None:
@@ -320,9 +310,7 @@ class TestParsedExercise:
         assert len(ex.goals) == 1
 
     def test_body_count_derived_from_timelines(self) -> None:
-        ex = _minimal_exercise(
-            timelines=[_minimal_timeline(body=1), _minimal_timeline(body=2)]
-        )
+        ex = _minimal_exercise(timelines=[_minimal_timeline(body=1), _minimal_timeline(body=2)])
         assert ex.body_count == 2
 
     def test_body_count_silently_stripped_from_inputs(self) -> None:

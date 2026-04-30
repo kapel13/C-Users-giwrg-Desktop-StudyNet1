@@ -78,11 +78,13 @@ class TestUnknownPhaseInRegime:
             body=1,
             phases=["p0", "p1"],
             phase_events={},
-            segment_regimes=[SegmentRegime.model_construct(
-                from_phase="p99",  # not in phases
-                to_phase="p1",
-                tags=["free_flight"],
-            )],
+            segment_regimes=[
+                SegmentRegime.model_construct(
+                    from_phase="p99",  # not in phases
+                    to_phase="p1",
+                    tags=["free_flight"],
+                )
+            ],
         )
         ex_bad = ParsedExercise.model_construct(
             body_timelines=[bad_timeline],
@@ -125,11 +127,7 @@ class TestUnknownBodyInRelation:
         ex = _good_exercise()
         ex_bad = ex.model_copy(
             update={
-                "relations": [
-                    RelationSpec(
-                        kind="same_x", body_a=1, body_b=99, phase_a="p0", phase_b="p0"
-                    )
-                ]
+                "relations": [RelationSpec(kind="same_x", body_a=1, body_b=99, phase_a="p0", phase_b="p0")]
             }
         )
         errors = validate_parsed_exercise(ex_bad)
@@ -319,9 +317,7 @@ class TestTagCoherence:
             (["moving_right"], "tag_coherence_direction_requires_friction"),
         ],
     )
-    def test_tag_combination_rejected(
-        self, tags: list[str], expected_code: str
-    ) -> None:
+    def test_tag_combination_rejected(self, tags: list[str], expected_code: str) -> None:
         timeline = BodyTimeline(
             body=1,
             phases=["p0", "p1"],
@@ -334,9 +330,9 @@ class TestTagCoherence:
             goals=[GoalSpec(id="alpha", label="x", quantity="vy|p1|b1")],
         )
         errors = validate_parsed_exercise(ex)
-        assert expected_code in _codes(errors), (
-            f"Expected {expected_code} from tags {tags}; got: {_codes(errors)}"
-        )
+        assert expected_code in _codes(
+            errors
+        ), f"Expected {expected_code} from tags {tags}; got: {_codes(errors)}"
 
 
 # ----------------------------------------------------------------------
@@ -393,7 +389,9 @@ class TestFrameMismatchInRelation:
                 phases=["p0", "p1"],
                 phase_events={},
                 segment_regimes=[
-                    SegmentRegime(from_phase="p0", to_phase="p1", tags=["inclined_plane", "constant_acceleration"])
+                    SegmentRegime(
+                        from_phase="p0", to_phase="p1", tags=["inclined_plane", "constant_acceleration"]
+                    )
                 ],
             ),
             BodyTimeline(
@@ -433,22 +431,24 @@ class TestSamePhiRequiresUniqueIncline:
                 body=1,
                 phases=["p0", "p1"],
                 phase_events={},
-                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])],
+                segment_regimes=[
+                    SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])
+                ],
             ),
             BodyTimeline(
                 body=2,
                 phases=["p0", "p1"],
                 phase_events={},
-                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])],
+                segment_regimes=[
+                    SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])
+                ],
             ),
         ]
         ex = ParsedExercise(
             body_timelines=timelines,
             known={"m|b1": 1.0, "m|b2": 1.0},
             goals=[GoalSpec(id="alpha", label="x", quantity="ax|p0|p1|b1")],
-            relations=[
-                RelationSpec(kind="same_phi", body_a=1, body_b=2, phase_a="p0", phase_b="p0")
-            ],
+            relations=[RelationSpec(kind="same_phi", body_a=1, body_b=2, phase_a="p0", phase_b="p0")],
         )
         errors = validate_parsed_exercise(ex)
         assert "same_phi_requires_unique_incline" in _codes(errors)
@@ -500,16 +500,12 @@ class TestGoalCrossReferenceCodes:
                     body=1,
                     phases=["p0", "p1"],
                     phase_events={},
-                    segment_regimes=[
-                        SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])
-                    ],
+                    segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
                 )
             ],
             known={"m|b1": 1.0},
             goals=[
-                GoalSpec(
-                    id="alpha", label="x", quantity="dx|p0|p99|b1"
-                )  # end_phase p99 missing
+                GoalSpec(id="alpha", label="x", quantity="dx|p0|p99|b1")  # end_phase p99 missing
             ],
         )
         errors = validate_parsed_exercise(ex_bad)
@@ -542,7 +538,13 @@ class TestGoalCrossReferenceCodes:
                     body=1,
                     phases=["p0", "p1"],
                     phase_events={},
-                    segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration", "rough_surface", "moving_right"])],
+                    segment_regimes=[
+                        SegmentRegime(
+                            from_phase="p0",
+                            to_phase="p1",
+                            tags=["constant_acceleration", "rough_surface", "moving_right"],
+                        )
+                    ],
                 )
             ],
             known={"m|b1": 1.0, "mu|b1": 0.3},
@@ -575,14 +577,316 @@ class TestForceIndexOrphan:
         ex = _good_exercise()
         # Construct an exercise that LIKELY does not trigger this code:
         errors = validate_parsed_exercise(ex)
-        assert "force_index_unreferenced" not in _codes(errors), (
-            "Clean exercise should not have orphan force indices"
-        )
+        assert "force_index_unreferenced" not in _codes(
+            errors
+        ), "Clean exercise should not have orphan force indices"
 
 
 # ----------------------------------------------------------------------
 # Catalogue completeness sanity — every code exposed
 # ----------------------------------------------------------------------
+class TestSamePhiHappyPath:
+    def test_same_phi_with_exactly_one_inclined_segment_per_body_passes(self) -> None:
+        # Both bodies have exactly 1 inclined segment → rule passes (no error).
+        # Exercises the len == 1 branch that the failure tests miss.
+        timelines = [
+            BodyTimeline(
+                body=1,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[
+                    SegmentRegime(
+                        from_phase="p0",
+                        to_phase="p1",
+                        tags=["inclined_plane", "constant_acceleration"],
+                    )
+                ],
+            ),
+            BodyTimeline(
+                body=2,
+                phases=["q0", "q1"],
+                phase_events={},
+                segment_regimes=[
+                    SegmentRegime(
+                        from_phase="q0",
+                        to_phase="q1",
+                        tags=["inclined_plane", "constant_acceleration"],
+                    )
+                ],
+            ),
+        ]
+        ex = ParsedExercise(
+            body_timelines=timelines,
+            known={
+                "m|b1": 1.0,
+                "m|b2": 1.0,
+                "phi|p0|p1|b1": 30.0,
+                "phi|q0|q1|b2": 30.0,
+            },
+            goals=[GoalSpec(id="alpha", label="x", quantity="as|p0|p1|b1")],
+            relations=[RelationSpec(kind="same_phi", body_a=1, body_b=2, phase_a="p0", phase_b="q0")],
+        )
+        errors = validate_parsed_exercise(ex)
+        assert "same_phi_requires_unique_incline" not in _codes(errors)
+
+
+class TestRelationKindNonAxAsBranch:
+    def test_same_x_relation_skips_frame_check(self) -> None:
+        # same_x is positional (not same_ax/same_as/same_phi). The validator
+        # skips frame-mismatch and same_phi-unique branches for it. Exercises
+        # the "kind not in {same_ax, same_as, same_phi}" branch.
+        timelines = [
+            BodyTimeline(
+                body=1,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+            ),
+            BodyTimeline(
+                body=2,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+            ),
+        ]
+        ex = ParsedExercise(
+            body_timelines=timelines,
+            known={"m|b1": 1.0, "m|b2": 1.0},
+            goals=[GoalSpec(id="alpha", label="x", quantity="vy|p1|b1")],
+            relations=[RelationSpec(kind="same_x", body_a=1, body_b=2, phase_a="p0", phase_b="p0")],
+        )
+        errors = validate_parsed_exercise(ex)
+        # No frame mismatch, no same_phi rule — only structural checks.
+        assert "frame_mismatch_in_relation" not in _codes(errors)
+        assert "same_phi_requires_unique_incline" not in _codes(errors)
+
+
+class TestGoalQuantityNonStateScopes:
+    def test_goal_quantity_global_scope_accepted(self) -> None:
+        # Global quantity (e.g. "g") has body=None, phase=None — exercises
+        # the branch where ref.body is None (skip body+phase validation).
+        ex = ParsedExercise(
+            body_timelines=[
+                BodyTimeline(
+                    body=1,
+                    phases=["p0", "p1"],
+                    phase_events={},
+                    segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+                )
+            ],
+            known={"g": 9.81},
+            goals=[GoalSpec(id="alpha", label="x", quantity="g")],
+        )
+        errors = validate_parsed_exercise(ex)
+        assert "invalid_goal_quantity" not in _codes(errors)
+
+    def test_goal_quantity_body_constant_scope_accepted(self) -> None:
+        # Body-constant quantity (e.g. "m|b1") has body=1, phase=None —
+        # exercises the branch where ref.phase is None.
+        ex = ParsedExercise(
+            body_timelines=[
+                BodyTimeline(
+                    body=1,
+                    phases=["p0", "p1"],
+                    phase_events={},
+                    segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+                )
+            ],
+            known={"m|b1": 2.0},
+            goals=[GoalSpec(id="alpha", label="x", quantity="m|b1")],
+        )
+        errors = validate_parsed_exercise(ex)
+        assert "invalid_goal_quantity" not in _codes(errors)
+
+
+class TestNegativeBranches:
+    """Pin the negative branches that currently show as partial-coverage —
+    the validator skips its emit-error path when conditions don't trigger.
+    """
+
+    def test_same_ax_with_unknown_body_skips_frame_check(self) -> None:
+        # body_b=99 → tl_b is None → `if tl_a and tl_b` is False → skip frame
+        # check (only unknown_body_in_relation fires, not frame_mismatch).
+        ex = _good_exercise().model_copy(
+            update={
+                "relations": [
+                    RelationSpec(
+                        kind="same_ax",
+                        body_a=1,
+                        body_b=99,  # unknown
+                        phase_a="p0",
+                        phase_b="p0",
+                        end_phase_a="p1",
+                        end_phase_b="p1",
+                    )
+                ]
+            }
+        )
+        errors = validate_parsed_exercise(ex)
+        codes = _codes(errors)
+        assert "unknown_body_in_relation" in codes
+        assert "frame_mismatch_in_relation" not in codes  # skipped
+
+    def test_same_ax_with_phase_pair_not_matching_any_segment_skips(self) -> None:
+        # Phase pair (p0, p99) doesn't match any segment → seg_a is None →
+        # `if seg_a and seg_b` False → skip frame check.
+        timelines = [
+            BodyTimeline(
+                body=1,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[
+                    SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])
+                ],
+            ),
+            BodyTimeline(
+                body=2,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[
+                    SegmentRegime(from_phase="p0", to_phase="p1", tags=["constant_acceleration"])
+                ],
+            ),
+        ]
+        ex = ParsedExercise(
+            body_timelines=timelines,
+            known={"m|b1": 1.0, "m|b2": 1.0},
+            goals=[GoalSpec(id="alpha", label="x", quantity="ax|p0|p1|b1")],
+            relations=[
+                # end_phase_a="p99" — no segment matches
+                RelationSpec(
+                    kind="same_ax",
+                    body_a=1,
+                    body_b=2,
+                    phase_a="p0",
+                    phase_b="p0",
+                    end_phase_a="p99",
+                    end_phase_b="p1",
+                )
+            ],
+        )
+        errors = validate_parsed_exercise(ex)
+        # unknown_phase_in_relation fires for end_phase_a; frame check is skipped.
+        assert "frame_mismatch_in_relation" not in _codes(errors)
+
+    def test_same_phi_with_unknown_body_skips_inner_check(self) -> None:
+        # body_b=99 → tl is None for it → `if tl:` False → skip inclined-segs
+        # count check for that body.
+        ex = _good_exercise().model_copy(
+            update={
+                "relations": [
+                    RelationSpec(
+                        kind="same_phi",
+                        body_a=1,
+                        body_b=99,
+                        phase_a="p0",
+                        phase_b="p0",
+                    )
+                ]
+            }
+        )
+        errors = validate_parsed_exercise(ex)
+        assert "unknown_body_in_relation" in _codes(errors)
+
+    def test_extra_known_with_fresh_key_no_override_warning(self) -> None:
+        # extra_known has a key NOT in shared known → no override warning.
+        # Exercises the False branch of `if key in exercise.known and ...`.
+        ex = _good_exercise().model_copy(
+            update={
+                "goals": [
+                    GoalSpec(
+                        id="alpha",
+                        label="x",
+                        quantity="vy|p1|b1",
+                        # mu|b1 is NOT in shared known → fresh per-goal addition,
+                        # no warning fires.
+                        extra_known={"mu|b1": 0.3},
+                    )
+                ]
+            }
+        )
+        errors = validate_parsed_exercise(ex)
+        assert "goal_extra_known_overrides_known" not in _codes(errors)
+
+    def test_non_collision_interaction_emits_no_collision_warning(self) -> None:
+        # Encounter interaction → no collision_out_of_scope_v3 warning.
+        # Stage 3 check, but exercises the iteration negative branch.
+        from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
+            check_solve_preconditions,
+        )
+
+        timelines = [
+            BodyTimeline(
+                body=1,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+            ),
+            BodyTimeline(
+                body=2,
+                phases=["p0", "p1"],
+                phase_events={},
+                segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+            ),
+        ]
+        ex = ParsedExercise(
+            body_timelines=timelines,
+            known={"m|b1": 1.0, "m|b2": 1.0},
+            goals=[GoalSpec(id="alpha", label="x", quantity="vy|p1|b1")],
+            interactions=[
+                InteractionSpec(
+                    type="encounter",
+                    body_phases={1: "p0", 2: "p0"},
+                    axes=["x"],
+                )
+            ],
+        )
+        report = check_solve_preconditions(ex)
+        assert "collision_out_of_scope_v3" not in report.warning_codes
+
+
+class TestStage2DefensiveBranches:
+    """The validator has defensive guards (e.g. `try/except InvariantViolation`
+    around `from_render(goal.quantity)`) that Pydantic Stage 1 makes
+    structurally unreachable. We trigger them via `model_construct` to pin
+    the defensive contract: even if a future relaxation of Pydantic-level
+    validation lets a malformed input through, Stage 2 fails gracefully
+    rather than crashing.
+    """
+
+    def test_malformed_goal_quantity_via_model_construct(self) -> None:
+        # Build a ParsedExercise with malformed goal.quantity bypassing Pydantic.
+        # Stage 2 must not crash; it returns the catalogued error.
+        ex = ParsedExercise.model_construct(
+            body_timelines=[
+                BodyTimeline.model_construct(
+                    body=1,
+                    phases=["p0", "p1"],
+                    phase_events={},
+                    segment_regimes=[SegmentRegime(from_phase="p0", to_phase="p1", tags=["free_flight"])],
+                )
+            ],
+            known={},
+            goals=[
+                GoalSpec.model_construct(
+                    id="alpha",
+                    label="x",
+                    quantity="x|||",  # malformed render — would fail from_render
+                    extra_known={},
+                )
+            ],
+            interactions=[],
+            relations=[],
+            newton_third_law_pairs=[],
+        )
+        # Must not crash; the validator's try/except handles it gracefully.
+        errors = validate_parsed_exercise(ex)
+        # No crash; the failed parse means goal.quantity tests skip and we
+        # don't get an invalid_goal_quantity for body/phase mismatch — just
+        # no error is added for that goal. This pins the defensive contract.
+        assert isinstance(errors, list)
+
+
 class TestCatalogueCompleteness:
     def test_every_documented_code_is_known_to_validator(self) -> None:
         # Per ARCHITECTURE.md §"Stage 2" — 23 codes catalogued.

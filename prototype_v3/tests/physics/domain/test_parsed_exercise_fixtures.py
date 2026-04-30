@@ -20,27 +20,19 @@ from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     validate_parsed_exercise,
 )
 
-_FIXTURES_ROOT = (
-    Path(__file__).resolve().parents[3]
-    / "tests"
-    / "fixtures"
-    / "acceptance"
-)
+_FIXTURES_ROOT = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "acceptance"
 
 
 def _fixture_ids() -> list[str]:
     return sorted(
-        p.stem.removesuffix(".parsed_exercise")
-        for p in _FIXTURES_ROOT.glob("*.parsed_exercise.json")
+        p.stem.removesuffix(".parsed_exercise") for p in _FIXTURES_ROOT.glob("*.parsed_exercise.json")
     )
 
 
 @pytest.mark.parametrize("fixture_id", _fixture_ids())
 def test_fixture_passes_stage_1(fixture_id: str) -> None:
     """Stage 1 = Pydantic round-trip (model_validate_json)."""
-    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(
-        encoding="utf-8"
-    )
+    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(encoding="utf-8")
     exercise = ParsedExercise.model_validate_json(raw)
     assert exercise.body_count >= 1
     assert len(exercise.goals) >= 1
@@ -55,24 +47,19 @@ def test_fixture_passes_stage_2_clean_or_warnings_only(fixture_id: str) -> None:
     sub-questions like multi_goal_simple). Errors are blocking;
     warnings are operational signals.
     """
-    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(
-        encoding="utf-8"
-    )
+    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(encoding="utf-8")
     exercise = ParsedExercise.model_validate_json(raw)
     errors = validate_parsed_exercise(exercise)
     blocking = [e for e in errors if e.severity == "error"]
-    assert blocking == [], (
-        f"{fixture_id} has Stage 2 errors:\n"
-        + "\n".join(f"  • [{e.code}] {e.field}: {e.message}" for e in blocking)
+    assert blocking == [], f"{fixture_id} has Stage 2 errors:\n" + "\n".join(
+        f"  • [{e.code}] {e.field}: {e.message}" for e in blocking
     )
 
 
 @pytest.mark.parametrize("fixture_id", _fixture_ids())
 def test_fixture_round_trips_through_pydantic(fixture_id: str) -> None:
     """Pydantic-level round-trip: load → model_dump_json → load → equal."""
-    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(
-        encoding="utf-8"
-    )
+    raw = (_FIXTURES_ROOT / f"{fixture_id}.parsed_exercise.json").read_text(encoding="utf-8")
     a = ParsedExercise.model_validate_json(raw)
     b = ParsedExercise.model_validate_json(a.model_dump_json())
     assert a == b
@@ -90,9 +77,7 @@ def test_multi_goal_fixture_has_three_distinct_goals() -> None:
     pr-details PR-05 acceptance #4: «multi_goal_simple.parsed_exercise.json
     produces 3 GoalSpecs with distinct ids, all validate.»
     """
-    raw = (_FIXTURES_ROOT / "multi_goal_simple.parsed_exercise.json").read_text(
-        encoding="utf-8"
-    )
+    raw = (_FIXTURES_ROOT / "multi_goal_simple.parsed_exercise.json").read_text(encoding="utf-8")
     exercise = ParsedExercise.model_validate_json(raw)
     assert len(exercise.goals) == 3
     ids = {g.id for g in exercise.goals}
