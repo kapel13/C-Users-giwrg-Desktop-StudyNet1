@@ -319,7 +319,7 @@ grep -L "status: complete" prototype_v3/implementation/reviews/milestones/M<N>-*
 ### 5.6 Cadence summary (single engineer + AI)
 
 ```
-Per-PR review                    │ ~26 PRs × 20 min       = ~9   hours
+Per-PR review                    │ ~28 PRs × 20 min       = ~9   hours
 Milestone gate review (M1–M7)    │ 7 × 45 min             = ~5   hours
 Phase retrospective (3 only)     │ 3 × 1 hour             = ~3   hours
 Ad-hoc architecture spot-check   │ ~5 expected × 1 hour   = ~5   hours

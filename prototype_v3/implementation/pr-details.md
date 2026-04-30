@@ -1,6 +1,6 @@
 # PR Details — prototype_v3
 
-> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 27 v3.0 PRs (PR-00 + PR-01..PR-04b + PR-05..PR-14 + PR-15a + PR-15b + PR-16..PR-25a) + the v3.x deferred PR-25b: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
+> Companion to `IMPLEMENTATION_PLAN.md`. For each of the 28 v3.0 PRs (PR-00 + PR-01..PR-04 + PR-04b + PR-05..PR-14 + PR-15a + PR-15b + PR-16..PR-25a) + the v3.x deferred PR-25b: scope, files touched, ARCHITECTURE.md anchors, acceptance criteria, dependencies, and a concrete review checklist.
 >
 > **All ARCHITECTURE.md section names below refer to `prototype_v3/ARCHITECTURE.md` unless prefixed with `v2`.**
 
