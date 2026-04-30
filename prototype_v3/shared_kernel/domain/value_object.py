@@ -1,6 +1,15 @@
-"""
-Marker base class for immutable value objects.
+"""Shared value object helpers.
 
-STATUS: Unchanged from prototype_v2.
-SOURCE: prototype_v2/shared_kernel/domain/value_object.py
+Marker base class for immutable value objects. Subclasses must use
+@dataclass(frozen=True) so equality and hashing work without manual code.
+Carried over verbatim from prototype_v2.
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ValueObject:
+    """Marker base class for immutable value objects."""
