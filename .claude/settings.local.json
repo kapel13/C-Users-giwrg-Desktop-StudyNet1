@@ -12,7 +12,13 @@
       "Bash(py:*)",
       "Bash(chcp 65001:*)",
       "Bash(tail:*)",
-      "Bash(python --version 2>&1 && where python 2>&1)"
+      "Bash(python --version 2>&1 && where python 2>&1)",
+      "Bash(rm prototype_v3/implementation/reviews/retrospectives/phase-0-scaffolding.md prototype_v3/implementation/reviews/retrospectives/phase-3-ingestion.md prototype_v3/implementation/reviews/retrospectives/phase-4-application.md prototype_v3/implementation/reviews/retrospectives/phase-5-bootstrap-ci.md)",
+      "Bash(rm -rf prototype_v3/implementation/reviews/weekly)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "Bash(git commit -m 'Sanity-check fixes: PR count + R9 stale PR-15 reference *)"
     ]
   }
 }
