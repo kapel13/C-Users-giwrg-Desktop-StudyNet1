@@ -109,3 +109,75 @@ class TestSignature:
         s1 = SolverState().with_quantity(a, 1.0)
         s2 = SolverState().with_quantity(b, 1.0)
         assert s1.signature() != s2.signature()
+
+
+# ----------------------------------------------------------------------
+# implied_keys (PR-13e)
+# ----------------------------------------------------------------------
+class TestImpliedKeys:
+    def test_default_implied_keys_is_empty(self) -> None:
+        # Backward compatibility: pre-PR-13e callers that don't pass
+        # implied_keys must still get a valid SolverState with empty implied set.
+        s = SolverState()
+        assert s.implied_keys == frozenset()
+
+    def test_explicit_state_has_no_implied_keys(self) -> None:
+        # SolverState built only from exercise.known should have no implied keys.
+        ref = QuantityRef(name="g")
+        s = SolverState(quantities={ref: 9.81})
+        assert s.implied_keys == frozenset()
+
+    def test_implied_keys_carries_through_constructor(self) -> None:
+        # When the preloader passes implied_keys, they must round-trip into
+        # the dataclass without modification.
+        a = QuantityRef(name="ax", phase="launch_0", body=1)
+        b = QuantityRef(name="ay", phase="launch_0", body=1)
+        m = QuantityRef(name="m", body=1)
+        s = SolverState(
+            quantities={a: 0.0, b: -10.0, m: 2.0},
+            implied_keys=frozenset({a, b}),
+        )
+        assert s.implied_keys == frozenset({a, b})
+        # m is explicit (not in implied_keys)
+        assert m not in s.implied_keys
+
+    def test_with_quantity_does_not_add_to_implied_keys(self) -> None:
+        # Critical invariant: BFS-produced quantities are derivations, NOT
+        # implied givens. with_quantity must preserve implied_keys exactly.
+        ax = QuantityRef(name="ax", phase="launch_0", body=1)
+        s1 = SolverState(
+            quantities={ax: 0.0},
+            implied_keys=frozenset({ax}),
+        )
+        # BFS fires a rule producing vx
+        vx = QuantityRef(name="vx", phase="launch_0", body=1)
+        s2 = s1.with_quantity(vx, 14.14)
+        # vx must NOT be in implied_keys (it's a derivation)
+        assert vx not in s2.implied_keys
+        # ax stays implied
+        assert ax in s2.implied_keys
+        assert s2.implied_keys == frozenset({ax})
+
+    def test_with_quantity_preserves_implied_keys_when_overwriting(self) -> None:
+        # Edge case: with_quantity called for a key already in implied_keys.
+        # Per the BFS contract, state.has(rule.produces) skips firing — so
+        # this case shouldn't happen in practice. But if it does, the new
+        # value wins and the key stays implied (it was implied originally).
+        ax = QuantityRef(name="ax", body=1)
+        s1 = SolverState(quantities={ax: 0.0}, implied_keys=frozenset({ax}))
+        s2 = s1.with_quantity(ax, 0.0)  # idempotent
+        assert ax in s2.implied_keys
+        assert s2.get(ax) == 0.0
+
+    def test_implied_keys_subset_of_quantities(self) -> None:
+        # Documented invariant: implied_keys ⊆ quantities.keys(). The
+        # SolverState dataclass doesn't validate this (it's caller's
+        # responsibility), but the preloader and the BFS engine must
+        # respect it. This test checks the contract on a well-formed state.
+        ax = QuantityRef(name="ax", body=1)
+        m = QuantityRef(name="m", body=1)
+        s = SolverState(
+            quantities={ax: 0.0, m: 2.0},
+            implied_keys=frozenset({ax}),
+        )
+        assert s.implied_keys.issubset(s.quantities.keys())

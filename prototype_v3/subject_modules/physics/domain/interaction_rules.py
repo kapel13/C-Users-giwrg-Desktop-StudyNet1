@@ -154,7 +154,7 @@ def newton_third_law_linking_rules(
             )
         if axes_a is None:
             raise ConfigurationError(
-                f"cannot resolve axes for N3 pair on segment {pair.segment}; " f"check body timelines"
+                f"cannot resolve axes for N3 pair on segment {pair.segment}; check body timelines"
             )
 
         for axis in axes_a:

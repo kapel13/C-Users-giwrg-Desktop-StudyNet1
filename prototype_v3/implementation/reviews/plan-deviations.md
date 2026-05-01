@@ -137,7 +137,33 @@ Categories:
 **Spec sanction**: implicit (spec said «existing v2 families» but v2 had ones that v3 replaced; v3 spec didn't enumerate the replacements explicitly).
 **Implications / follow-up**: 4 fixtures pass that wouldn't have otherwise (`free_fall_simple`, `inclined_smooth` partly, `multi_goal_simple`'s α and β goals).
 
-## PR-13e — Backward DFS multi-path fallback — DEFERRED
+## PR-13e — Smart-givens preloading (resolution of the deferred backward-DFS gap)
+
+**Spec source**: NEW PR — designed in chat-level review with the user after the backward-DFS implementation (originally scoped as PR-13e) was deferred at GREEN-tests phase. This entry replaces the active design; the «PR-13e DEFERRED» entry below is preserved for historical context.
+
+**What changed from the deferred design**: the original PR-13e was a backward-DFS fallback that activated when forward BFS yielded zero paths. During the implementation phase a deeper diagnostic showed that **the chain-depth inflation driving `projectile_45deg.alpha` is structural, not algorithmic**: regime constants (`ax = 0`, `ay = -g` in `free_flight`) and phase-event constants (`vy = 0` at `apex`, `Δy = 0` across `same_level`) were emitted as zero-arg BFS steps, doubling the chain depth on multi-segment projectile fixtures. A high-school student writes these once as auxiliary givens and never derives them; the engine should treat them the same way. Smart-givens preloading moves these facts into the segment's initial state, collapses the chain depth from 16 to ~9, and brings `projectile_45deg.alpha` within reach of forward BFS at default limits — with **full 4/4 matcher feedback** (orphan-augmented variants preserved), unlike the backward-DFS fallback which would have shipped degraded 2/4-3/4 feedback.
+
+**Design decisions** (chat-level review approved):
+1. **Registry extension (Α)**: extend `regime_rule_registry.TagRuleEffect` with a `preloaded_constants` field rather than create a parallel registry. Single source of truth — the same dispatch tag declares both the rule families it activates AND the constants it preloads.
+2. **Scope (yes — minimal)**: free_flight + uniform_velocity + no_friction (regime tags) + apex + same_level (phase events). Inclined-plane constants (`as = -g·sinθ`) require segment-specific θ and a richer expression evaluator; deferred as PR-13e.1.
+3. **Expression evaluator (Α — minimal)**: three patterns only — literal float, symbol lookup (`"g"`), symbol negation (`"-g"`). Anything else raises `InvariantViolation` so spec authors get immediate feedback rather than confusing BFS failures. Multiplication and trig added in the inclined-plane follow-up.
+4. **Rule cleanup (drop entirely)**: emitters whose entire output is now preloaded are removed from the codebase — `projectile_free_flight_acceleration_rules`, `events_apex_vy_zero_rules`, `events_same_level_dy_zero_rules`, plus their unit tests. Reason: two sources of truth for the same fact is a maintenance hazard, and BFS would otherwise iterate over rules that never fire (skipped via `state.has(rule.produces)`), inflating per-state inner-loop cost.
+5. **PathDAG split (Β — separate fields)**: `initial_inputs` is split into `explicit_inputs` (from `exercise.known`) and `implied_inputs` (from preloader). The matcher reads them separately so it can give differentiated feedback — omitting an explicit given is a student error, omitting an implied given is not (the student treats it as auxiliary background, by design). `initial_inputs` survives as a derived property (`explicit_inputs | implied_inputs`) for backward compat. Schema v2 → v3 bump with cascade migration from v1.
+
+**Why approved**: user explicitly walked through (a) the diagnostic that 7 of 16 BFS steps in `projectile_45deg.alpha` are facts a student wouldn't write as steps, (b) the trade-off vs the backward-DFS fallback (full 4/4 feedback vs degraded 2/4-3/4), and (c) the cleanup-obsoletes-the-fallback argument («a workaround we will throw away in the next PR is worse than honest deferral»). The decision sequence was: PR-13d shipped at 11/13 with `projectile_45deg.alpha` xfailed → backward-DFS fallback designed and implementation aborted at GREEN tests phase → smart-givens insight surfaced via «what would a student actually write?» → 5 design decisions locked → docs phase.
+
+**Spec sanction**: approved-by-user (chat-level design review with one round of pre-implementation Q&A on D5/D7/R5 specifically; transcript preserved in conversation).
+
+**Implications / follow-up**:
+- Implementation: ~300 LOC across `givens_preloader.py` (new), `regime_rule_registry.py` (extend), `solver_state.py` (extend), `path_dag.py` (split), `path_tree_io.py` (schema v3 + cascade), `core_laws.py` + `events.py` (drop emitters), use case wire-in. ~150 LOC test code.
+- M2 gate target post-implementation: **12/13 PASSING** with all forward BFS, no fallback layer needed.
+- Runtime expected: M2 gate total < 30s; `projectile_45deg.alpha` < 10s.
+- Inclined-plane regime constants tracked as PR-13e.1 follow-up. Energy/dynamics rule cleanup for projectile-only-gravity scenarios tracked as a separate optimization PR (orthogonal).
+- Lessons captured in `lessons-learned.md`: «Events and regime constants belong in givens, not steps» (architectural insight) and «A workaround that will be obsoleted by the next PR is worse than honest deferral» (process lesson from the backward-DFS abort).
+
+---
+
+## PR-13e — Backward DFS multi-path fallback — DEFERRED (historical context)
 
 **Status**: design phase reached, implementation phase aborted, replaced by smart-givens preloading PR (PR-15+ or new).
 

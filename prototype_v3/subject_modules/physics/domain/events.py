@@ -23,7 +23,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from prototype_v3.shared_kernel.domain import RuleVariant
-from prototype_v3.subject_modules.physics.domain.quantities import segment, state
+from prototype_v3.subject_modules.physics.domain.quantities import state
 
 _ZERO_GUARD = 1e-12
 
@@ -57,18 +57,16 @@ def event_constraints(
 
 
 def _apex_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
-    vy_ref = state("vy", phase_id, body)
-    return (
-        RuleVariant(
-            id=f"events.apex::vy_zero::{phase_id}::b{body}",
-            family="events.apex",
-            needs=(),
-            input_names=(),
-            produces=vy_ref,
-            formula_text=f"{vy_ref.render()} = 0",
-            compute_fn=lambda: 0.0,
-        ),
-    )
+    """PR-13e: APEX's `vy = 0` constraint is now preloaded as an implied
+    given via `givens_preloader.PHASE_EVENT_CONSTANTS["apex"]`. The rule
+    emission is removed so the BFS no longer counts it as a derivation step.
+
+    Function kept (returns empty tuple) so the dispatcher in
+    `event_constraints` does not need a separate code path. If a future
+    APEX-specific rule is added (e.g. an inverse), it can be re-emitted
+    here.
+    """
+    return ()
 
 
 def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
@@ -106,18 +104,13 @@ def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
 
 
 def _same_level_rules(body: int, phases: list[str]) -> tuple[RuleVariant, ...]:
+    """PR-13e: SAME_LEVEL's `dy|first→last = 0` constraint is now preloaded
+    as an implied given via `givens_preloader.PHASE_EVENT_CONSTANTS["same_level"]`.
+    The rule emission is removed so the BFS no longer counts it as a
+    derivation step.
+
+    Function kept (returns empty tuple) for dispatcher-API stability.
+    """
     if len(phases) < 2:
         raise ValueError("SAME_LEVEL requires at least 2 phases in the body's timeline")
-    first, last = phases[0], phases[-1]
-    dy_ref = segment("dy", first, last, body)
-    return (
-        RuleVariant(
-            id=f"events.same_level::dy_zero::{first}::{last}::b{body}",
-            family="events.same_level",
-            needs=(),
-            input_names=(),
-            produces=dy_ref,
-            formula_text=f"{dy_ref.render()} = 0",
-            compute_fn=lambda: 0.0,
-        ),
-    )
+    return ()

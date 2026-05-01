@@ -205,9 +205,7 @@ def structural_segment_composition_rules(
                             needs=(whole_ref, *other_refs),
                             input_names=("whole", *other_names),
                             produces=target_ref,
-                            formula_text=(
-                                f"{target_ref.render()} = " f"{whole_ref.render()}{rendered_others}"
-                            ),
+                            formula_text=(f"{target_ref.render()} = {whole_ref.render()}{rendered_others}"),
                             compute_fn=make_unsigned_solve_fn("whole", other_names),
                         )
                     )
@@ -239,9 +237,7 @@ def constant_segment_quantity_linking_rules(
             dst_ref = segment(qty_name, start_j, end_j, body)
             rules.append(
                 RuleVariant(
-                    id=(
-                        f"{family_name}::{qty_name}_link::" f"{start_i}_{end_i}_to_{start_j}_{end_j}::b{body}"
-                    ),
+                    id=(f"{family_name}::{qty_name}_link::{start_i}_{end_i}_to_{start_j}_{end_j}::b{body}"),
                     family=family_name,
                     needs=(src_ref,),
                     input_names=("source_val",),

@@ -38,7 +38,6 @@ from prototype_v3.shared_kernel.domain import RuleVariant
 from prototype_v3.subject_modules.physics.domain.core_laws import (
     kinematics_1d_const_accel_core_laws,
     kinematics_1d_uniform_core_laws,
-    projectile_free_flight_acceleration_rules,
     projectile_horizontal_motion_laws,
     projectile_launch_decomposition_rules,
     projectile_vertical_motion_laws,
@@ -318,8 +317,9 @@ def _dispatch_flat_segment(
     if "free_flight" in families:
         rules.extend(projectile_vertical_motion_laws(start, end, body))
         rules.extend(projectile_horizontal_motion_laws(start, end, body))
-        # Free-flight acceleration constraints (M2 gap fix per PR-13b)
-        rules.extend(projectile_free_flight_acceleration_rules(start, end, body))
+        # PR-13e: free-flight acceleration constants (ax=0, ay=-g) are now
+        # preloaded as implied givens by `givens_preloader`, not emitted
+        # as zero-arg rules. See ARCHITECTURE.md §"Smart-givens preloading".
 
     return rules
 

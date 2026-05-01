@@ -1,7 +1,7 @@
 """Regime tag → rule-family registry (v3).
 
 Per ARCHITECTURE.md §"regime_rule_registry.py" + §DF-2 (bootstrap keyword
-map).
+map) + §"Smart-givens preloading (post-PR-13e)".
 
 The translation layer that turns regime tags (extracted from problem
 statements by the LLM) into the rule families `skill_rules.all_physics_rules`
@@ -22,6 +22,12 @@ not from segment regime tags. The unconditional energy families
 (`energy.kinetic_definition`, etc.) are also not gated here — they fire
 unconditionally per phase / segment regardless of tags. See
 `skill_rules.all_physics_rules` for the full dispatch.
+
+PR-13e: regime tags can also declare `preloaded_constants` — quantities
+that the smart-givens preloader injects into the segment's initial state
+(e.g. `free_flight` declares `ax = 0`, `ay = -g`). Rules that previously
+emitted these facts as zero-arg BFS steps are dropped. See
+`givens_preloader.py` for the consuming logic.
 """
 
 from __future__ import annotations
@@ -32,15 +38,47 @@ from prototype_v3.subject_modules.physics.domain.parsed_exercise import SegmentR
 
 
 # ----------------------------------------------------------------------
+# ConstantSpec — declarative regime/event constant
+# ----------------------------------------------------------------------
+@dataclass(frozen=True)
+class ConstantSpec:
+    """Declarative description of a preloaded constant value.
+
+    `expression` is parsed by `_resolve_constant_value` per the minimal
+    DSL documented in ARCHITECTURE.md §"Smart-givens preloading":
+      - Literal float: `"0"`, `"-9.81"`, `"3.14"`
+      - Symbol lookup: `"g"`, `"theta"` — looked up in `exercise.known`
+      - Symbol negation: `"-g"`, `"-theta"`
+    Anything else raises InvariantViolation.
+    """
+
+    expression: str
+
+
+# ----------------------------------------------------------------------
 # TagRuleEffect dataclass
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class TagRuleEffect:
     """Rule families activated (`includes`) or suppressed (`excludes`) by
-    a single regime tag."""
+    a single regime tag, plus `preloaded_constants` (PR-13e) — segment-scoped
+    quantities the preloader injects into initial state.
+
+    `preloaded_constants` is a tuple of (quantity_name, ConstantSpec) pairs
+    rather than a dict, so the dataclass remains hashable. The preloader
+    converts to dict at the call site when it needs lookup semantics.
+    """
 
     includes: frozenset[str] = field(default_factory=frozenset)
     excludes: frozenset[str] = field(default_factory=frozenset)
+    preloaded_constants: tuple[tuple[str, ConstantSpec], ...] = ()
+    """Tuple of (quantity_name, ConstantSpec) pairs.
+
+    Quantity name is e.g. "ax", "ay", "mu". The preloader builds the
+    QuantityRef per segment as
+    QuantityRef(name=key, phase=segment.from_phase, end_phase=segment.to_phase, body=...)
+    and assigns the resolved value.
+    """
 
 
 # ----------------------------------------------------------------------
@@ -56,8 +94,9 @@ TAG_RULE_EFFECTS: dict[str, TagRuleEffect] = {
                 "projectile.velocity_update_y",
                 "projectile.displacement_update_x",
                 "projectile.displacement_update_y",
-                "projectile.free_flight_ax",  # ax = 0 (M2 gap fix)
-                "projectile.free_flight_ay",  # ay = -g (M2 gap fix)
+                # PR-13e: projectile.free_flight_ax/ay families DROPPED.
+                # ax=0 and ay=-g are now preloaded as implied givens via
+                # `preloaded_constants` below — see givens_preloader.
                 "energy.mechanical_conservation",
             }
         ),
@@ -65,6 +104,10 @@ TAG_RULE_EFFECTS: dict[str, TagRuleEffect] = {
             {
                 "dynamics.friction",
             }
+        ),
+        preloaded_constants=(
+            ("ax", ConstantSpec(expression="0")),
+            ("ay", ConstantSpec(expression="-g")),
         ),
     ),
     "constant_acceleration": TagRuleEffect(
@@ -81,6 +124,14 @@ TAG_RULE_EFFECTS: dict[str, TagRuleEffect] = {
                 "kinematics.uniform",
                 "inclined_plane.kinematics_uniform",
             }
+        ),
+        preloaded_constants=(
+            # Uniform velocity → no acceleration along the motion axis.
+            # Per v3 convention, uniform_velocity in flat segments means ax = 0.
+            # (Inclined-plane uniform_velocity uses as = 0 and is out-of-scope
+            # for the first iteration — handled by inclined_plane.kinematics_uniform
+            # rule family until the inclined-plane preloading PR ships.)
+            ("ax", ConstantSpec(expression="0")),
         ),
     ),
     "constant_acceleration_shared": TagRuleEffect(
@@ -112,6 +163,13 @@ TAG_RULE_EFFECTS: dict[str, TagRuleEffect] = {
             {
                 "dynamics.friction",
             }
+        ),
+        preloaded_constants=(
+            # μ = 0 in this segment. Mostly redundant given the `dynamics.friction`
+            # exclude (no friction rule fires anyway), but preserved for
+            # completeness and to support future rules that may consult a
+            # segment-scoped μ.
+            ("mu", ConstantSpec(expression="0")),
         ),
     ),
     "rough_surface": TagRuleEffect(

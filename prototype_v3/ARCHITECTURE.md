@@ -174,12 +174,13 @@ The reason for adding the field now even though no v3.0 generator uses it: retro
 
 ### SolverState — `shared_kernel/domain/solver_state.py`
 
-Immutable known-quantity set. Renamed from v2's `State` for clarity.
+Immutable known-quantity set. Renamed from v2's `State` for clarity. **Post-PR-13e shape** carries an `implied_keys` annotation so the matcher can distinguish facts read from the exercise statement (explicit givens) from facts preloaded by smart-givens preloading (implied givens — regime constants and phase-event constants):
 
 ```python
 @dataclass(frozen=True)
 class SolverState:
     quantities: dict[QuantityRef, float] = field(default_factory=dict)
+    implied_keys: frozenset[QuantityRef] = field(default_factory=frozenset)  # PR-13e
 
     def has(self, ref: QuantityRef) -> bool: ...
     def has_all(self, refs: tuple[QuantityRef, ...]) -> bool: ...
@@ -187,6 +188,10 @@ class SolverState:
     def with_quantity(self, ref: QuantityRef, value: float) -> "SolverState": ...
     def signature(self) -> str: ...    # for cycle detection, same logic as v2
 ```
+
+**`implied_keys` semantics**: a subset of `quantities.keys()`. A QuantityRef is in `implied_keys` iff it was preloaded by `givens_preloader` (regime tag or phase event), not present in `exercise.known`. The BFS engine never reads this field — it only matters at `Path.from_steps` time, where it's used to split `PathDAG.initial_inputs` into `explicit_inputs` and `implied_inputs`. `with_quantity` always returns a state with the new quantity NOT in `implied_keys` (newly produced quantities are derivations, not implied givens).
+
+**Subject-agnostic invariant**: the `implied_keys` field is opaque metadata at the shared-kernel level — there is no physics knowledge about WHY a key is implied. The annotation comes from the physics ingestion layer (Layer 3) and is consumed by the path_discovery DAG construction (Layer 1) without inspection of its semantic content.
 
 ### ParsedExercise — `physics/domain/parsed_exercise.py`
 
@@ -359,17 +364,17 @@ BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. **No p
 
 #### Algorithm
 
-Deque-based BFS with **two correctness-preserving optimizations** (PR-13c, PR-13d):
+Deque-based BFS with **three correctness-preserving optimizations** (PR-13c, PR-13d, PR-13e):
 
-1. **Goal-relevance pruning (PR-13d)** — before the BFS loop starts, a one-time backward sweep from the goal computes the set of *goal-relevant rules*: rules whose `produces` is the goal, or transitively contributes to producing it. The BFS then only iterates over this filtered tuple. For complex multi-segment acceptance fixtures the active rule count drops from ~190 to ~30–50, collapsing the branching factor at every depth.
+1. **Smart-givens preloading (PR-13e)** — before the BFS even starts, the ingestion layer preloads regime constants (e.g. `ax = 0` for `free_flight` segments) and phase-event constants (e.g. `vy = 0` at `apex`, `Δy = 0` across `same_level`) directly into the segment's initial state. Rules that previously emitted these facts as zero-arg BFS steps are removed from the rule library. Net effect: chain depth on multi-segment projectile-style fixtures drops from 16+ to ~9, branching factor drops correspondingly. See §"Smart-givens preloading (post-PR-13e)".
 
-2. **Eager derivation-fingerprint dedup (PR-13c)** — each successor state's path is fingerprinted (frozenset of variant_ids) before enqueueing; duplicates are skipped. The fingerprint set is seeded with the empty path's fingerprint at startup and grows monotonically.
+2. **Goal-relevance pruning (PR-13d)** — before the BFS loop starts, a one-time backward sweep from the goal computes the set of *goal-relevant rules*: rules whose `produces` is the goal, or transitively contributes to producing it. The BFS then only iterates over this filtered tuple. For complex multi-segment acceptance fixtures the active rule count drops from ~190 to ~30–50, collapsing the branching factor at every depth.
 
-Both run on top of the standard guards: `try/except (ArithmeticError, ValueError)` numerical safety, `is_finite_number(produced_value)` finiteness check, and the per-rule `state.has_all(needs)` precondition.
+3. **Eager derivation-fingerprint dedup (PR-13c)** — each successor state's path is fingerprinted (frozenset of variant_ids) before enqueueing; duplicates are skipped. The fingerprint set is seeded with the empty path's fingerprint at startup and grows monotonically.
 
-v2's «lazy dedup-when-queue-overflows» policy is dropped; eager dedup is `O(1)` per fire and bounds the queue to one entry per unique rule subset. Goal-relevance pruning is the structural complement — eager dedup prevents *redundant* exploration of equivalent fingerprints, while goal-relevance pruning prevents *irrelevant* exploration of rule subsets that cannot reach the goal regardless of ordering. Together they make depth-10..14 chains tractable for the v3 acceptance fixtures (`free_fall_simple`, `multi_segment_friction.alpha`, `projectile_45deg.{β,γ}`, `two_body_contact_flat.{α,β}`, etc.).
+All three run on top of the standard guards: `try/except (ArithmeticError, ValueError)` numerical safety, `is_finite_number(produced_value)` finiteness check, and the per-rule `state.has_all(needs)` precondition.
 
-**Residual M2 gap — `projectile_45deg.alpha`** (βεληνεκές, chain depth 16+) is **out-of-tree-deferred**, not handled in the engine. The architecturally-correct fix is structural: **move regime constants and phase-event constants out of BFS steps and into the initial state of each segment**. Currently the engine treats facts like «in `free_flight` regime, `ax = 0`» and «at the `apex` event, `vy = 0`» as BFS-fired steps (one-rule-per-fact), even though a high-school student writes the solution by stating these once as auxiliary givens and never derives them as steps. This inflation roughly doubles the chain depth on multi-segment projectile-style problems and drives the depth-16 case past forward-BFS reach. The fix is a smart-givens preloading PR scoped against `regime_rule_registry` + `parsed_exercise` ingestion, not a BFS-engine fallback. A backward-DFS fallback was prototyped during PR-13e design review and rejected because smart-givens supersedes it entirely — fallback would have shipped degraded matcher feedback (single canonical linearization, no orphan-augmented variants) for a case the smart-givens refactor solves with full feedback. See `implementation/plan-deviations.md` "PR-13e — deferred" and `implementation/lessons-learned.md` "Events and regime constants belong in givens, not steps" for the full reasoning trail.
+v2's «lazy dedup-when-queue-overflows» policy is dropped; eager dedup is `O(1)` per fire and bounds the queue to one entry per unique rule subset. Goal-relevance pruning is the structural complement — eager dedup prevents *redundant* exploration of equivalent fingerprints, while goal-relevance pruning prevents *irrelevant* exploration of rule subsets that cannot reach the goal regardless of ordering. Smart-givens preloading addresses an orthogonal axis: it prevents the BFS from emitting steps that a student would treat as auxiliary givens rather than derivations. Together the three optimizations close the M2 acceptance gate for every v3.0 fixture except `encounter_simple` (out-of-scope: simultaneous-equation system).
 
 #### v3 changes (vs v2 reference)
 
@@ -483,6 +488,121 @@ def _compute_goal_relevant_rules(
 
 **Subject-agnostic invariant preserved**: the pruning logic operates entirely on `RuleVariant` and `QuantityRef`, both shared-kernel types. No physics imports are introduced.
 
+#### Smart-givens preloading (post-PR-13e)
+
+A high-school student writing the projectile-45° solution doesn't write «αₓ = 0» or «vᵧ_apex = 0» as derivation steps — those are *implicit givens* of the problem. The student states «αφού ελεύθερη πτώση…» and uses αₓ = 0 as if it were data. Pre-PR-13e, the BFS engine forced the solver to derive these facts as one-rule-per-fact zero-arg emissions (`projectile.free_flight_ax::launch_0::apex_1::b1`, `events.apex::vy_zero::apex_1::b1`, etc.), inflating the chain length by a factor of ~2× on multi-segment projectile fixtures. PR-13e moves these facts out of the BFS and into the segment's initial state, treating them as **implied givens** alongside the explicit givens from `exercise.known`.
+
+##### What gets preloaded
+
+Two categories, both declarative consequences of the problem statement rather than derived facts:
+
+1. **Regime constants** — declared per regime tag in `regime_rule_registry`:
+   - `free_flight` → `ax = 0`, `ay = -g` (per segment).
+   - `uniform_velocity` → `a = 0` along the motion axis (per segment).
+   - `no_friction` → `μ = 0` (per segment).
+
+2. **Phase-event constants** — declared per phase event in `physics/domain/events.py` `PHASE_EVENT_CONSTANTS`:
+   - `apex` → `vy = 0` at the phase carrying this event.
+   - `same_level` (between phases p_i, p_j) → `Δy|p_i|p_j = 0` (span quantity).
+
+Inclined-plane regime constants (`as = -g·sinθ`, `an = -g·cosθ`) are **out-of-scope for the first iteration** — they require segment-specific parameters (the angle θ varies by segment) and a richer expression evaluator. Tracked for a follow-up PR; for v3.0 inclined fixtures continue to use the existing rule-based emission.
+
+##### How preloading works
+
+Preloading is performed in the ingestion use case that builds the `SolverState` from a `ParsedExercise`:
+
+```python
+def _build_initial_state(exercise: ParsedExercise) -> SolverState:
+    quantities = {QuantityRef.from_render(k): v for k, v in exercise.known.items()}
+    implied: dict[QuantityRef, float] = {}
+
+    # Regime constants — per body × per segment × per regime tag.
+    for body_timeline in exercise.body_timelines:
+        for segment_regime in body_timeline.segment_regimes:
+            for tag in segment_regime.tags:
+                effect = TAG_RULE_EFFECTS.get(tag)
+                if effect is None or not effect.preloaded_constants:
+                    continue
+                for const_name, spec in effect.preloaded_constants.items():
+                    ref = _build_segment_quantity_ref(
+                        const_name, segment_regime, body_timeline.body
+                    )
+                    value = _resolve_constant_value(spec, exercise.known)
+                    implied[ref] = value
+
+    # Phase-event constants — per body × per phase event.
+    for body_timeline in exercise.body_timelines:
+        for phase_id, event_name in body_timeline.phase_events.items():
+            constraint = PHASE_EVENT_CONSTANTS.get(event_name)
+            if constraint is None:
+                continue
+            ref, value = _build_phase_event_constant(
+                constraint, phase_id, body_timeline, exercise.known
+            )
+            implied[ref] = value
+
+    # Implied givens override explicit only when not already present (defensive
+    # — explicit always wins; this catches inconsistent fixtures).
+    for ref, value in implied.items():
+        if ref not in quantities:
+            quantities[ref] = value
+    return SolverState(quantities=quantities, implied_keys=frozenset(implied) - frozenset(exercise.known))
+```
+
+##### Constant value resolution
+
+The `ConstantSpec.expression` is a small DSL (intentionally minimal — extension to multiplication / trig will come with inclined-plane support):
+
+| Pattern | Meaning |
+|---|---|
+| `"0"`, `"-9.81"`, `"3.14"` | Literal float |
+| `"g"`, `"theta"`, `"vm"` | Lookup symbol in `exercise.known` |
+| `"-g"`, `"-theta"` | Negation of looked-up symbol |
+
+Anything else raises `InvariantViolation` at preloading time so the spec author gets immediate feedback rather than a confusing BFS failure.
+
+##### Rule-library cleanup (drop, not no-op)
+
+The emitter functions whose entire output is now preloaded **are removed from the rule library**:
+
+- `core_laws.py::projectile_free_flight_acceleration_rules` — produced `ax|...` and `ay|...` per segment with zero-arg compute_fns. Dropped.
+- `events.py::events_apex_vy_zero_rules` — produced `vy|<apex_phase>|<body>` with zero-arg compute_fn. Dropped.
+- `events.py::events_same_level_dy_zero_rules` — produced `dy|<p_i>|<p_j>|<body>` with zero-arg compute_fn. Dropped.
+
+These functions are not kept as no-ops because (a) their entire purpose was emission of facts now preloaded, (b) keeping them would create two sources of truth for the same fact, and (c) the test suite is updated in lock-step. The corresponding entries in `regime_rule_registry.TAG_RULE_EFFECTS.includes` are removed for the same reason.
+
+Other rule families (e.g. `kinematics.const_accel`, `structural.x_composition`, `dynamics.weight_y`) remain unchanged — they emit derivation steps that a student writes explicitly.
+
+##### Subject-agnostic invariant
+
+The preloading logic lives in `physics/ingestion/engine/givens_preloader.py` (Layer 3). The `regime_rule_registry` was already physics-aware. The `path_discovery` BFS engine (Layer 1) consumes only `SolverState`, `QuantityRef`, and `RuleVariant` — exactly as before. **No new physics imports cross into Layer 1.** CI guard: `tests/architecture/test_import_graph.py` Guard 1 unchanged.
+
+##### `PathDAG.explicit_inputs` vs `PathDAG.implied_inputs`
+
+A student grading `m=2 kg` differently from `aₓ=0` matters: the first is a fact from the exercise statement, the second is a consequence of the regime that no student writes as a step. The matcher needs to distinguish these so that:
+- A student who writes the explicit givens correctly but omits the implied ones is **not penalised** — the implied givens are not derivation steps to begin with.
+- A student who confuses an implied given for an explicit one (e.g. claims `m = 0` because of free-flight) is given specific feedback.
+
+Therefore `PathDAG.initial_inputs` is split into two separate frozensets in PR-13e:
+
+```python
+@dataclass(frozen=True)
+class PathDAG:
+    rules: frozenset[str]
+    contributing_rules: frozenset[str]
+    dependencies: Mapping[str, frozenset[str]]
+    explicit_inputs: frozenset[str]   # render strings from exercise.known
+    implied_inputs: frozenset[str]    # render strings preloaded from regime/event constants
+```
+
+The construction algorithm in `Path.from_steps(steps, initial_state, goal)` populates these from the `SolverState`'s `implied_keys` annotation (added in PR-13e — see §"`SolverState`" below for the schema bump).
+
+##### Performance
+
+Preloading runs once per `ParsedExercise → SolverState` transformation, in `O(B × S × T + B × E)` where B = bodies, S = segments per body, T = average tags per segment, E = phase events per body. For v3.0 fixtures (B ≤ 2, S ≤ 3, T ≤ 4, E ≤ 3) this is ~50 operations per fixture — sub-millisecond.
+
+Net BFS impact: chain depth on `projectile_45deg.alpha` drops from 16 to ~9. Forward BFS with default `DiscoveryConfig` (`max_depth=10`) finds the goal path in <10s. M2 gate runtime drops from 2:33 (post-PR-13d, with `projectile_45deg.alpha` xfailed) to <30s (PR-13e, all 12 fixtures passing).
+
 #### `DiscoveryConfig`
 
 Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
@@ -566,17 +686,27 @@ class PathDAG:
       dependencies:        variant_id → frozenset of OTHER variant_ids in
                            this path whose `produces` appears in this
                            variant's `needs`. A rule with empty deps relies
-                           only on quantities already in `initial_inputs`.
-      initial_inputs:      render strings of QuantityRefs supplied by
+                           only on quantities already in `explicit_inputs`
+                           or `implied_inputs`.
+      explicit_inputs:     render strings of QuantityRefs supplied by
                            `exercise.known` (and the per-goal `extra_known`).
-                           Informational; lets the matcher distinguish
-                           "the student inputed a given" from "the student
-                           derived it".
+                           These are the facts the student reads from the
+                           exercise statement.
+      implied_inputs:      render strings of QuantityRefs preloaded by
+                           `givens_preloader` from regime tags (e.g.
+                           `ax|launch_0|apex_1|b1` from `free_flight`) and
+                           phase events (e.g. `vy|apex_1|b1` from `apex`).
+                           These are facts the student treats as auxiliary
+                           givens — never as derivation steps. The matcher
+                           uses this distinction to give different feedback
+                           for «omitted explicit given» vs «omitted implied
+                           given» (the latter is not a student error).
     """
     rules: frozenset[str]
     contributing_rules: frozenset[str]
     dependencies: Mapping[str, frozenset[str]]
-    initial_inputs: frozenset[str]
+    explicit_inputs: frozenset[str]
+    implied_inputs: frozenset[str]
 
     @property
     def depth(self) -> int:
@@ -593,11 +723,21 @@ class PathDAG:
     @property
     def orphan_rules(self) -> frozenset[str]:
         return self.rules - self.contributing_rules
+
+    @property
+    def initial_inputs(self) -> frozenset[str]:
+        """Backward-compat property — union of explicit + implied inputs.
+
+        Pre-PR-13e callers that read `initial_inputs` continue to work.
+        New callers (matcher) read `explicit_inputs` and `implied_inputs`
+        separately for differentiated feedback.
+        """
+        return self.explicit_inputs | self.implied_inputs
 ```
 
 ##### Construction algorithm (`Path.from_steps`)
 
-Three passes over `steps` (each `O(N)` in path length, `N ≤ ~15` for typical exercises). Pass 1 indexes producers by their output render string; Pass 2 walks every step's `rule_needs` to build dependency edges (a need that matches a previous step's `produced` becomes an edge, otherwise the need was supplied by `initial_inputs`); Pass 3 does a backward BFS from the goal-quantity render string through the produced-by index to mark every step that contributes to the goal chain. Total cost `O(N · max_needs)` where `max_needs ≤ 4` for the entire rule library.
+Three passes over `steps` (each `O(N)` in path length, `N ≤ ~15` for typical exercises). Pass 1 indexes producers by their output render string; Pass 2 walks every step's `rule_needs` to build dependency edges (a need that matches a previous step's `produced` becomes an edge, otherwise the need was supplied by `explicit_inputs` or `implied_inputs`); Pass 3 does a backward BFS from the goal-quantity render string through the produced-by index to mark every step that contributes to the goal chain. The split between `explicit_inputs` and `implied_inputs` is read from `SolverState.implied_keys` (annotated by `givens_preloader` at ingestion time). Total cost `O(N · max_needs)` where `max_needs ≤ 4` for the entire rule library.
 
 ```python
 def _build_dag(
@@ -606,7 +746,10 @@ def _build_dag(
     goal: QuantityRef,
 ) -> PathDAG:
     rules = frozenset(s.variant_id for s in steps)
-    initial_inputs = frozenset(ref.render() for ref in initial_state.quantities)
+    all_initial = {ref.render() for ref in initial_state.quantities}
+    implied = {ref.render() for ref in initial_state.implied_keys}
+    explicit_inputs = frozenset(all_initial - implied)
+    implied_inputs = frozenset(implied)
 
     # Pass 1: produced-by index
     produced_by = {s.produced.render(): s.variant_id for s in steps}
@@ -620,7 +763,7 @@ def _build_dag(
             need_key = need_ref.render()
             if need_key in produced_by:
                 edges.add(produced_by[need_key])
-            # else: need_key is in initial_inputs → no dep edge
+            # else: need_key is in explicit_inputs or implied_inputs → no dep edge
         deps[s.variant_id] = frozenset(edges)
 
     # Pass 3: contributing-rules backward traversal
@@ -639,7 +782,8 @@ def _build_dag(
         rules=rules,
         contributing_rules=frozenset(contributing),
         dependencies=deps,
-        initial_inputs=initial_inputs,
+        explicit_inputs=explicit_inputs,
+        implied_inputs=implied_inputs,
     )
 ```
 
@@ -673,11 +817,11 @@ The matcher selects the best-fit path by ranking candidates on contributing-over
 
 **Decision**: JSON with `variant_id`-keyed steps (option α). The persisted shape is a thin envelope around `Path`/`PathStep`/`PathTree` that contains *no Python callables, no closures, no class references* — only stable identifiers and primitive values. The runtime `RuleVariant` (with its `compute_fn`) is reconstructed at matcher-load time via `all_rules_for_exercise(exercise)` (recompute-on-demand, see §"Persistence policy" in the Teacher → Matcher Contract).
 
-**Wire schema** (one file per exercise, keyed by exercise id; one JSON per goal embedded in `path_trees`). **Schema bumped to version 2 in PR-13c** to carry `PathDAG` metadata and drop the obsolete `dedup_activated` flag:
+**Wire schema** (one file per exercise, keyed by exercise id; one JSON per goal embedded in `path_trees`). **Schema bumped to version 3 in PR-13e** to split `dag.initial_inputs` into `dag.explicit_inputs` and `dag.implied_inputs`, reflecting the smart-givens preloading that distinguishes facts read from the exercise statement from facts preloaded by regime/event constants. Schema v2 (PR-13c) added `PathDAG` metadata and `rule_needs`; v1 was the original shape. Loader supports all three with sequential migration cascade (v1 → v2 → v3):
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "exercise_id": "<stable id, separately keyed in storage>",
   "path_trees": {
     "alpha": {
@@ -702,7 +846,8 @@ The matcher selects the best-fit path by ranking candidates on contributing-over
               "kinematics.const_accel::...": ["projectile.free_flight_ay::..."],
               "projectile.free_flight_ay::...": []
             },
-            "initial_inputs": ["m|b1", "g", "vy|launch_0|b1"]
+            "explicit_inputs": ["m|b1", "g", "vy|launch_0|b1"],
+            "implied_inputs": ["ax|launch_0|impact_1|b1", "ay|launch_0|impact_1|b1"]
           }
         }
         /* ... more paths ... */
@@ -723,14 +868,35 @@ The matcher selects the best-fit path by ranking candidates on contributing-over
   - `formula_text` — string (UI display).
   - `tags` — list of strings (empty in v3.0; populated by future student-side cycle).
   - `rule_needs` (PR-13c) — list of QuantityRef render strings, copied from `RuleVariant.needs`. Lets `Path.from_steps` rebuild the DAG on load without re-looking-up the rule library.
-- Per `Path` (PR-13c): the full `PathDAG` block — `rules`, `contributing_rules`, `dependencies` (variant_id → list of variant_ids), `initial_inputs`.
+- Per `Path`: the full `PathDAG` block — `rules`, `contributing_rules`, `dependencies` (variant_id → list of variant_ids), `explicit_inputs` (PR-13e), `implied_inputs` (PR-13e). The pre-PR-13e `initial_inputs` field is the union of the two new fields and is exposed as a derived property for backward-compat.
 - Per `PathTree`: only `paths` and `paths_saturated`. `dedup_activated` is no longer emitted (always `True` post-PR-13c, redundant signal).
 
 **What is NOT persisted**:
 - `compute_fn` (Python callable, won't pickle stably across deploys — recompute via the `variant_id → RuleVariant` lookup that the matcher does anyway).
 - The full `RuleVariant` object — only its `id` is needed to find it in the recomputed library.
 
-**Schema version policy** (DF-3): v1 → v2 migration drops `dedup_activated`, adds `rule_needs` per step and `dag` per path. The loader migrates v1 blobs forward by recomputing `dag` from `(steps, initial_state, goal)` after `rule_needs` is reconstructed via `RuleVariant` lookup. Unknown versions raise `InvariantViolation`.
+**Schema version policy** (DF-3): the loader applies a **sequential migration cascade** based on the input `schema_version` field:
+- **v1 → v2** (`_migrate_v1_to_v2`): drops `dedup_activated`, defaults `rule_needs=()` per step (matcher will look up the live `RuleVariant` to fill it), defaults `dag=None` per path (loader does not recompute the DAG from initial_state/goal — those are not in the JSON envelope).
+- **v2 → v3** (`_migrate_v2_to_v3`): for each path's `dag`, splits the legacy `initial_inputs` field into `explicit_inputs` (verbatim copy) and `implied_inputs` (defaults to `[]`). The split is conservative: legacy data is assumed all-explicit because pre-PR-13e there was no concept of implied givens. The matcher reading a migrated v2-blob therefore sees the correct *union* (via the `initial_inputs` derived property) but cannot distinguish explicit-vs-implied for legacy paths. Re-running the BFS produces v3-native blobs with the proper split.
+- v1 blobs cascade through both migrations in sequence (v1 → v2 → v3).
+- Each migration is a standalone, side-effect-free function with its own unit tests.
+- Unknown versions raise `InvariantViolation`.
+
+```python
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3})
+CURRENT_SCHEMA_VERSION = 3
+
+def load_path_trees(blob: dict) -> dict[str, PathTree]:
+    version = blob["schema_version"]
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise InvariantViolation(...)
+    if version == 1:
+        blob = _migrate_v1_to_v2(blob)
+        version = 2
+    if version == 2:
+        blob = _migrate_v2_to_v3(blob)
+    return _parse_v3(blob)
+```
 
 **Why JSON over pickle / protobuf**:
 - **Cross-version stable**: a v3.0 PathTree must still load in v3.4 even after rule generators evolved. JSON's text shape decouples from Python class definitions; pickle binds to import paths and would break on every refactor.

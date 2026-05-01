@@ -51,19 +51,22 @@ class TestPathDAGDataclass:
             rules=frozenset(),
             contributing_rules=frozenset(),
             dependencies={},
-            initial_inputs=frozenset(),
+            explicit_inputs=frozenset(),
+            implied_inputs=frozenset(),
         )
         assert dag.depth == 0
         assert dag.contributing_count == 0
         assert dag.orphan_count == 0
         assert dag.orphan_rules == frozenset()
+        assert dag.initial_inputs == frozenset()  # derived property
 
     def test_orphan_separation(self) -> None:
         dag = PathDAG(
             rules=frozenset({"A", "B", "C"}),
             contributing_rules=frozenset({"A", "B"}),
             dependencies={},
-            initial_inputs=frozenset(),
+            explicit_inputs=frozenset(),
+            implied_inputs=frozenset(),
         )
         assert dag.depth == 3
         assert dag.contributing_count == 2
@@ -200,13 +203,86 @@ class TestBuildDagEmpty:
 # ======================================================================
 class TestBuildDagInitialInputs:
     def test_initial_inputs_match_state(self) -> None:
+        # Pre-PR-13e behaviour: when SolverState has no implied_keys, all
+        # initial-state quantities are explicit_inputs.
         steps = (_step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),)
         initial_state = _state(("m|b1", 2.0), ("g", 10.0), ("vy|p0|b1", 0.0))
         goal = QuantityRef.from_render("vy|p1|b1")
 
         dag = build_dag(steps, initial_state, goal)
 
+        # Backward-compat derived property: initial_inputs is the union.
         assert dag.initial_inputs == frozenset({"m|b1", "g", "vy|p0|b1"})
+        # PR-13e: split into explicit + implied.
+        assert dag.explicit_inputs == frozenset({"m|b1", "g", "vy|p0|b1"})
+        assert dag.implied_inputs == frozenset()
+
+
+# ======================================================================
+# build_dag — explicit_inputs vs implied_inputs split (PR-13e)
+# ======================================================================
+class TestBuildDagExplicitVsImplied:
+    def test_implied_keys_in_state_split_into_implied_inputs(self) -> None:
+        # SolverState has 3 explicit + 2 implied.
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        explicit = {
+            QuantityRef.from_render("m|b1"): 2.0,
+            QuantityRef.from_render("g"): 10.0,
+            QuantityRef.from_render("vy|p0|b1"): 14.14,
+        }
+        implied = {
+            QuantityRef.from_render("ax|p0|p1|b1"): 0.0,
+            QuantityRef.from_render("ay|p0|p1|b1"): -10.0,
+        }
+        state = SolverState(
+            quantities={**explicit, **implied},
+            implied_keys=frozenset(implied.keys()),
+        )
+        steps = (_step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),)
+        goal = QuantityRef.from_render("vy|p1|b1")
+
+        dag = build_dag(steps, state, goal)
+
+        assert dag.explicit_inputs == frozenset({"m|b1", "g", "vy|p0|b1"})
+        assert dag.implied_inputs == frozenset({"ax|p0|p1|b1", "ay|p0|p1|b1"})
+        # Derived property = union of the two
+        assert dag.initial_inputs == dag.explicit_inputs | dag.implied_inputs
+
+    def test_explicit_implied_disjoint(self) -> None:
+        # Invariant: explicit_inputs ∩ implied_inputs = ∅. The build_dag
+        # algorithm produces them by construction (set difference).
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        ref_implied = QuantityRef.from_render("ax|p0|p1|b1")
+        state = SolverState(
+            quantities={
+                QuantityRef.from_render("m|b1"): 2.0,
+                ref_implied: 0.0,
+            },
+            implied_keys=frozenset({ref_implied}),
+        )
+        steps = ()
+        goal = QuantityRef.from_render("nonexistent|b1")
+        dag = build_dag(steps, state, goal)
+        assert dag.explicit_inputs.isdisjoint(dag.implied_inputs)
+
+    def test_initial_inputs_property_is_union(self) -> None:
+        # Backward-compat derived property always returns explicit ∪ implied.
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        explicit_ref = QuantityRef.from_render("m|b1")
+        implied_ref = QuantityRef.from_render("ax|p0|p1|b1")
+        state = SolverState(
+            quantities={explicit_ref: 2.0, implied_ref: 0.0},
+            implied_keys=frozenset({implied_ref}),
+        )
+        dag = build_dag(
+            steps=(),
+            initial_state=state,
+            goal=QuantityRef.from_render("nonexistent|b1"),
+        )
+        assert dag.initial_inputs == frozenset({"m|b1", "ax|p0|p1|b1"})
 
 
 # ======================================================================

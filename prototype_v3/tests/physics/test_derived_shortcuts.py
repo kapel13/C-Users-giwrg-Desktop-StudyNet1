@@ -24,9 +24,7 @@ from prototype_v3.subject_modules.physics.domain.derived_shortcuts import (
 class TestVelocityMagnitude2DRules:
     def test_emits_exactly_one_rule(self) -> None:
         rules = velocity_magnitude_2d_rules(phase="p0", body=1)
-        assert len(rules) == 1, (
-            f"Expected exactly 1 forward rule; got {len(rules)}"
-        )
+        assert len(rules) == 1, f"Expected exactly 1 forward rule; got {len(rules)}"
 
     def test_family_name(self) -> None:
         rule = velocity_magnitude_2d_rules(phase="p0", body=1)[0]

@@ -797,9 +797,9 @@ class TestFamilyNaming:
             + inclined_velocity_sign_up_rules("p0", 1)
         )
         for r in all_rules:
-            assert r.family.startswith(
-                "inclined_plane."
-            ), f"Family {r.family} must use inclined_plane.* taxonomy"
+            assert r.family.startswith("inclined_plane."), (
+                f"Family {r.family} must use inclined_plane.* taxonomy"
+            )
 
 
 # ======================================================================

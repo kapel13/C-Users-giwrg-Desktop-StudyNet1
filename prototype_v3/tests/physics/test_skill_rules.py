@@ -395,8 +395,9 @@ class TestInferEventConstraints:
             body=1,
             phases=["launch_0", "apex", "impact"],
         )
-        # apex (1 rule) + ground_impact (2 rules) = 3
-        assert len(rules) == 3
+        # PR-13e: apex no longer emits a rule (vy=0 is preloaded as implied
+        # given). ground_impact still emits 2 rules (y=0 + signed vy fallback).
+        assert len(rules) == 2
 
     def test_unknown_event_raises(self) -> None:
         """RQ-10: unknown event names raise ValueError (fail fast)."""

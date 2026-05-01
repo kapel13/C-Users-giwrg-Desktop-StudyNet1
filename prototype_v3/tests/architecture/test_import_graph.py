@@ -354,7 +354,7 @@ class TestFailureMessageFormat:
     def test_format_includes_file_line_and_module(self, tmp_path: Path) -> None:
         f = tmp_path / "offender.py"
         f.write_text(
-            "# header\n" "import math\n" "from prototype_v3.subject_modules.physics import x\n",
+            "# header\nimport math\nfrom prototype_v3.subject_modules.physics import x\n",
             encoding="utf-8",
         )
         violations = _violations([f], forbidden_prefix=PHYSICS_FORBIDDEN_PREFIX)

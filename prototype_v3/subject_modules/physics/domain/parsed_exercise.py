@@ -105,15 +105,14 @@ class ValidationError:
 # the contract.
 _SUGGESTION_TEMPLATES: dict[str, Callable[[dict[str, Any]], str]] = {
     "unknown_phase_in_regime": lambda ctx: (
-        f"use a phase id that exists in body {ctx.get('body')}'s timeline: " f"{ctx.get('valid_phases', [])}"
+        f"use a phase id that exists in body {ctx.get('body')}'s timeline: {ctx.get('valid_phases', [])}"
     ),
     "unknown_phase_in_event": lambda ctx: (
-        f"phase_events keys must be members of body {ctx.get('body')}'s phases: "
-        f"{ctx.get('valid_phases', [])}"
+        f"phase_events keys must be members of body {ctx.get('body')}'s phases: {ctx.get('valid_phases', [])}"
     ),
-    "unknown_body_in_relation": lambda ctx: (f"body indices must be in 1..{ctx.get('body_count', 0)}"),
+    "unknown_body_in_relation": lambda ctx: f"body indices must be in 1..{ctx.get('body_count', 0)}",
     "unknown_phase_in_relation": lambda ctx: (
-        f"phase {ctx.get('bad_phase')!r} is not declared in body " f"{ctx.get('body')}'s timeline"
+        f"phase {ctx.get('bad_phase')!r} is not declared in body {ctx.get('body')}'s timeline"
     ),
     "unknown_body_in_n3_pair": lambda ctx: (
         f"NewtonThirdLawPair body indices must be in 1..{ctx.get('body_count', 0)}"
@@ -134,7 +133,7 @@ _SUGGESTION_TEMPLATES: dict[str, Callable[[dict[str, Any]], str]] = {
     "timeline_gap": lambda ctx: (
         "consecutive segments must form a contiguous chain (no missing intermediate phase)"
     ),
-    "timeline_overlap": lambda ctx: ("no two segments may share a phase other than their shared boundary"),
+    "timeline_overlap": lambda ctx: "no two segments may share a phase other than their shared boundary",
     "tag_coherence_inclined_free_flight": lambda ctx: (
         "remove either inclined_plane or free_flight (mutually exclusive frame regimes)"
     ),
@@ -145,7 +144,7 @@ _SUGGESTION_TEMPLATES: dict[str, Callable[[dict[str, Any]], str]] = {
         "remove either rough_surface or no_friction (contradictory)"
     ),
     "tag_coherence_direction_exclusive": lambda ctx: (
-        "a segment cannot have both moving_right and moving_left, " "or both sliding_down and sliding_up"
+        "a segment cannot have both moving_right and moving_left, or both sliding_down and sliding_up"
     ),
     "tag_coherence_flat_direction_on_inclined": lambda ctx: (
         "use sliding_down/sliding_up on inclined segments (moving_right/_left are flat-only)"
@@ -228,8 +227,7 @@ class BodyTimeline(BaseModel):
         for phase_id, event in v.items():
             if event not in _KNOWN_EVENTS:
                 raise ValueError(
-                    f"unknown event {event!r} for phase {phase_id!r}; "
-                    f"valid events: {sorted(_KNOWN_EVENTS)}"
+                    f"unknown event {event!r} for phase {phase_id!r}; valid events: {sorted(_KNOWN_EVENTS)}"
                 )
         return v
 
@@ -752,7 +750,7 @@ def validate_parsed_exercise(exercise: ParsedExercise) -> list[ValidationError]:
                     ValidationError(
                         field=f"goals[{gi}].extra_known.{key}",
                         code="goal_extra_known_overrides_known",
-                        message=(f"key {key!r} overrides shared known " f"({exercise.known[key]} → {value})"),
+                        message=(f"key {key!r} overrides shared known ({exercise.known[key]} → {value})"),
                         suggestion=_suggestion("goal_extra_known_overrides_known", {"key": key}),
                         severity="warning",
                     )

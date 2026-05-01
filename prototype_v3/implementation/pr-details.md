@@ -955,31 +955,104 @@ prototype_v3/tests/physics/
 
 ---
 
-### PR-13e — Backward DFS fallback (BFS engine) — DEFERRED, REPLACED BY SMART-GIVENS PR
+### PR-13e — Smart-givens preloading (regime + phase-event constants → initial state)
 
-**Status**: deferred and superseded.
+**Goal**: close the residual M2 gap (`projectile_45deg.alpha`, βεληνεκές) by moving regime constants (e.g. `ax = 0` for `free_flight`) and phase-event constants (e.g. `vy = 0` at `apex`, `Δy = 0` across `same_level`) out of BFS-emitted steps and into the segment's initial state. A high-school student writes these once as auxiliary givens, never derives them; the BFS engine should treat them the same way.
 
-**Original goal**: close the residual M2 gap (`projectile_45deg.alpha`) by adding a goal-driven backward DFS fallback that activates when forward BFS yields zero paths.
+**Motivation**: PR-13d closed the M2 gate at 11/13, with `projectile_45deg.alpha` remaining as a documented gap. Diagnostic of the one path that forward BFS does eventually find (under loose limits, ~6 min wall time, chain depth 17) showed the path is 16 contributing steps with 0 orphans. Of those 16, **seven are regime/event constants no student would write as derivation steps**: 4 free-flight constants (`ax = 0` and `ay = -g` per segment), 1 apex event (`vy_apex = 0`), 1 same_level event (`Δy_total = 0`), and 1 trivial `structural.segment_composition::solve_term_1` reference that is the algebraic consequence of the previous. Removing these from emission and preloading them into `SolverState.quantities` collapses the chain depth to ~9 and brings the case within reach of forward BFS at default limits. This is the architecturally-correct fix that the PR-13e backward DFS prototype (now deferred) was working around.
 
-**Why deferred**: a deeper analysis during the implementation phase identified that the chain-depth inflation driving the gap is **structural, not algorithmic**. Specifically, regime constants (`ax = 0`, `ay = -g` in `free_flight`) and phase-event constants (`vy = 0` at `apex`, `Δy = 0` across `same_level`) are currently emitted as BFS-fired steps rather than preloaded into the initial state of each segment. A high-school student writes the solution by stating these once as auxiliary givens; the BFS treats them as ~6–8 separate steps per goal, roughly doubling the chain depth. For `projectile_45deg.alpha` (chain depth 16+) this pushes the search past forward-BFS reach.
+**Files**:
+```
+prototype_v3/subject_modules/physics/ingestion/engine/
+├── regime_rule_registry.py         (extend TagRuleEffect with preloaded_constants
+│                                     dict; add free_flight, uniform_velocity,
+│                                     no_friction constants; remove obsolete
+│                                     rule families from `includes`)
+└── givens_preloader.py             (NEW — pure function ParsedExercise →
+                                      dict[QuantityRef, float] of regime + event
+                                      constants; subject-aware but in Layer 3)
 
-The backward-DFS fallback was prototyped and reviewed (8-rule pre-implementation pass), but rejected because it would have shipped degraded matcher feedback (single canonical Kahn's linearization, no orphan-augmented variants) for a case the smart-givens refactor (see below) closes with full feedback. Shipping fallback would have required ~150 LOC of code + tests + schema v3 bump that would all be obsoleted by the smart-givens PR.
+prototype_v3/subject_modules/physics/domain/
+├── core_laws.py                    (DROP projectile_free_flight_acceleration_rules
+│                                     emitter — fully replaced by preloaded constants)
+├── events.py                       (DROP events_apex_vy_zero_rules and
+│                                     events_same_level_dy_zero_rules emitters;
+│                                     add PHASE_EVENT_CONSTANTS dict consumed by
+│                                     givens_preloader)
+└── skill_rules.py                  (drop calls to removed emitters; verify tag coverage)
 
-**Replacement**: smart-givens preloading PR (PR-15+ or new). Scope:
-1. Extend `regime_rule_registry` so each regime tag declares **constants** to preload into the segment's initial state (e.g. `free_flight` → `ax = 0`, `ay = -g`).
-2. Extend phase-event handling so each event injects its constraint as a known (e.g. `apex` → `vy = 0` at that phase; `same_level` → `Δy = 0` across the span).
-3. Audit the current rule library for emitted-step rules that are now redundant because their `produces` is preloaded; remove the redundant emissions.
-4. Re-run M2 gate; verify `projectile_45deg.alpha` PASSES via forward BFS with default limits.
-5. Verify all currently-passing fixtures still pass (regression).
+prototype_v3/path_discovery/domain/
+├── path_dag.py                     (split initial_inputs into explicit_inputs +
+│                                     implied_inputs; expose initial_inputs as a
+│                                     derived property for backward compat)
+├── path.py                         (Path.from_steps reads SolverState.implied_keys
+│                                     to populate the split)
+└── path_tree_io.py                 (schema bump v2 → v3; cascade migration
+                                      _migrate_v1_to_v2 + _migrate_v2_to_v3)
 
-**Key references for future work**:
-- Diagnostic data: `projectile_45deg.alpha` chain has 16 BFS steps, of which **7** are regime/event constants that a student would not write (see `lessons-learned.md` "Events and regime constants belong in givens, not steps").
-- Empirical confirmation: forward BFS with `max_depth=20, max_total_states=10M` finds the path in 6 minutes (chain reached at depth 17). With smart-givens preloading, expected chain depth drops to ~9–10 → tractable with default limits.
-- Architectural guard: `regime_rule_registry` already maps tags → rule families; extending it to also map tags → preloaded constants is the natural extension. Subject-agnostic invariant remains intact (the BFS engine still consumes only `RuleVariant` and `QuantityRef`).
+prototype_v3/shared_kernel/domain/
+└── solver_state.py                 (extend SolverState with implied_keys
+                                      frozenset; with_quantity preserves
+                                      implied_keys without adding new productions)
 
-**Out of scope of THIS deferred PR**:
-- Backward DFS, best-first, A\*, bidirectional BFS, iterative deepening — all explored and rejected during the design review pass; see `plan-deviations.md` "PR-13e — deferred" for the full evaluation.
-- Encounter solving (`encounter_simple`) — orthogonal, requires symbolic algebra, deferred to v3.x.
+prototype_v3/subject_modules/physics/ingestion/application/use_cases/
+└── (use case that builds initial_state) — call givens_preloader and pass
+    quantities + implied_keys to the SolverState constructor
+
+prototype_v3/tests/
+├── physics/ingestion/test_givens_preloader.py  (NEW — unit tests per regime
+│                                                 tag + per phase event)
+├── path_discovery/test_path_dag.py             (extend: explicit_inputs vs
+│                                                 implied_inputs split)
+├── path_discovery/test_path_tree_io.py         (extend: schema v3 round-trip
+│                                                 + v1→v3 cascade migration)
+├── shared_kernel/test_solver_state.py          (extend: implied_keys field +
+│                                                 with_quantity preserves)
+└── physics/test_acceptance_fixtures.py         (shrink _KNOWN_M2_GAPS to
+                                                  encounter_simple only)
+```
+
+**ARCHITECTURE.md anchors**:
+- §"Algorithm" — preamble enumerates three optimizations (PR-13c, PR-13d, PR-13e).
+- §"Smart-givens preloading (post-PR-13e)" — full algorithm + scope + value resolution + rule cleanup.
+- §"PathDAG" — `explicit_inputs` and `implied_inputs` fields documented; `initial_inputs` becomes derived property.
+- §"PathTree persistence format" — schema v3 with cascade migration (v1 → v2 → v3).
+- §"SolverState" — `implied_keys` field added.
+
+**Key design decisions** (locked by chat-level review):
+1. **Registry extension (D1)**: `regime_rule_registry.TagRuleEffect` gains a `preloaded_constants: dict[str, ConstantSpec]` field. The same registry that maps tags to rule families now also maps tags to preloaded constants. Single source of truth.
+2. **Scope (D2/D3)**: free_flight, uniform_velocity, no_friction (regime tags) + apex, same_level (phase events). Inclined-plane regime constants (`as = -g·sinθ`, `an = -g·cosθ`) deferred to a follow-up PR (require segment-specific θ and a richer expression evaluator).
+3. **Expression evaluator (D5)**: minimal — three patterns: literal float (`"0"`, `"-9.81"`), symbol lookup (`"g"`, `"theta"`), symbol negation (`"-g"`). Anything else raises `InvariantViolation`. Multiplication / trig deferred to inclined-plane follow-up.
+4. **Rule cleanup (D7)**: emitters whose entire output is now preloaded are **removed entirely**, not kept as no-ops. Specifically: `projectile_free_flight_acceleration_rules`, `events_apex_vy_zero_rules`, `events_same_level_dy_zero_rules`. Their unit tests are also removed. Two reasons: (a) two sources of truth for the same fact is a maintenance hazard; (b) BFS would otherwise iterate over rules that never fire (skipped via `state.has(rule.produces)`), inflating per-state inner-loop cost.
+5. **PathDAG split (R5)**: `initial_inputs` is split into `explicit_inputs` (from `exercise.known`) and `implied_inputs` (from preloader). The matcher reads them separately so it can give differentiated feedback: omitting an explicit given is a student error, omitting an implied given is not (the student treats it as auxiliary background, exactly as intended). `initial_inputs` is preserved as a derived property (`explicit_inputs | implied_inputs`) for backward compatibility with any pre-PR-13e consumer.
+
+**Constants table** (initial scope):
+
+| Tag / Event | Constant | Expression | Scope |
+|---|---|---|---|
+| `free_flight` | `ax` | `"0"` | per segment |
+| `free_flight` | `ay` | `"-g"` | per segment |
+| `uniform_velocity` | `a` | `"0"` | per segment, on motion axis |
+| `no_friction` | `mu` | `"0"` | per segment |
+| `apex` event | `vy` | `"0"` | per phase carrying the event |
+| `same_level` event | `dy` | `"0"` | per ordered phase pair (p_i, p_j) carrying the event |
+
+**Acceptance criteria**:
+1. **M2 gate**: 12/13 PASS + 1 XFAIL (`encounter_simple.alpha` permanent OOS). `projectile_45deg.alpha` PASSES via forward BFS with default `DiscoveryConfig`.
+2. **Benchmark**: `projectile_45deg.alpha` runtime < 10s on developer hardware. M2 gate total runtime < 30s (was 2:33 post-PR-13d with the projectile case xfailed).
+3. **No regression**: all 11 currently-passing fixtures + 1159 unit tests continue to pass. `multi_segment_friction.alpha` (closed by PR-13d) stays passing.
+4. **Tests**: 100% line + branch coverage on `givens_preloader.py`. Property-based tests (hypothesis-style) for migration cascade correctness.
+5. **Architecture invariants**: `test_import_graph.py` Guard 1 unchanged — no new physics imports cross into `path_discovery`.
+6. **Ruff format/check**: clean.
+7. **Schema migration**: v1 blob loaded with v1→v2→v3 cascade produces a PathTree with `dag.implied_inputs == frozenset()` (legacy data is conservatively all-explicit). v2 blob loaded with v2→v3 migration similarly. v3 blob round-trips byte-for-byte.
+
+**Dep**: PR-03 (BFS engine + Path/PathDAG shape), PR-13 (`regime_rule_registry` + `TAG_RULE_EFFECTS`), PR-13c (PathDAG split here), PR-13d (goal-relevance pruning composes orthogonally).
+
+**Out of scope**:
+- **Inclined-plane regime constants** (`as = -g·sinθ`, `an = -g·cosθ`) — require segment-specific parameters and a richer expression evaluator. Tracked as PR-13e.1 follow-up.
+- **Energy / dynamics rule cleanup** for projectile-only-gravity scenarios (e.g. removing `flat.fy_force_sum` from `free_flight` segments). Orthogonal optimization; would shrink the rule library further but isn't required for the M2 gate. Considered a follow-up.
+- **Encounter solving** (`encounter_simple`) — requires symbolic algebra, deferred to v3.x.
+- **Collision dynamics** (body lifecycle, mass conservation when bodies merge) — PR-15+.
 
 ---
 

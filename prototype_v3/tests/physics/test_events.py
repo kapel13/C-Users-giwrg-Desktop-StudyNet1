@@ -38,18 +38,13 @@ class TestPhysicsEventEnum:
 # APEX event — vy = 0 at the apex phase
 # ----------------------------------------------------------------------
 class TestApexEvent:
-    def test_apex_emits_vy_zero(self) -> None:
+    def test_apex_emits_no_rules_post_pr_13e(self) -> None:
+        # PR-13e: APEX's `vy = 0` constraint is now preloaded as an implied
+        # given by `givens_preloader`, not emitted as a zero-arg rule. The
+        # event_constraints function still exists for dispatcher-API stability
+        # but returns an empty tuple for APEX.
         rules = event_constraints(PhysicsEvent.APEX, "apex_1", 1, ["launch_0", "apex_1", "impact_2"])
-        assert len(rules) == 1
-        rule = rules[0]
-        assert rule.family == "events.apex"
-        assert rule.produces.name == "vy"
-        assert rule.produces.phase == "apex_1"
-        assert rule.produces.body == 1
-        # Zero-argument rule
-        assert rule.needs == ()
-        # Computes 0
-        assert rule.compute_fn() == 0.0
+        assert rules == ()
 
 
 # ----------------------------------------------------------------------
@@ -57,9 +52,7 @@ class TestApexEvent:
 # ----------------------------------------------------------------------
 class TestGroundImpactEvent:
     def _rules(self) -> tuple:
-        return event_constraints(
-            PhysicsEvent.GROUND_IMPACT, "impact_1", 1, ["drop_0", "impact_1"]
-        )
+        return event_constraints(PhysicsEvent.GROUND_IMPACT, "impact_1", 1, ["drop_0", "impact_1"])
 
     def test_two_rules_emitted(self) -> None:
         rules = self._rules()
@@ -99,22 +92,14 @@ class TestGroundImpactEvent:
 # SAME_LEVEL event — dy = 0 over full trajectory (first phase → last phase)
 # ----------------------------------------------------------------------
 class TestSameLevelEvent:
-    def test_same_level_emits_dy_zero_over_full_trajectory(self) -> None:
+    def test_same_level_emits_no_rules_post_pr_13e(self) -> None:
+        # PR-13e: SAME_LEVEL's `dy|first→last = 0` constraint is now preloaded
+        # as an implied given by `givens_preloader`, not emitted as a zero-arg
+        # rule. The event_constraints function still exists for dispatcher-API
+        # stability but returns an empty tuple for SAME_LEVEL.
         phases = ["launch_0", "apex_1", "impact_2"]
-        # phase_id is the phase the event is attached to; spec says SAME_LEVEL
-        # spans first→last phase regardless of which phase carries the event
         rules = event_constraints(PhysicsEvent.SAME_LEVEL, "impact_2", 1, phases)
-        assert len(rules) == 1
-        rule = rules[0]
-        assert rule.family == "events.same_level"
-        assert rule.produces.name == "dy"
-        # Segment from first phase to last phase
-        assert rule.produces.phase == "launch_0"
-        assert rule.produces.end_phase == "impact_2"
-        assert rule.produces.body == 1
-        # Zero-argument rule
-        assert rule.needs == ()
-        assert rule.compute_fn() == 0.0
+        assert rules == ()
 
 
 # ----------------------------------------------------------------------

@@ -154,7 +154,7 @@ class TestRoundTrip:
         tree = PathTree(paths=(path_with_dag,))
         blob = dump_path_trees(exercise_id="ex_dag", path_trees={"alpha": tree})
 
-        # Wire-level: per-path `dag` block is present with all four fields.
+        # Wire-level: per-path `dag` block is present with all five v3 fields.
         path_blob = blob["path_trees"]["alpha"]["paths"][0]
         assert "dag" in path_blob
         dag_blob = path_blob["dag"]
@@ -162,7 +162,8 @@ class TestRoundTrip:
             "rules",
             "contributing_rules",
             "dependencies",
-            "initial_inputs",
+            "explicit_inputs",
+            "implied_inputs",
         }
 
         # Round-trip equality (dataclass eq compares all fields including dag).
@@ -336,3 +337,246 @@ class TestForwardCompat:
         }
         loaded = load_path_trees(blob)
         assert loaded["alpha"].paths[0].steps[0].formula_text == ""
+
+
+# ----------------------------------------------------------------------
+# Schema v3 — explicit_inputs + implied_inputs (PR-13e)
+# ----------------------------------------------------------------------
+class TestSchemaV3:
+    def test_dump_emits_v3_schema_version(self) -> None:
+        from prototype_v3.path_discovery.domain import CURRENT_SCHEMA_VERSION
+
+        assert CURRENT_SCHEMA_VERSION == 3
+        blob = dump_path_trees(exercise_id="ex", path_trees={})
+        assert blob["schema_version"] == 3
+
+    def test_dag_dump_includes_explicit_and_implied_inputs(self) -> None:
+        # Build a Path with a DAG carrying both explicit and implied inputs.
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        explicit_ref = QuantityRef.from_render("m|b1")
+        implied_ref = QuantityRef.from_render("ax|p0|p1|b1")
+        state = SolverState(
+            quantities={
+                explicit_ref: 2.0,
+                implied_ref: 0.0,
+                QuantityRef.from_render("vy|p0|b1"): 14.14,
+            },
+            implied_keys=frozenset({implied_ref}),
+        )
+        step = PathStep(
+            variant_id="kin.const_accel::v_end::p0::p1::b1",
+            family="kinematics.const_accel",
+            produced=QuantityRef.from_render("vy|p1|b1"),
+            produced_value=4.14,
+            formula_text="v = v0 + a·t",
+            rule_needs=(QuantityRef.from_render("vy|p0|b1"),),
+        )
+        path = Path.from_steps((step,), state, QuantityRef.from_render("vy|p1|b1"))
+        tree = PathTree(paths=(path,))
+
+        blob = dump_path_trees(exercise_id="ex", path_trees={"alpha": tree})
+        dag_blob = blob["path_trees"]["alpha"]["paths"][0]["dag"]
+
+        # New v3 fields
+        assert "explicit_inputs" in dag_blob
+        assert "implied_inputs" in dag_blob
+        assert sorted(dag_blob["explicit_inputs"]) == sorted(["m|b1", "vy|p0|b1"])
+        assert dag_blob["implied_inputs"] == ["ax|p0|p1|b1"]
+        # Legacy `initial_inputs` field is NOT emitted in v3 (it's a derived
+        # property at runtime, not persisted).
+        assert "initial_inputs" not in dag_blob
+
+    def test_v3_round_trip_preserves_split(self) -> None:
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        explicit_ref = QuantityRef.from_render("m|b1")
+        implied_ref = QuantityRef.from_render("ay|p0|p1|b1")
+        state = SolverState(
+            quantities={
+                explicit_ref: 2.0,
+                implied_ref: -10.0,
+                QuantityRef.from_render("vy|p0|b1"): 14.14,
+            },
+            implied_keys=frozenset({implied_ref}),
+        )
+        step = PathStep(
+            variant_id="kin.const_accel::v_end::p0::p1::b1",
+            family="kinematics.const_accel",
+            produced=QuantityRef.from_render("vy|p1|b1"),
+            produced_value=0.0,
+            formula_text="v = v0 + a·t",
+            rule_needs=(QuantityRef.from_render("vy|p0|b1"),),
+        )
+        path = Path.from_steps((step,), state, QuantityRef.from_render("vy|p1|b1"))
+        tree = PathTree(paths=(path,))
+
+        blob = dump_path_trees(exercise_id="ex", path_trees={"alpha": tree})
+        loaded = load_path_trees(blob)
+
+        loaded_dag = loaded["alpha"].paths[0].dag
+        assert loaded_dag is not None
+        assert loaded_dag.explicit_inputs == frozenset({"m|b1", "vy|p0|b1"})
+        assert loaded_dag.implied_inputs == frozenset({"ay|p0|p1|b1"})
+        # Derived property still works
+        assert loaded_dag.initial_inputs == frozenset({"m|b1", "vy|p0|b1", "ay|p0|p1|b1"})
+
+
+# ----------------------------------------------------------------------
+# Cascade migration v1 → v2 → v3
+# ----------------------------------------------------------------------
+class TestMigrationCascade:
+    def test_v1_blob_loads_via_cascade_with_empty_implied(self) -> None:
+        # Pre-PR-13c v1 blob: no rule_needs, no dag, may have dedup_activated.
+        # After v1→v2→v3 cascade, the loader produces a PathTree where:
+        #   - dag is None (loader doesn't reconstruct from initial_state/goal)
+        #   - implied_inputs is empty (legacy data is conservatively all-explicit)
+        v1_blob = {
+            "schema_version": 1,
+            "exercise_id": "legacy_ex",
+            "path_trees": {
+                "alpha": {
+                    "paths": [
+                        {
+                            "steps": [
+                                {
+                                    "variant_id": "kin.const_accel::v::p0::p1::b1",
+                                    "family": "kinematics.const_accel",
+                                    "produced": "vx|p1|b1",
+                                    "produced_value": 5.0,
+                                    "formula_text": "v = v₀ + a·t",
+                                    "tags": [],
+                                }
+                            ]
+                        }
+                    ],
+                    "dedup_activated": False,
+                    "paths_saturated": False,
+                }
+            },
+        }
+        loaded = load_path_trees(v1_blob)
+        path = loaded["alpha"].paths[0]
+        # v1→v2: dag stays None (loader doesn't reconstruct).
+        assert path.dag is None
+        # v2→v3 happens but on a path with no dag, so nothing to split.
+
+    def test_v2_blob_with_initial_inputs_migrates_to_explicit(self) -> None:
+        # v2 blob with the legacy `initial_inputs` field. After v2→v3 migration,
+        # the field is split: `explicit_inputs` = legacy verbatim, `implied_inputs` = [].
+        v2_blob = {
+            "schema_version": 2,
+            "exercise_id": "v2_ex",
+            "path_trees": {
+                "alpha": {
+                    "paths": [
+                        {
+                            "steps": [
+                                {
+                                    "variant_id": "R1",
+                                    "family": "kinematics.uniform",
+                                    "produced": "vx|p1|b1",
+                                    "produced_value": 5.0,
+                                    "formula_text": "",
+                                    "tags": [],
+                                    "rule_needs": ["vx|p0|b1"],
+                                }
+                            ],
+                            "dag": {
+                                "rules": ["R1"],
+                                "contributing_rules": ["R1"],
+                                "dependencies": {"R1": []},
+                                "initial_inputs": ["vx|p0|b1", "m|b1", "g"],
+                            },
+                        }
+                    ],
+                    "paths_saturated": False,
+                }
+            },
+        }
+        loaded = load_path_trees(v2_blob)
+        dag = loaded["alpha"].paths[0].dag
+        assert dag is not None
+        # Legacy initial_inputs becomes explicit_inputs verbatim.
+        assert dag.explicit_inputs == frozenset({"vx|p0|b1", "m|b1", "g"})
+        # implied_inputs is conservatively empty (we don't know which legacy
+        # quantities were preloaded vs explicit, so we mark all as explicit).
+        assert dag.implied_inputs == frozenset()
+        # Derived initial_inputs property matches the migrated content.
+        assert dag.initial_inputs == frozenset({"vx|p0|b1", "m|b1", "g"})
+
+    def test_v3_native_blob_loads_directly(self) -> None:
+        v3_blob = {
+            "schema_version": 3,
+            "exercise_id": "v3_ex",
+            "path_trees": {
+                "alpha": {
+                    "paths": [
+                        {
+                            "steps": [
+                                {
+                                    "variant_id": "R1",
+                                    "family": "kinematics.const_accel",
+                                    "produced": "vx|p1|b1",
+                                    "produced_value": 5.0,
+                                    "formula_text": "",
+                                    "tags": [],
+                                    "rule_needs": ["vx|p0|b1"],
+                                }
+                            ],
+                            "dag": {
+                                "rules": ["R1"],
+                                "contributing_rules": ["R1"],
+                                "dependencies": {"R1": []},
+                                "explicit_inputs": ["vx|p0|b1", "m|b1"],
+                                "implied_inputs": ["ax|p0|p1|b1", "ay|p0|p1|b1"],
+                            },
+                        }
+                    ],
+                    "paths_saturated": False,
+                }
+            },
+        }
+        loaded = load_path_trees(v3_blob)
+        dag = loaded["alpha"].paths[0].dag
+        assert dag is not None
+        assert dag.explicit_inputs == frozenset({"vx|p0|b1", "m|b1"})
+        assert dag.implied_inputs == frozenset({"ax|p0|p1|b1", "ay|p0|p1|b1"})
+
+    def test_v1_to_v3_cascade_no_data_loss_on_steps(self) -> None:
+        # Cascade v1 → v2 (defaults rule_needs=[]) → v3 (defaults
+        # implied_inputs=[]) preserves all step data.
+        v1_blob = {
+            "schema_version": 1,
+            "exercise_id": "ex",
+            "path_trees": {
+                "alpha": {
+                    "paths": [
+                        {
+                            "steps": [
+                                {
+                                    "variant_id": "vid",
+                                    "family": "fam",
+                                    "produced": "q|p0|b1",
+                                    "produced_value": 42.0,
+                                    "formula_text": "Greek text: έργο",
+                                    "tags": ["one"],
+                                }
+                            ]
+                        }
+                    ],
+                    "paths_saturated": True,
+                }
+            },
+        }
+        loaded = load_path_trees(v1_blob)
+        tree = loaded["alpha"]
+        assert tree.paths_saturated is True
+        step = tree.paths[0].steps[0]
+        assert step.variant_id == "vid"
+        assert step.family == "fam"
+        assert step.produced_value == 42.0
+        assert step.formula_text == "Greek text: έργο"
+        assert step.tags == ("one",)
+        # rule_needs filled with empty tuple (v1→v2 forward migration default)
+        assert step.rule_needs == ()

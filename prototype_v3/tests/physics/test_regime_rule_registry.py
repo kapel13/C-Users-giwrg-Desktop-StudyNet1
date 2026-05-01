@@ -275,9 +275,9 @@ class TestBootstrapKeywordTags:
         for keyword in _BOOTSTRAP_KEYWORD_TAGS:
             assert keyword == keyword.lower(), f"{keyword!r} should be lowercase"
             # Must contain at least one Greek character
-            assert any(
-                "Ͱ" <= ch <= "Ͽ" or "ἀ" <= ch <= "῿" for ch in keyword
-            ), f"{keyword!r} must contain Greek letters"
+            assert any("Ͱ" <= ch <= "Ͽ" or "ἀ" <= ch <= "῿" for ch in keyword), (
+                f"{keyword!r} must contain Greek letters"
+            )
 
     def test_covers_acceptance_fixture_vocabulary(self) -> None:
         """Sanity: bootstrap covers the recurring tag set used by acceptance fixtures."""

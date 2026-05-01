@@ -330,9 +330,9 @@ class TestTagCoherence:
             goals=[GoalSpec(id="alpha", label="x", quantity="vy|p1|b1")],
         )
         errors = validate_parsed_exercise(ex)
-        assert expected_code in _codes(
-            errors
-        ), f"Expected {expected_code} from tags {tags}; got: {_codes(errors)}"
+        assert expected_code in _codes(errors), (
+            f"Expected {expected_code} from tags {tags}; got: {_codes(errors)}"
+        )
 
 
 # ----------------------------------------------------------------------
@@ -577,9 +577,9 @@ class TestForceIndexOrphan:
         ex = _good_exercise()
         # Construct an exercise that LIKELY does not trigger this code:
         errors = validate_parsed_exercise(ex)
-        assert "force_index_unreferenced" not in _codes(
-            errors
-        ), "Clean exercise should not have orphan force indices"
+        assert "force_index_unreferenced" not in _codes(errors), (
+            "Clean exercise should not have orphan force indices"
+        )
 
 
 # ----------------------------------------------------------------------

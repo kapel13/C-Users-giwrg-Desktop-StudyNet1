@@ -46,9 +46,27 @@ def _load_exercise(fixture_id: str) -> ParsedExercise:
 
 
 def _build_initial_state(exercise: ParsedExercise) -> SolverState:
-    """Convert exercise.known render-string keys into a typed SolverState."""
-    quantities = {QuantityRef.from_render(render_key): value for render_key, value in exercise.known.items()}
-    return SolverState(quantities=quantities)
+    """Convert exercise.known render-string keys into a typed SolverState.
+
+    PR-13e: smart-givens preloading injects regime constants (ax=0, ay=-g
+    for free_flight; etc.) and phase-event constants (vy=0 at apex; Δy=0
+    across same_level) into the segment's initial state. Explicit givens
+    from `exercise.known` always win on collision.
+    """
+    from prototype_v3.subject_modules.physics.ingestion.engine.givens_preloader import (
+        preload_constants,
+    )
+
+    explicit = {QuantityRef.from_render(render_key): value for render_key, value in exercise.known.items()}
+    implied = preload_constants(exercise)
+    # Merge: explicit always wins on collision (defensive — implied set
+    # should not duplicate explicit keys, but if it does, exercise.known
+    # is the authoritative source).
+    merged: dict[QuantityRef, float] = {}
+    merged.update(implied)
+    merged.update(explicit)
+    implied_keys = frozenset(implied.keys() - explicit.keys())
+    return SolverState(quantities=merged, implied_keys=implied_keys)
 
 
 # ----------------------------------------------------------------------
@@ -64,33 +82,20 @@ def _all_goal_cases() -> list[tuple[str, str]]:
     return cases
 
 
-# M2 gate gaps (post-PR-13d):
+# M2 gate gaps (post-PR-13e):
 #
 # `encounter_simple` is **out-of-scope for v3.0** — solving requires
 # simultaneous-equation reasoning (y_A(t) = y_B(t) → t), which the
 # forward-propagation BFS cannot perform without dedicated encounter rules.
 # Documented in plan-deviations PR-13.
 #
-# `projectile_45deg.alpha` (βεληνεκές) is **deferred to a future smart-givens
-# preloading PR**. Diagnostic in PR-13e review confirmed that the rule chain
-# is 16+ steps long because every regime constant (ax=0, ay=-g) and every
-# phase-event constant (vy=0 at apex, Δy=0 across same_level) is currently
-# emitted as a BFS step rather than preloaded into the initial state. Forward
-# BFS with default limits exhausts the search space at max_depth=15 before
-# reaching the goal. The architecturally-correct fix is to move regime/event
-# constants from steps to givens (matches how a high-school student writes
-# the solution: "αφού ελεύθερη πτώση, ay=-g" stated once, not derived). This
-# refactor is non-trivial (touches regime_rule_registry + parsed_exercise
-# schema) and is sized as its own PR; backward-DFS fallback was considered
-# as an interim solution but rejected because smart-givens supersedes it
-# entirely. See plan-deviations.md "PR-13e — deferred" + lessons-learned.md
-# "Events and regime constants belong in givens, not steps".
-#
 # Closed by PR-13c (eager dedup): `projectile_45deg.{β,γ}`, `two_body_contact_flat.{α,β}`.
 # Closed by PR-13d (goal-relevance pruning): `multi_segment_friction.alpha`.
+# Closed by PR-13e (smart-givens preloading): `projectile_45deg.alpha` —
+# regime/event constants moved out of BFS steps into the segment's initial
+# state, dropping the chain depth from 16 to ~9.
 _KNOWN_M2_GAPS: set[tuple[str, str]] = {
     ("encounter_simple", "alpha"),  # 2-unknown system — out of scope v3.0
-    ("projectile_45deg", "alpha"),  # depth-16 chain — deferred to smart-givens PR
 }
 
 
@@ -98,10 +103,7 @@ _KNOWN_M2_GAPS: set[tuple[str, str]] = {
 def test_acceptance_fixture_bfs_finds_path(fixture_id: str, goal_id: str) -> None:
     """M2 gate — for each goal of each acceptance fixture, BFS finds ≥ 1 path.
 
-    Remaining gaps in `_KNOWN_M2_GAPS`:
-      - `encounter_simple.alpha`: out-of-scope v3.0 (simultaneous equations).
-      - `projectile_45deg.alpha`: depth-16 chain — deferred to smart-givens
-        preloading PR (regime/event constants → initial state, not steps).
+    Single remaining gap (encounter_simple.alpha) is out-of-scope v3.0.
     """
     if (fixture_id, goal_id) in _KNOWN_M2_GAPS:
         pytest.xfail(f"Known M2 gap: {fixture_id}/{goal_id} — see _KNOWN_M2_GAPS comment.")

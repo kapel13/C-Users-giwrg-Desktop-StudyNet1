@@ -599,9 +599,9 @@ class TestFamilyNaming:
             + flat_fx_friction_moving_left_rules("p0", "p1", 1)
         )
         for r in all_rules:
-            assert r.family.startswith(
-                ("dynamics.", "flat.")
-            ), f"Family {r.family} must use dynamics.* or flat.* taxonomy"
+            assert r.family.startswith(("dynamics.", "flat.")), (
+                f"Family {r.family} must use dynamics.* or flat.* taxonomy"
+            )
 
     def test_no_v2_rough_surface_constraint_families(self) -> None:
         """Per RQ-4: v2's checkpoint_constraints families must NEVER be emitted."""

@@ -1,6 +1,7 @@
 """Immutable solver state container.
 
-Per ARCHITECTURE.md §"Core Data Structures" → SolverState + §RQ-3.
+Per ARCHITECTURE.md §"Core Data Structures" → SolverState + §RQ-3 +
+PR-13e (`implied_keys` annotation for smart-givens preloading).
 
 Renamed from v2's `State` for clarity. Holds the set of currently-known
 quantities for the BFS. Frozen dataclass with structural-equality semantics:
@@ -12,6 +13,16 @@ same `signature()`.
 the original. Extras win on key collision — intentional override behaviour
 for parameter-variation sub-questions; Stage 2 emits a warning when a
 collision is detected but does NOT prevent the override.
+
+`implied_keys` (PR-13e) annotates which entries in `quantities` were
+preloaded by `givens_preloader` from regime tags or phase events (i.e.
+implied givens — facts a student treats as auxiliary background, never
+as derivation steps) vs facts read directly from `exercise.known`. The
+BFS engine never reads this field; it is consumed at `Path.from_steps`
+time to split `PathDAG.initial_inputs` into `explicit_inputs` and
+`implied_inputs`. `with_quantity` always returns a state with the new
+quantity NOT in `implied_keys` (newly produced quantities are
+derivations, not implied givens).
 """
 
 from __future__ import annotations
@@ -27,6 +38,7 @@ class SolverState:
     """Immutable map of QuantityRef → known float value."""
 
     quantities: Mapping[QuantityRef, float] = field(default_factory=dict)
+    implied_keys: frozenset[QuantityRef] = field(default_factory=frozenset)  # PR-13e
 
     # ------------------------------------------------------------------
     # Membership
@@ -44,10 +56,16 @@ class SolverState:
     # Construction
     # ------------------------------------------------------------------
     def with_quantity(self, ref: QuantityRef, value: float) -> SolverState:
-        """Return a new SolverState that adds (or overwrites) a single quantity."""
+        """Return a new SolverState that adds (or overwrites) a single quantity.
+
+        `implied_keys` is preserved verbatim — newly produced quantities are
+        BFS derivations, not implied givens, so they MUST NOT be added to
+        the implied set even if the produced ref happens to match an existing
+        implied key (which the BFS prevents anyway via state.has(produces)).
+        """
         new_qs = dict(self.quantities)
         new_qs[ref] = value
-        return SolverState(quantities=new_qs)
+        return SolverState(quantities=new_qs, implied_keys=self.implied_keys)
 
     def merge(self, extras: Mapping[str, float]) -> SolverState:
         """Layer per-goal `extra_known` on top of this state.
@@ -57,11 +75,14 @@ class SolverState:
         `QuantityRef.from_render` to convert to typed keys. Extras WIN on
         key collision — this is intentional behaviour for parameter-
         variation sub-questions (e.g. α with μ=0.3 vs β with μ=0.5).
+
+        `implied_keys` is preserved (per-goal extras are explicit givens
+        from the exercise statement, not implied).
         """
         new_qs = dict(self.quantities)
         for render_key, value in extras.items():
             new_qs[QuantityRef.from_render(render_key)] = value
-        return SolverState(quantities=new_qs)
+        return SolverState(quantities=new_qs, implied_keys=self.implied_keys)
 
     # ------------------------------------------------------------------
     # Identity / signature
@@ -73,6 +94,11 @@ class SolverState:
         contents produce identical signatures regardless of insertion order.
         Renders values with full repr precision so close-but-not-equal
         floats remain distinguishable.
+
+        `implied_keys` is intentionally NOT part of the signature — it is
+        metadata for the matcher, not part of state identity. Two states
+        with the same quantities but different implied_keys produce the
+        same signature (BFS cycle detection sees them as identical).
         """
         rendered = sorted((q.render(), v) for q, v in self.quantities.items())
         return "|".join(f"{key}={value!r}" for key, value in rendered)
