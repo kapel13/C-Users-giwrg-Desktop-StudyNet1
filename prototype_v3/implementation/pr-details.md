@@ -1226,6 +1226,8 @@ prototype_v3/tests/golden/
    ```
 5. **Token budget**: static prompt < 4K tokens after 3 examples. PR-15b adding 6 more examples must not breach 4K — implementer monitors with the tokenizer at each example add.
 6. **Golden file scaffold**: `tests/golden/system_prompt.txt` written once at PR-15a merge, exact bytes of the static prompt. PR-15b regenerates it with the additional 6 examples; any unintended drift on a future PR fails the golden test.
+7. **`get_response_format() -> dict`** (R9 risk mitigation): generates the OpenAI `response_format` dict from `ParsedExercise.model_json_schema()` and asserts the serialized schema is < 30 KB. If the assertion fires (Pydantic upgrade adds bloat or a future schema field pushes us past the cap), refactor `RelationSpec.kind` enum into `$defs`. PR-23 will add a CI guard around this. PR-15a exposes the assertion in the public API.
+8. **No live LLM call in PR-15a**. This PR ships only the prompt-construction module. Wiring the OpenAI calls into a use case happens in PR-19 (`ingest_statement.py`) which calls `build_cot_prompt` / `build_extraction_prompt` then invokes `llm_core.OpenAIAdapter`. The "Live smoke" acceptance is **manual** (run a script that calls PR-19 use case once `free_fall_simple.statement.txt` exists in cached form, verify ParsedExercise validates).
 
 **Acceptance criteria**:
 - `tests/ingestion/test_prompt_builder.py`:
