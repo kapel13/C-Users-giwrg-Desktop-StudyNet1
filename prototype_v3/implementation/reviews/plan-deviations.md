@@ -137,20 +137,28 @@ Categories:
 **Spec sanction**: implicit (spec said «existing v2 families» but v2 had ones that v3 replaced; v3 spec didn't enumerate the replacements explicitly).
 **Implications / follow-up**: 4 fixtures pass that wouldn't have otherwise (`free_fall_simple`, `inclined_smooth` partly, `multi_goal_simple`'s α and β goals).
 
-## PR-13 — M2 gate partial close (6/13 cases passing, 6/13 xfail tracked)
+## PR-13 — `encounter_simple` declared out-of-scope for v3.0 (forward-prop BFS limitation)
+
+**Spec source**: ARCHITECTURE.md §"interactions" (encounter type defined) and pr-details PR-12 §"Acceptance criteria" (8 fixtures BFS-pass).
+**What we did**: Marked `encounter_simple.alpha` as permanent xfail with reason «2-unknown simultaneous system — out of scope v3.0».
+**Why**: The exercise requires solving `y_A(t) = y_B(t)` for `t` — a system of two equations in one unknown. The v3 BFS engine is forward-propagation only (per RQ-2): a rule fires when all its inputs are already known numbers. There is no symbolic substitution or algebraic solver. Closed-form encounter solving needs either (a) a dedicated `encounter_time_from_y_meet` family that bakes in `t = (vy_a - vy_b)·g / ...`, or (b) a separate symbolic algebra layer. Both are out of scope for v3.0. **Confirmed by user as acceptable scope decision.**
+**Spec sanction**: approved-by-user (chat-level review).
+**Implications / follow-up**: Future v3.x can add encounter solving as a new rule family or a dedicated solver pass. The fixture stays in the test suite as xfail to prevent regressions if/when support lands.
+
+## PR-13 — M2 gate partial close (8/13 cases passing, 5/13 xfail tracked)
 
 **Spec source**: pr-details PR-12 §"Acceptance criteria" — «All 8 acceptance fixtures: BFS produces ≥ 1 path for every goal».
-**What we did**: 13 (fixture, goal) parametrized cases. 7 PASSED (free_fall_simple, inclined_rough_up, inclined_smooth, multi_goal_simple α/β/γ — i.e. multi_goal carries 3 goals on the same body). 6 marked `xfail` with explicit reasons:
-  - `multi_segment_friction.alpha`: BFS path explosion on 3-phase rough+smooth timeline. Dedup activates (queue cap = 100) but state space stays unbounded within reasonable test time.
-  - `encounter_simple.alpha`: encounter timing chain not closing — likely needs additional rule-library wiring or fixture investigation.
-  - `two_body_contact_flat.alpha`: 2-body composite Newton perf — exercise has the right structure but BFS doesn't terminate in time.
-  - `projectile_45deg.{alpha, beta, gamma}`: multi-segment projectile (launch → apex → impact) — BFS perf likely. May also need additional rule wiring.
-**Why ship partial**: PR-13's contract is the registry, the resolution layer, the placeholder cleanup, and the BFS smoke test infrastructure. All four are complete. The 6 xfail cases reveal distinct issues (BFS perf, missing rule wiring) that are NOT registry-related — they require their own focused PR (PR-13c). Shipping PR-13 with documented xfail keeps CI green and unblocks PR-14+ ingestion work.
-**Spec sanction**: approved-by-user (chat-level review — user explicitly accepted partial close).
+**What we did**: 13 (fixture, goal) parametrized cases. 8 PASSED — `free_fall_simple.alpha`, `inclined_rough_up.alpha`, `inclined_smooth.alpha`, `multi_goal_simple.{α,β,γ}`, `two_body_contact_flat.alpha`. 5 marked `xfail`:
+  - `encounter_simple.alpha`: out of scope v3.0 (2-unknown simultaneous system, see separate entry above).
+  - `multi_segment_friction.alpha`: BFS path explosion (3-phase rough+smooth, ~157 rules). Hangs under `max_paths=400, max_queue_size=2000`.
+  - `projectile_45deg.{alpha, beta, gamma}`: BFS path explosion on 3-phase free-flight (launch → apex → impact + 2 phase events). Hangs under same limits.
+**BFS config**: After raising `max_paths` from 5 to 400 and `max_queue_size` from 100 to 2000 (per chat-level review), `two_body_contact_flat.alpha` flipped from xfail to PASS (composite Newton needed more headroom). The remaining 4 still hang — they have either ≥3 phases or ≥2 phase events that drive the state-space exponentially.
+**Why ship partial**: PR-13's contract (registry + resolution layer + placeholder cleanup + BFS smoke infra) is complete. The 4 BFS-perf xfails are NOT registry-related — they require BFS engine work (state-level dedup, all-pairs vs consecutive-only Newton) tracked for PR-13c.
+**Spec sanction**: approved-by-user (chat-level review — user accepted scope: encounter as out-of-scope; raised BFS limits to 400; remaining hangs accepted as BFS perf gap).
 **Implications / follow-up**:
-  - PR-13c will investigate each xfail case: profile BFS hot paths, audit for missing rule families on encounter/composite exercises, possibly tune dedup threshold defaults.
-  - M2 milestone formally closes when the xfail set drops to 0.
-  - Test count: 1126 pass + 6 xfail. All architecture invariants green. 100% coverage on PR-13 modules.
+  - PR-13c: profile BFS, consider state-level dedup (frozenset of (ref, value) pairs as visited key), audit Newton/structural emission for multi-segment cases.
+  - M2 milestone formally closes when the xfail set drops to 1 (encounter remains permanent xfail).
+  - Test count: 1126 pass + 5 xfail. All architecture invariants green. 100% coverage on PR-13 modules.
 
 ## PR-12 — `rules_for_body` and `all_rules_for_exercise` take `segment_rule_families` as parametric injection
 

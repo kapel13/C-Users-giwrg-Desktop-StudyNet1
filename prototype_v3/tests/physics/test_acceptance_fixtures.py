@@ -64,16 +64,21 @@ def _all_goal_cases() -> list[tuple[str, str]]:
     return cases
 
 
-# Known M2 partial failures — PR-13 closes M2 with 6/13 cases passing.
-# Remaining cases require follow-up work (PR-13c) — either BFS performance
-# investigation (path explosion on multi-segment / multi-body fixtures) or
-# rule-library extensions (encounter cross-body chain). xfail keeps CI
-# green while flagging the gap.
+# M2 gate gaps (final, post-PR-13):
+#
+# `encounter_simple` is **out-of-scope for v3.0** — solving requires
+# simultaneous-equation reasoning (y_A(t) = y_B(t) → t), which the
+# forward-propagation BFS cannot perform without dedicated encounter rules.
+# Documented in plan-deviations PR-13.
+#
+# `multi_segment_friction` and `projectile_45deg.{α,β,γ}` hang under
+# max_paths=400 / max_queue_size=2000 — BFS path explosion. With the
+# raised limits, `two_body_contact_flat` did pass; the other multi-segment
+# fixtures still need BFS performance work (PR-13c). Tracked with reason.
 _KNOWN_M2_GAPS: set[tuple[str, str]] = {
-    ("multi_segment_friction", "alpha"),  # BFS path explosion (3-phase rough+smooth)
-    ("encounter_simple", "alpha"),  # encounter timing chain not closing
-    ("two_body_contact_flat", "alpha"),  # 2-body composite Newton perf
-    ("projectile_45deg", "alpha"),  # multi-segment projectile perf
+    ("encounter_simple", "alpha"),       # 2-unknown system — out of scope v3.0
+    ("multi_segment_friction", "alpha"), # BFS perf (3-phase rough+smooth)
+    ("projectile_45deg", "alpha"),       # BFS perf (3-phase free-flight + 2 events)
     ("projectile_45deg", "beta"),
     ("projectile_45deg", "gamma"),
 }
@@ -100,10 +105,10 @@ def test_acceptance_fixture_bfs_finds_path(fixture_id: str, goal_id: str) -> Non
     goal_state = base_state.merge(goal.extra_known)
     goal_ref = QuantityRef.from_render(goal.quantity)
 
-    # Cap BFS to prevent path explosion on complex fixtures. M2 gate asks
-    # for ≥ 1 path; tight queue size triggers dedup early which keeps
-    # rough-surface multi-segment fixtures bounded.
-    cfg = DiscoveryConfig(max_paths=5, max_queue_size=100, max_depth=12)
+    # max_paths=400 raised from 5 to give complex fixtures more BFS
+    # headroom; tight queue still triggers dedup early which keeps
+    # multi-segment / multi-body fixtures bounded.
+    cfg = DiscoveryConfig(max_paths=400, max_queue_size=2000, max_depth=15)
     tree = discover_paths(goal_state, goal_ref, rules, cfg)
 
     assert len(tree.paths) >= 1, (
