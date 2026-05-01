@@ -1,27 +1,34 @@
 """BFS-based path discovery engine — subject-agnostic numerical solver.
 
 Per ARCHITECTURE.md §"path_discovery/engines/numerical_bfs/" + §RQ-2 +
-§RQ-12 + §"Cycle detection — derivation fingerprint, not state signature".
+§RQ-12 + §"Cycle detection — derivation fingerprint, not state signature"
++ §"Eager dedup (post-PR-13c)".
 
-Algorithm (carried over from v2 verbatim except the two RQ-2 changes):
+Algorithm:
   - Breadth-first search over the state space of known quantities.
   - Start from the SolverState passed in by the caller.
   - Expand each RuleVariant whose `needs` are all in the current state and
     whose `produces` is NOT already known (avoids loop expansion).
   - Goal check: `state.has(goal)` (primitive QuantityRef membership).
-  - Cycle dedup: derivation-fingerprint based, activates lazily when the
-    queue exceeds `max_queue_size`.
-  - Limits: `DiscoveryConfig(max_depth=10, max_paths=200, max_queue_size=500_000)`.
+  - **Eager** derivation-fingerprint dedup: every successor's fingerprint
+    is checked before enqueueing; duplicates are skipped. The visited set
+    is seeded with the empty path's fingerprint at startup.
+  - Limits: `DiscoveryConfig(max_depth=10, max_paths=400, max_total_states=1_000_000)`.
   - Numerical guards: `try/except (ArithmeticError, ValueError)` and
     `is_finite_number(produced_value)` skip the step. Other exception
     types propagate (programmer bug, not numerical degeneracy).
 
-v3 changes vs v2 (RQ-2):
-  1. Subject-agnostic input contract: `discover_paths(initial_state,
-     goal, rules, config)` — no `ExerciseDefinition` dependency.
-  2. No in-loop family filter: per-segment gating happens upstream in
-     `regime_rule_registry` + `skill_rules.all_rules_for_exercise()`.
-     The BFS fires every rule whose `needs` are satisfied.
+PR-13c changes vs v2 (RQ-2 already in PR-03):
+  1. **Eager dedup** replaces lazy-on-overflow. The fingerprint set is
+     consulted on every fire, not on queue overflow. Bounds the queue to
+     one entry per unique rule subset, removes path-explosion mode.
+  2. **`PathStep.rule_needs`** propagation: copied verbatim from
+     `rule.needs` so `Path.from_steps` can build the DAG without
+     re-looking-up rules.
+  3. **`Path.from_steps`** is the canonical Path constructor used here;
+     it eagerly builds the `PathDAG` from steps + initial_state + goal.
+  4. **DiscoveryConfig** dropped `max_queue_size`; added `max_total_states`
+     as adversarial-input safety cap on the visited-set size.
 
 `compute_fn` kwargs convention (per §"compute_fn kwargs convention"):
   - If `rule.input_names` is non-empty, the kwargs keys are the entries
@@ -35,10 +42,6 @@ v3 changes vs v2 (RQ-2):
 `paths_saturated` semantics: True iff `len(paths) == config.max_paths`
 AND the BFS queue was non-empty at exit. False when the queue emptied
 naturally or `max_paths == 0`.
-
-`PathStep.tags` propagation: copied verbatim from `rule.tags`. v3.0 always
-emits `tags=()`; the propagation contract is unconditional so future
-tagged rules flow through without engine changes.
 
 Subject-agnostic invariant (CI-enforced via `test_import_graph.py` Guard 1):
   Imports only `shared_kernel.domain` + Python stdlib. No physics imports.
@@ -69,15 +72,18 @@ from prototype_v3.shared_kernel.domain import (
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DiscoveryConfig:
-    """BFS limits.
+    """BFS limits (post-PR-13c shape).
 
-    Defaults per RQ-8 calibration (raised from v2's max_paths=80 to 200;
-    M3 milestone monitors saturation across acceptance fixtures).
+    `max_paths` raised from 200 to 400 in PR-13b for multi-body coupling
+    fixtures (two_body_contact_flat). `max_queue_size` dropped in PR-13c
+    (was the lazy-dedup activation threshold; eager dedup makes it
+    obsolete). `max_total_states` is a safety cap on the visited-set
+    size for adversarial inputs — should never trigger in production.
     """
 
     max_depth: int = 10
-    max_paths: int = 200
-    max_queue_size: int = 500_000  # dedup activation threshold, NOT a hard cap
+    max_paths: int = 400
+    max_total_states: int = 1_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -91,28 +97,29 @@ def discover_paths(
 ) -> PathTree:
     """Discover all teacher paths from `initial_state` to `goal`.
 
-    Returns a PathTree with `paths_saturated=True` if `max_paths` cut off
-    enumeration with non-empty queue, `dedup_activated=True` if the lazy
-    dedup safety-net was triggered during the run.
+    Returns a `PathTree` with `paths_saturated=True` iff `max_paths` cut
+    off enumeration while the queue was still non-empty.
+
+    Each `Path` in the returned tree carries a `PathDAG` (built eagerly
+    by `Path.from_steps`) describing the partial-order dependency
+    structure. See ARCHITECTURE.md §"PathDAG" for the matcher contract.
     """
     cfg = config or DiscoveryConfig()
     queue: deque[tuple[SolverState, tuple[PathStep, ...]]] = deque([(initial_state, ())])
     discovered: list[Path] = []
-
-    dedup_active = False
-    visited: set[frozenset[str]] | None = None
+    visited: set[frozenset[str]] = {frozenset()}  # eager dedup, seeded with empty path
 
     while queue and len(discovered) < cfg.max_paths:
-        # Lazy dedup: activate when the queue exceeds the safety threshold.
-        # Once active, stays active for the rest of the run.
-        if not dedup_active and len(queue) > cfg.max_queue_size:
-            dedup_active = True
-            visited = {derivation_fingerprint(steps) for _, steps in queue}
+        if len(visited) >= cfg.max_total_states:
+            # Adversarial-input safety cap. Production runs should never reach
+            # this; if they do, it signals a rule library that produces
+            # exponential combinatorial expansion under a non-converging goal.
+            break
 
         state, steps = queue.popleft()
 
         if state.has(goal):
-            discovered.append(Path(steps=steps))
+            discovered.append(Path.from_steps(steps, initial_state, goal))
             continue
 
         if len(steps) >= cfg.max_depth:
@@ -140,19 +147,16 @@ def discover_paths(
                 produced=rule.produces,
                 produced_value=produced_value,
                 formula_text=rule.formula_text,
-                tags=rule.tags,  # propagation contract: verbatim, no transformation
+                tags=rule.tags,
+                rule_needs=rule.needs,  # PR-13c: needed for DAG construction
             )
             next_steps = (*steps, next_step)
 
-            if dedup_active:
-                # visited is set whenever dedup_active is True — this is a
-                # tight invariant inside the BFS loop. The cast keeps mypy
-                # happy if we ever add type-checking.
-                fingerprint = derivation_fingerprint(next_steps)
-                assert visited is not None  # invariant: dedup_active ↔ visited set
-                if fingerprint in visited:
-                    continue
-                visited.add(fingerprint)
+            # Eager dedup — check before enqueueing.
+            fingerprint = derivation_fingerprint(next_steps)
+            if fingerprint in visited:
+                continue
+            visited.add(fingerprint)
 
             next_state = state.with_quantity(rule.produces, produced_value)
             queue.append((next_state, next_steps))
@@ -160,7 +164,6 @@ def discover_paths(
     paths_saturated = len(discovered) == cfg.max_paths and bool(queue)
     return build_path_tree(
         discovered,
-        dedup_activated=dedup_active,
         paths_saturated=paths_saturated,
     )
 

@@ -1,7 +1,7 @@
-"""Collection of discovered teacher paths with dedup + saturation metadata.
+"""Collection of discovered teacher paths with saturation metadata.
 
 Per ARCHITECTURE.md §"PathStep / Path / PathTree — path_discovery/domain/" +
-§"Implications for v3.0" #2 (paths_saturated semantics).
+PR-13c (`dedup_activated` field DROPPED; eager dedup is unconditional now).
 
 `paths_saturated` is set by the BFS at exit:
   - True  when len(paths) == config.max_paths AND the queue was non-empty
@@ -23,5 +23,4 @@ class PathTree:
     """Set of discovered solution paths for a single goal."""
 
     paths: tuple[Path, ...] = field(default_factory=tuple)
-    dedup_activated: bool = False
     paths_saturated: bool = False

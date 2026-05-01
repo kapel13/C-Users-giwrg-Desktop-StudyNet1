@@ -2,9 +2,10 @@
 
 PR-02 acceptance criteria:
   - Dump/load round-trip preserves all fields including Greek formula_text
-  - Loader correctly handles schema_version: 1 with no migration
+  - Loader correctly handles schema_version: 1 (forward-migrate) and v2.
   - Loader rejects unknown schema_version with clear error
-  - Forward-compat: missing dedup_activated / paths_saturated default to False
+  - Forward-compat: missing paths_saturated defaults to False; v1 blobs with
+    legacy `dedup_activated` and missing `rule_needs`/`dag` migrate cleanly.
 """
 
 from __future__ import annotations
@@ -83,15 +84,15 @@ class TestRoundTrip:
         loaded = load_path_trees(blob)
         assert loaded == {"alpha": tree_alpha, "beta": tree_beta}
 
-    def test_dedup_and_saturated_flags_round_trip(self) -> None:
+    def test_saturated_flag_round_trips(self) -> None:
+        # PR-13c: `dedup_activated` field dropped (eager dedup is unconditional).
+        # Only `paths_saturated` survives on PathTree.
         tree = PathTree(
             paths=(Path(steps=(_step_vy_impact(),)),),
-            dedup_activated=True,
             paths_saturated=True,
         )
         blob = dump_path_trees(exercise_id="ex", path_trees={"alpha": tree})
         loaded = load_path_trees(blob)
-        assert loaded["alpha"].dedup_activated is True
         assert loaded["alpha"].paths_saturated is True
 
     def test_tags_round_trip_when_populated(self) -> None:
@@ -109,6 +110,67 @@ class TestRoundTrip:
         blob = dump_path_trees(exercise_id="ex", path_trees={"alpha": tree})
         loaded = load_path_trees(blob)
         assert loaded["alpha"].paths[0].steps[0].tags == ("textbook_form", "skill:kinematics_1d")
+
+    def test_path_with_dag_round_trips(self) -> None:
+        # PR-13c: the per-Path DAG block is persisted and reloaded.
+        from prototype_v3.shared_kernel.domain import SolverState
+
+        rule_needs_step = PathStep(
+            variant_id="ax_from_mu",
+            family="dynamics.friction",
+            produced=QuantityRef(name="ax", phase="start_0", end_phase="end_1", body=1),
+            produced_value=-3.0,
+            formula_text="a = -μg",
+            rule_needs=(
+                QuantityRef(name="mu", body=1),
+                QuantityRef(name="g"),
+            ),
+        )
+        produce_v_step = PathStep(
+            variant_id="v_from_a_dx",
+            family="kinematics.const_accel",
+            produced=QuantityRef(name="vx", phase="end_1", body=1),
+            produced_value=2.0,
+            formula_text="v² = v₀² + 2·a·s",
+            rule_needs=(
+                QuantityRef(name="vx", phase="start_0", body=1),
+                QuantityRef(name="ax", phase="start_0", end_phase="end_1", body=1),
+                QuantityRef(name="dx", phase="start_0", end_phase="end_1", body=1),
+            ),
+        )
+        steps = (rule_needs_step, produce_v_step)
+        initial = SolverState(
+            quantities={
+                QuantityRef(name="mu", body=1): 0.3,
+                QuantityRef(name="g"): 10.0,
+                QuantityRef(name="vx", phase="start_0", body=1): 5.0,
+                QuantityRef(name="dx", phase="start_0", end_phase="end_1", body=1): 4.0,
+            }
+        )
+        goal = QuantityRef(name="vx", phase="end_1", body=1)
+        path_with_dag = Path.from_steps(steps, initial, goal)
+        assert path_with_dag.dag is not None  # sanity
+
+        tree = PathTree(paths=(path_with_dag,))
+        blob = dump_path_trees(exercise_id="ex_dag", path_trees={"alpha": tree})
+
+        # Wire-level: per-path `dag` block is present with all four fields.
+        path_blob = blob["path_trees"]["alpha"]["paths"][0]
+        assert "dag" in path_blob
+        dag_blob = path_blob["dag"]
+        assert set(dag_blob.keys()) == {
+            "rules",
+            "contributing_rules",
+            "dependencies",
+            "initial_inputs",
+        }
+
+        # Round-trip equality (dataclass eq compares all fields including dag).
+        loaded = load_path_trees(blob)
+        assert loaded["alpha"] == tree
+        loaded_dag = loaded["alpha"].paths[0].dag
+        assert loaded_dag is not None
+        assert loaded_dag == path_with_dag.dag
 
 
 # ----------------------------------------------------------------------
@@ -129,13 +191,15 @@ class TestWireSchema:
         assert isinstance(step_blob["produced"], str)
         assert step_blob["produced"] == "vy|impact_1|b1"
 
-    def test_step_does_not_persist_compute_fn_or_needs(self) -> None:
+    def test_step_does_not_persist_compute_fn(self) -> None:
         tree = PathTree(paths=(Path(steps=(_step_vy_impact(),)),))
         blob = dump_path_trees(exercise_id="ex", path_trees={"alpha": tree})
         step_blob = blob["path_trees"]["alpha"]["paths"][0]["steps"][0]
         assert "compute_fn" not in step_blob
+        # PR-13c: `rule_needs` IS persisted (required for matcher DAG rebuild
+        # without re-looking-up RuleVariants); `needs` (the v2-era field name)
+        # is not. Persisted set is exactly the documented 7 fields.
         assert "needs" not in step_blob
-        # Persisted set is exactly the documented 6 fields
         assert set(step_blob.keys()) == {
             "variant_id",
             "family",
@@ -143,6 +207,7 @@ class TestWireSchema:
             "produced_value",
             "formula_text",
             "tags",
+            "rule_needs",
         }
 
     def test_tags_persist_as_list_not_tuple(self) -> None:
@@ -199,6 +264,8 @@ class TestPathSignature:
 # ----------------------------------------------------------------------
 class TestForwardCompat:
     def test_missing_paths_saturated_defaults_to_false(self) -> None:
+        # v1 blob: `dedup_activated` may be present (and is silently dropped on
+        # load post-PR-13c); `paths_saturated` defaults to False when absent.
         blob = {
             "schema_version": 1,
             "exercise_id": "ex",
@@ -211,7 +278,8 @@ class TestForwardCompat:
         }
         loaded = load_path_trees(blob)
         assert loaded["alpha"].paths_saturated is False
-        assert loaded["alpha"].dedup_activated is False
+        # `dedup_activated` was dropped in PR-13c — the field no longer exists.
+        assert not hasattr(loaded["alpha"], "dedup_activated")
 
     def test_missing_step_tags_defaults_to_empty_tuple(self) -> None:
         blob = {

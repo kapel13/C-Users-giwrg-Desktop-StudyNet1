@@ -1,13 +1,16 @@
 """One scoped rule application — a single step in a teacher solution path.
 
 Per ARCHITECTURE.md §"PathStep / Path / PathTree — path_discovery/domain/" +
-§"Forward-compat: rule and step tagging".
+§"Forward-compat: rule and step tagging" + PR-13c (rule_needs propagation
+for matcher-ready PathDAG construction).
 
-The new `tags` field is reserved for the future student-side matcher cycle
-(v3.x). v3.0 emits no tags from any rule generator — every PathStep produced
-by the BFS has `tags=()`. The BFS copies `rule.tags` verbatim when constructing
-PathSteps; the propagation contract is unconditional so that future tagged
-rules flow through without engine changes.
+Propagation contract:
+  - `tags`: copied verbatim from `RuleVariant.tags` (PR-02). Empty in v3.0;
+            populated by future student-side cycle.
+  - `rule_needs`: copied verbatim from `RuleVariant.needs` (PR-13c). Lets
+                  `Path.from_steps` build the DAG without re-looking-up the
+                  rule library. Empty default keeps direct construction
+                  (used in legacy unit tests) ergonomic.
 """
 
 from __future__ import annotations
@@ -27,3 +30,4 @@ class PathStep:
     produced_value: float
     formula_text: str = ""
     tags: tuple[str, ...] = field(default_factory=tuple)
+    rule_needs: tuple[QuantityRef, ...] = field(default_factory=tuple)

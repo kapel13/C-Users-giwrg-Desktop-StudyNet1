@@ -89,7 +89,6 @@ class TestTrivialChain:
         assert tree.paths[0].steps[1].variant_id == "bc"
         assert tree.paths[0].steps[1].produced_value == 22.0  # (1+10)*2
         assert tree.paths_saturated is False
-        assert tree.dedup_activated is False
 
 
 # ----------------------------------------------------------------------
@@ -125,14 +124,12 @@ class TestDiamond:
             "a_to_b2 -> a_to_b1" in sig for sig in signatures
         )
 
-    def test_diamond_path_count_without_dedup(self) -> None:
-        # Exhaustive enumeration without dedup yields 6 paths:
+    def test_diamond_path_count_with_eager_dedup(self) -> None:
+        # Post-PR-13c: eager dedup is unconditional. Diamond emits:
         #   2 direct routes (ab1→b1c and ab2→b2c)
-        #   4 «via both» routes — 2 orderings (ab1,ab2 or ab2,ab1) × 2
-        #     final-rule choices (b1c or b2c)
-        # The 4 «via both» routes pair into 2 fingerprint-equivalent pairs
-        # because the fingerprint is order-independent — they reduce to 2
-        # under dedup. See `test_diamond_path_count_with_dedup`.
+        #   2 «via both» routes — fingerprint-distinct pairs (ab1,ab2,b1c)
+        #     and (ab1,ab2,b2c) — orderings collapse to one entry each.
+        # Total: 4 distinct fingerprints.
         rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
         rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
         rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
@@ -142,23 +139,6 @@ class TestDiamond:
             goal=_q("c"),
             rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
         )
-        assert tree.dedup_activated is False
-        assert len(tree.paths) == 6
-
-    def test_diamond_path_count_with_dedup(self) -> None:
-        # With dedup ON (max_queue_size=0): the 2 «via both» fingerprint-pairs
-        # collapse → 2 direct + 2 «via both» = 4 paths total.
-        rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
-        rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
-        rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
-        rule_b2c = _rule("b2_to_c", ("b2",), "c", lambda b2: b2 * 100)
-        tree = discover_paths(
-            initial_state=_state(a=1.0),
-            goal=_q("c"),
-            rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
-            config=DiscoveryConfig(max_queue_size=0),
-        )
-        assert tree.dedup_activated is True
         assert len(tree.paths) == 4
 
 
@@ -236,54 +216,19 @@ class TestSaturation:
 
 
 # ----------------------------------------------------------------------
-# Cycle dedup — derivation fingerprint, activated when queue exceeds threshold
+# Cycle dedup — eager fingerprint-based, unconditional (PR-13c)
 # ----------------------------------------------------------------------
 class TestCycleDedup:
-    def test_no_dedup_below_threshold(self) -> None:
-        rule_ab = _rule("ab", ("a",), "b", lambda a: a + 1)
-        tree = discover_paths(
-            initial_state=_state(a=1.0),
-            goal=_q("b"),
-            rules=(rule_ab,),
-            config=DiscoveryConfig(max_queue_size=1000),
-        )
-        assert tree.dedup_activated is False
-
-    def test_dedup_activates_when_queue_exceeds_threshold(self) -> None:
-        # Force dedup activation by lowering threshold to 0.
-        rule_ab1 = _rule("ab1", ("a",), "b1", lambda a: a + 1)
-        rule_ab2 = _rule("ab2", ("a",), "b2", lambda a: a + 2)
-        rule_b1c = _rule("b1c", ("b1",), "c", lambda b1: b1)
-        rule_b2c = _rule("b2c", ("b2",), "c", lambda b2: b2)
-        tree = discover_paths(
-            initial_state=_state(a=1.0),
-            goal=_q("c"),
-            rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
-            config=DiscoveryConfig(max_queue_size=0),
-        )
-        assert tree.dedup_activated is True
-        # Same exhaustive 4 paths as without dedup — fingerprints all differ
-        # because each path has a distinct set of variant_ids.
-        assert len(tree.paths) == 4
-
     def test_dedup_collapses_same_fingerprint_paths(self) -> None:
-        # Rule with identical id present multiple times: dedup collapses any
-        # path that re-uses the same set of variant_ids.
-        # Build a structure where two distinct expansions reach the same
-        # state with the same set of rule-ids → must dedupe.
+        # The 2-rule chain produces exactly one fingerprint.
         rule_ab = _rule("ab", ("a",), "b", lambda a: a + 1)
         rule_bc = _rule("bc", ("b",), "c", lambda b: b + 1)
-        # The BFS already prevents re-firing a rule whose `produces` is
-        # already in state. So pure-cycle dedup is structural here:
-        # the 2-rule chain produces exactly one fingerprint.
         tree = discover_paths(
             initial_state=_state(a=1.0),
             goal=_q("c"),
             rules=(rule_ab, rule_bc),
-            config=DiscoveryConfig(max_queue_size=0),
         )
         assert len(tree.paths) == 1
-        assert tree.dedup_activated is True
 
 
 # ----------------------------------------------------------------------
@@ -548,8 +493,8 @@ class TestDiscoveryConfigDefaults:
     def test_defaults(self) -> None:
         cfg = DiscoveryConfig()
         assert cfg.max_depth == 10
-        assert cfg.max_paths == 200  # raised from v2's 80 per RQ-8
-        assert cfg.max_queue_size == 500_000
+        assert cfg.max_paths == 400  # PR-13b: raised from 200 for two_body_contact_flat
+        assert cfg.max_total_states == 1_000_000  # PR-13c: replaces max_queue_size
 
     def test_is_frozen(self) -> None:
         cfg = DiscoveryConfig()
