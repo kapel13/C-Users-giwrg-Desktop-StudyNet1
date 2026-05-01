@@ -359,7 +359,7 @@ BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. **No p
 
 #### Algorithm
 
-Structurally identical to v2's `discovery_engine.py`: deque-based BFS, lazy dedup activation when queue exceeds `max_queue_size`, `try/except (ArithmeticError, ValueError)` numerical guards, `is_finite_number(produced_value)` finiteness check, derivation-fingerprint cycle detection. The implementer ports the v2 algorithm verbatim with only the **two changes** below.
+Deque-based BFS, **eager** derivation-fingerprint dedup (post PR-13c), `try/except (ArithmeticError, ValueError)` numerical guards, `is_finite_number(produced_value)` finiteness check. Each successor state's path is fingerprinted (frozenset of variant_ids) before enqueueing — duplicates are skipped. The fingerprint set is seeded with the empty path's fingerprint at startup and grows monotonically. v2's «lazy dedup-when-queue-overflows» policy is dropped; eager dedup is `O(1)` per fire, bounds the queue to one entry per unique rule subset, and removes the path-explosion mode that hung complex acceptance fixtures.
 
 #### v3 changes (vs v2 reference)
 
@@ -408,10 +408,10 @@ This change is the engine-level half of design goal #4 (per-segment rule gating)
 
 #### Cycle detection — derivation fingerprint, not state signature
 
-Carries over from v2 verbatim:
+Public function (renamed from v2's `_derivation_fingerprint`; see plan-deviations PR-03):
 
 ```python
-def _derivation_fingerprint(steps: tuple[PathStep, ...]) -> frozenset[str]:
+def derivation_fingerprint(steps: tuple[PathStep, ...]) -> frozenset[str]:
     """Fingerprint = set of rule variant IDs applied (order-independent).
     Two paths that applied the same rules in different order are logically
     equivalent. Paths using different rules are distinct."""
@@ -420,9 +420,21 @@ def _derivation_fingerprint(steps: tuple[PathStep, ...]) -> frozenset[str]:
 
 The fingerprint compares **the set of rule IDs already applied along the path**, not the resulting state's quantities. Two paths reaching identical states via different rule chains are treated as **distinct** (this is the explicit path multiplicity the system is built for); two paths applying the same set of rules in different order are treated as equivalent (logically the same derivation).
 
-#### Lazy dedup activation
+#### Eager dedup (post-PR-13c)
 
-Carries over from v2 verbatim. The `visited: set[frozenset]` set is created **only when** `len(queue) > config.max_queue_size`. Below that threshold the BFS runs without dedup (memory-cheap, simpler control flow). When the threshold is exceeded for the first time, `visited` is seeded with the fingerprints of all currently-queued paths, and dedup stays active for the remainder of the search. The threshold is a **safety net for memory explosion**, not a hard cap on the search — the BFS continues running with dedup until it hits `max_paths`, `max_depth`, or empties the queue.
+The `visited: set[frozenset[str]]` set is created at BFS start, seeded with the empty path's fingerprint (`{frozenset()}`), and consulted on **every** successor before enqueueing:
+
+```python
+fingerprint = derivation_fingerprint(next_steps)
+if fingerprint in visited:
+    continue
+visited.add(fingerprint)
+queue.append((next_state, next_steps))
+```
+
+This guarantees the queue contains at most one entry per unique rule subset — the BFS state space is bounded by `2^|rules|` even on adversarial inputs, and in practice by the much smaller count of actually-reachable rule subsets given the `state.has_all(needs)` precondition.
+
+**Why eager (vs v2's lazy)**: v2's lazy mode (activate-on-overflow) was sized for ≤80 path goals. v3's complex multi-segment acceptance fixtures (`multi_segment_friction`, `projectile_45deg`) generate exponentially-many ordering permutations of the same rule sets, which exceed any reasonable queue threshold before the dedup activates — by then the queue has millions of entries that must still drain. Eager dedup is `O(1)` extra work per fire and removes that failure mode entirely. Path semantics are unchanged: every distinct rule subset reaching the goal is still discovered exactly once. Only marginal performance is given up on trivial exercises (microseconds of fingerprint computation), which is dominated by anything else the engine does.
 
 #### `DiscoveryConfig`
 
@@ -432,13 +444,14 @@ Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 200
-    max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
+    max_paths: int = 400      # raised from v2's 80 in PR-13b for multi-body coupling
 ```
+
+`max_queue_size` is **dropped** in PR-13c (was the lazy-dedup activation threshold). With eager dedup the queue size is naturally bounded; no separate threshold is needed.
 
 #### `PathStep` / `Path` / `PathTree` — `path_discovery/domain/`
 
-Carried over from v2 (`path_discovery/domain/path_step.py`, `path.py`, `path_tree.py`) with two v3 additions: `PathStep.tags` (forwarded from `RuleVariant.tags` for matcher forward-compat) and `PathTree.paths_saturated` (saturation reporting so the matcher can distinguish complete enumerations from `max_paths`-truncated samples).
+Carried over from v2 with v3 additions across PRs 02, 13c. **Post-PR-13c shape**:
 
 ```python
 @dataclass(frozen=True)
@@ -448,36 +461,173 @@ class PathStep:
     produced: QuantityRef
     produced_value: float
     formula_text: str = ""
-    tags: tuple[str, ...] = ()       # ← NEW: forwarded from RuleVariant.tags
+    tags: tuple[str, ...] = ()                            # PR-02: forwarded from RuleVariant.tags
+    rule_needs: tuple[QuantityRef, ...] = ()              # ← NEW PR-13c: forwarded from RuleVariant.needs
 
 @dataclass(frozen=True)
 class Path:
     steps: tuple[PathStep, ...] = field(default_factory=tuple)
+    dag: PathDAG | None = None                            # ← NEW PR-13c: built at construction
 
     @property
     def signature(self) -> str:
         return " -> ".join(step.variant_id for step in self.steps)
 
+    @classmethod
+    def from_steps(
+        cls,
+        steps: tuple[PathStep, ...],
+        initial_state: SolverState,
+        goal: QuantityRef,
+    ) -> Path:
+        """Construct a Path with its DAG computed eagerly. The BFS engine
+        always uses this constructor. Direct `Path(steps=...)` instantiation
+        leaves `dag=None` — used only for unit tests of unrelated machinery."""
+        ...
+
 @dataclass(frozen=True)
 class PathTree:
     paths: tuple[Path, ...] = field(default_factory=tuple)
-    dedup_activated: bool = False
-    paths_saturated: bool = False    # ← NEW: True if max_paths hit and BFS exited early
+    paths_saturated: bool = False                         # PR-02: True if max_paths hit and queue non-empty
+    # PR-13c: `dedup_activated` field DROPPED — eager dedup is unconditional now.
 ```
 
 **`paths_saturated` semantics**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit (i.e. there were more candidate paths to explore but the cap stopped enumeration). Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested. The matcher uses this to decide whether "this student step does not appear in the path tree" is a real negative or a possible truncation.
 
-`PathStep` propagation rule for `tags`: when the BFS fires a rule and constructs a `PathStep`, it copies `rule.tags` verbatim — no transformation, no filtering. v3.0 always produces `tags=()`. The propagation logic is unconditional so that future tagged rules flow through without engine changes.
+`PathStep` propagation rules:
+- `tags`: copied verbatim from `RuleVariant.tags` — no transformation, no filtering. v3.0 always produces `tags=()`. Unconditional so future tagged rules flow through without engine changes.
+- `rule_needs` (PR-13c): copied verbatim from `RuleVariant.needs` so `Path.from_steps` can build the DAG without re-looking-up rules. This is the **only** field that materially affects `PathDAG` construction; `produced` already carries the produces-side.
+
+#### `PathDAG` — partial-order representation of a path (NEW in PR-13c)
+
+Every `Path` carries a `PathDAG` that captures the rule-level dependency structure of that specific solution. The DAG is the canonical input for the future student-side **matcher** (Layer 4-5): it lets the matcher accept any topologically-valid ordering of the path's rules, distinguish goal-contributing steps from valid-but-ancillary («orphan») steps, and grade student submissions on a four-tier feedback granularity rather than binary right/wrong.
+
+```python
+@dataclass(frozen=True)
+class PathDAG:
+    """Partial-order rule graph for ONE Path.
+
+    Fields:
+      rules:               every variant_id present in `Path.steps`. Equals
+                           `derivation_fingerprint(steps)`.
+      contributing_rules:  subset of `rules` lying on a chain that produces
+                           the goal quantity. Computed by backward traversal
+                           from the goal step.
+      dependencies:        variant_id → frozenset of OTHER variant_ids in
+                           this path whose `produces` appears in this
+                           variant's `needs`. A rule with empty deps relies
+                           only on quantities already in `initial_inputs`.
+      initial_inputs:      render strings of QuantityRefs supplied by
+                           `exercise.known` (and the per-goal `extra_known`).
+                           Informational; lets the matcher distinguish
+                           "the student inputed a given" from "the student
+                           derived it".
+    """
+    rules: frozenset[str]
+    contributing_rules: frozenset[str]
+    dependencies: Mapping[str, frozenset[str]]
+    initial_inputs: frozenset[str]
+
+    @property
+    def depth(self) -> int:
+        return len(self.rules)
+
+    @property
+    def contributing_count(self) -> int:
+        return len(self.contributing_rules)
+
+    @property
+    def orphan_count(self) -> int:
+        return len(self.rules) - len(self.contributing_rules)
+
+    @property
+    def orphan_rules(self) -> frozenset[str]:
+        return self.rules - self.contributing_rules
+```
+
+##### Construction algorithm (`Path.from_steps`)
+
+Two passes over `steps` (each `O(N)` in path length, `N ≤ ~15` for typical exercises):
+
+```python
+def _build_dag(
+    steps: tuple[PathStep, ...],
+    initial_state: SolverState,
+    goal: QuantityRef,
+) -> PathDAG:
+    rules = frozenset(s.variant_id for s in steps)
+    initial_inputs = frozenset(ref.render() for ref in initial_state.quantities)
+
+    # Pass 1: produced-by index
+    produced_by = {s.produced.render(): s.variant_id for s in steps}
+
+    # Pass 2: dependency edges
+    deps: dict[str, frozenset[str]] = {}
+    step_by_id = {s.variant_id: s for s in steps}
+    for s in steps:
+        edges: set[str] = set()
+        for need_ref in s.rule_needs:
+            need_key = need_ref.render()
+            if need_key in produced_by:
+                edges.add(produced_by[need_key])
+            # else: need_key is in initial_inputs → no dep edge
+        deps[s.variant_id] = frozenset(edges)
+
+    # Pass 3: contributing-rules backward traversal
+    contributing: set[str] = set()
+    queue: list[str] = [goal.render()]
+    while queue:
+        target = queue.pop()
+        producer = produced_by.get(target)
+        if producer is None or producer in contributing:
+            continue
+        contributing.add(producer)
+        for need_ref in step_by_id[producer].rule_needs:
+            queue.append(need_ref.render())
+
+    return PathDAG(
+        rules=rules,
+        contributing_rules=frozenset(contributing),
+        dependencies=deps,
+        initial_inputs=initial_inputs,
+    )
+```
+
+##### Why orphan rules are KEPT (not collapsed)
+
+The LLM is specified (per `prompt_builder.py`) to emit **every physically-valid rule** for each segment, not just the rules strictly needed for the active goal. Consequently a single goal typically has a minimal contributing chain and many orphan-augmented variants reachable in BFS — the same strategy expressed with extra valid intermediate algebra. The system intentionally **keeps all such variants as distinct paths** so the matcher can distinguish:
+
+- *Student wrote a step that's valid but unnecessary for this goal* → matches an orphan-augmented path → **MILD CORRECTION** feedback.
+- *Student wrote a step that doesn't fit the exercise* → no path contains it → **HARD ERROR** feedback.
+
+Collapsing orphan variants into the minimal path would erase this distinction and force the matcher into binary right/wrong, defeating the system's pedagogical goal.
+
+##### Four-tier matcher feedback contract
+
+A future matcher (Layer 4-5; not implemented in v3.0) consumes `PathTree` + the student's submitted rule sequence and produces one of four verdicts:
+
+| Tier | Trigger | Pedagogical message |
+|---|---|---|
+| **correct** | Student steps form a topological sort of some path's `contributing_rules`, no extra steps | «Σωστή και βέλτιστη στρατηγική» |
+| **redundant_step** | Student matched a path's `contributing_rules`, plus extra rules that lie in `path.orphan_rules` of the same path | «Σωστή λύση. Έγραψες περιττά αλλά έγκυρα βήματα» |
+| **ordering_error** | Student used only rules in some path, but at least one rule fired before its dependencies in that path | «Σωστές οι εξισώσεις, λάθος σειρά: X πρέπει μετά τα Y, Z» |
+| **invalid_step** | Student wrote at least one rule that appears in NO discovered path | «Η εξίσωση X δεν στέκει σε αυτό το πλαίσιο» |
+
+The matcher selects the best-fit path by ranking candidates on contributing-overlap first, orphan-overlap second, then enforces partial-order on the matched path's `dependencies`. Implementation (Layer 4-5) lives outside `path_discovery/`; this section documents the **contract** the discovery engine produces, so `Path.dag` is shaped to be matcher-ready.
+
+##### Path ranking metadata for the matcher
+
+`PathDAG.depth`, `contributing_count`, and `orphan_count` are derived properties exposed for path-list ranking. The matcher prefers paths with low `orphan_count` (cleaner strategy) when scores otherwise tie, and rejects paths with `paths_saturated=True` PathTrees when the student step set isn't a perfect contributing match (truncation possibility).
 
 #### PathTree persistence format
 
 **Decision**: JSON with `variant_id`-keyed steps (option α). The persisted shape is a thin envelope around `Path`/`PathStep`/`PathTree` that contains *no Python callables, no closures, no class references* — only stable identifiers and primitive values. The runtime `RuleVariant` (with its `compute_fn`) is reconstructed at matcher-load time via `all_rules_for_exercise(exercise)` (recompute-on-demand, see §"Persistence policy" in the Teacher → Matcher Contract).
 
-**Wire schema** (one file per exercise, keyed by exercise id; one JSON per goal embedded in `path_trees`):
+**Wire schema** (one file per exercise, keyed by exercise id; one JSON per goal embedded in `path_trees`). **Schema bumped to version 2 in PR-13c** to carry `PathDAG` metadata and drop the obsolete `dedup_activated` flag:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "exercise_id": "<stable id, separately keyed in storage>",
   "path_trees": {
     "alpha": {
@@ -490,14 +640,23 @@ class PathTree:
               "produced": "vy|impact_1|b1",
               "produced_value": -24.494897427831779,
               "formula_text": "v = v₀ + a·t",
-              "tags": []
+              "tags": [],
+              "rule_needs": ["vy|launch_0|b1", "ay|launch_0|impact_1|b1", "dt|launch_0|impact_1|b1"]
             }
             /* ... more steps ... */
-          ]
+          ],
+          "dag": {
+            "rules": ["kinematics.const_accel::...", "..."],
+            "contributing_rules": ["kinematics.const_accel::..."],
+            "dependencies": {
+              "kinematics.const_accel::...": ["projectile.free_flight_ay::..."],
+              "projectile.free_flight_ay::...": []
+            },
+            "initial_inputs": ["m|b1", "g", "vy|launch_0|b1"]
+          }
         }
         /* ... more paths ... */
       ],
-      "dedup_activated": false,
       "paths_saturated": false
     },
     "beta": { /* ... */ }
@@ -506,17 +665,22 @@ class PathTree:
 ```
 
 **What is persisted**:
-- `variant_id` — the deterministic `RuleVariant.id` string (stable across runs, format `"family::scope::body"` per the existing convention used by BFS cycle dedup — see `_derivation_fingerprint` in the BFS section above).
-- `family` — for fast bucketing without re-parsing `variant_id`.
-- `produced` — `QuantityRef.render()` string (round-trips via `QuantityRef.from_render`).
-- `produced_value` — float. NaN/Inf cannot occur (BFS rejects via `is_finite_number`).
-- `formula_text` — string (UI display).
-- `tags` — list of strings (empty in v3.0 per the propagation rule above; populated by future student-side cycle).
+- Per `PathStep`:
+  - `variant_id` — the deterministic `RuleVariant.id` string (stable across runs).
+  - `family` — for fast bucketing without re-parsing `variant_id`.
+  - `produced` — `QuantityRef.render()` string (round-trips via `QuantityRef.from_render`).
+  - `produced_value` — float. NaN/Inf cannot occur (BFS rejects via `is_finite_number`).
+  - `formula_text` — string (UI display).
+  - `tags` — list of strings (empty in v3.0; populated by future student-side cycle).
+  - `rule_needs` (PR-13c) — list of QuantityRef render strings, copied from `RuleVariant.needs`. Lets `Path.from_steps` rebuild the DAG on load without re-looking-up the rule library.
+- Per `Path` (PR-13c): the full `PathDAG` block — `rules`, `contributing_rules`, `dependencies` (variant_id → list of variant_ids), `initial_inputs`.
+- Per `PathTree`: only `paths` and `paths_saturated`. `dedup_activated` is no longer emitted (always `True` post-PR-13c, redundant signal).
 
 **What is NOT persisted**:
 - `compute_fn` (Python callable, won't pickle stably across deploys — recompute via the `variant_id → RuleVariant` lookup that the matcher does anyway).
-- `needs` tuple of `QuantityRef`s (derivable from the rule library at load time — same source as `compute_fn`).
 - The full `RuleVariant` object — only its `id` is needed to find it in the recomputed library.
+
+**Schema version policy** (DF-3): v1 → v2 migration drops `dedup_activated`, adds `rule_needs` per step and `dag` per path. The loader migrates v1 blobs forward by recomputing `dag` from `(steps, initial_state, goal)` after `rule_needs` is reconstructed via `RuleVariant` lookup. Unknown versions raise `InvariantViolation`.
 
 **Why JSON over pickle / protobuf**:
 - **Cross-version stable**: a v3.0 PathTree must still load in v3.4 even after rule generators evolved. JSON's text shape decouples from Python class definitions; pickle binds to import paths and would break on every refactor.
@@ -3632,6 +3796,8 @@ def discover_paths(
 This makes it fully subject-agnostic. The caller (`generate_path_trees` use case) handles `ParsedExercise` → primitives conversion, calling `discover_paths` once per `GoalSpec` in `exercise.goals`.
 
 The `active_rule_families` filter inside the BFS loop is **removed**. In v3, rules are pre-filtered per-segment by `all_rules_for_exercise()` before being passed to the BFS. The BFS runs every rule it receives — no family check needed.
+
+**Output shape (post-PR-13c)**: Each `Path` returned in the `PathTree` carries a `PathDAG` (built eagerly inside `Path.from_steps`) describing the rule-level partial order, contributing-vs-orphan classification, and initial-input set. The DAG is the canonical interface to the future student-side matcher (Layer 4-5) — every distinct rule subset reaching the goal is preserved as a separate `Path` so the matcher can distinguish *valid-but-redundant* student steps from *invalid* ones. Path semantics («exhaustive enumeration of distinct rule subsets that derive the goal») are unchanged from v2 — only the dedup is now eager (PR-13c) and the DAG metadata is added.
 
 ---
 

@@ -766,6 +766,103 @@ prototype_v3/subject_modules/physics/ingestion/engine/
 
 ---
 
+### PR-13c — Eager BFS dedup + `PathDAG` partial-order metadata + matcher contract
+
+**Goal**: close the Phase 2 M2 gate by eliminating BFS path-explosion on multi-segment / multi-body fixtures, and ship the `PathDAG` data model that the future student-side matcher (Layer 4-5) consumes for four-tier feedback.
+
+**Motivation**: PR-13's M2 gate run found 4 fixtures hanging (`multi_segment_friction.alpha`, `projectile_45deg.{α,β,γ}`) under `max_paths=400`. Root cause is v2's lazy-dedup-on-overflow policy: `derivation_fingerprint` dedup only activates when the queue exceeds `max_queue_size` (default 500K), but on complex fixtures the queue accumulates millions of ordering permutations of the same rule subsets before that threshold and never recovers. Eager dedup (check fingerprint on every fire, not on overflow) bounds the queue to one entry per unique rule subset and removes the explosion entirely without changing any path semantic.
+
+In parallel, the matcher layer needs partial-order metadata it can use to grade student submissions on a four-tier scale (correct / redundant_step / ordering_error / invalid_step). This PR adds `PathDAG` to every `Path` so the matcher can:
+1. Accept any topologically-valid ordering of a path's rules (rule X may appear before or after rule Y if neither depends on the other).
+2. Distinguish *contributing* steps (on a chain that produces the goal) from *orphan* steps (valid intermediate algebra that didn't end up feeding the goal). The LLM is specified to emit every physically-valid rule per segment, so orphan-augmented variants of a strategy are common and intentional.
+3. Distinguish "student wrote a redundant but valid step" (mild correction) from "student wrote a step that doesn't fit this exercise" (hard error).
+
+**Files**:
+```
+prototype_v3/path_discovery/
+├── domain/
+│   ├── path_dag.py             (NEW — PathDAG dataclass + _build_dag helper)
+│   ├── path_step.py            (extend: + rule_needs field)
+│   ├── path.py                 (extend: + dag field, + from_steps classmethod)
+│   ├── path_tree.py            (drop dedup_activated field)
+│   └── path_tree_io.py         (schema bump v1 → v2; persist dag + rule_needs;
+│                                drop dedup_activated; v1 forward-migration path)
+└── engines/numerical_bfs/
+    ├── discovery_engine.py     (eager dedup; pass initial_state + goal to
+                                  Path.from_steps; drop max_queue_size from
+                                  DiscoveryConfig; raise default max_paths to 400)
+    └── cycle_detection.py      (unchanged — derivation_fingerprint unchanged)
+```
+
+**ARCHITECTURE.md anchors**:
+- §"path_discovery/engines/numerical_bfs/" — Algorithm, Eager dedup, DiscoveryConfig (all updated in PR-13c documentation phase).
+- §"PathStep / Path / PathTree" — extended with rule_needs and dag fields.
+- §"PathDAG" — NEW section, full data model + four-tier matcher contract.
+- §"PathTree persistence format" — schema v2 with dag + rule_needs fields.
+- §RQ-2 — output-shape clarification (DAG is matcher contract).
+
+**Key implementation notes**:
+1. **Eager dedup**: in `discover_paths`, replace the lazy block with:
+   ```python
+   visited: set[frozenset[str]] = {frozenset()}  # seed with empty path
+   while queue and len(discovered) < cfg.max_paths:
+       state, steps = queue.popleft()
+       if state.has(goal):
+           discovered.append(Path.from_steps(steps, initial_state, goal))
+           continue
+       if len(steps) >= cfg.max_depth:
+           continue
+       for rule in rules:
+           if state.has(rule.produces) or not state.has_all(rule.needs):
+               continue
+           ...
+           next_steps = (*steps, next_step)
+           fp = derivation_fingerprint(next_steps)
+           if fp in visited:
+               continue
+           visited.add(fp)
+           queue.append((next_state, next_steps))
+   ```
+   Drop the `dedup_active` toggle and the seed-from-queue logic. The `dedup_activated` flag in PathTree is dropped (always True post-PR-13c, no longer informative).
+
+2. **`PathStep.rule_needs`**: new field, defaults to `()` for backward compat. BFS engine populates it when constructing successor steps:
+   ```python
+   next_step = PathStep(
+       variant_id=rule.id, family=rule.family, produces=rule.produces,
+       produced_value=produced_value, formula_text=rule.formula_text,
+       tags=rule.tags,
+       rule_needs=rule.needs,   # ← NEW
+   )
+   ```
+
+3. **`Path.from_steps(steps, initial_state, goal)`** classmethod is the canonical constructor used by the BFS. Direct `Path(steps=...)` instantiation (used only by older unit tests of unrelated machinery) leaves `dag=None` and is deprecated for production callers.
+
+4. **`PathDAG` algorithm** (in `path_dag.py`): three passes — `produced_by` index, dependency-edge construction (matching `step.rule_needs` against `produced_by`), and contributing-rules backward traversal from the goal. Full pseudocode in ARCHITECTURE.md §"Construction algorithm".
+
+5. **Schema v2 migration**: `path_tree_io.py` reads both v1 and v2 blobs. v1 → v2 forward migration recomputes `rule_needs` and `dag` after rule-library lookup. The legacy `dedup_activated` field, if present in a v1 blob, is dropped silently. v3.0 always writes v2.
+
+6. **DiscoveryConfig**: drop `max_queue_size` field. Raise default `max_paths` from 200 to 400 (already done in PR-13b for two_body_contact_flat). Add a defensive `max_total_states: int = 1_000_000` field as a hard cap on the visited-set size — extreme adversarial input safety net; should never trigger in production.
+
+**Acceptance criteria**:
+- All 1126 existing unit tests pass post-implementation. Targeted test updates only where they peek at the dropped `dedup_activated` field (small handful expected).
+- **M2 gate**: 12/13 acceptance fixture cases PASS (was 7/13). The 4 path-explosion xfails (`multi_segment_friction.alpha`, `projectile_45deg.{α,β,γ}`) flip to PASS. `encounter_simple.alpha` remains a permanent xfail (out-of-scope v3.0 — 2-unknown simultaneous system).
+- New unit tests:
+  - `tests/path_discovery/test_path_dag.py`: DAG construction over patterns (linear chain, branching, fan-in, no-deps-only, all-orphan-steps, contributing-vs-orphan separation).
+  - `tests/path_discovery/test_eager_dedup.py`: BFS produces same `discovered` paths as a brute-force enumeration for small cases; queue stays bounded under stress.
+  - `tests/path_discovery/test_path_tree_io_v2.py`: schema v2 round-trip with dag; v1 → v2 forward migration when given a legacy blob.
+- `tests/physics/test_acceptance_fixtures.py`: `_KNOWN_M2_GAPS` shrinks to `{("encounter_simple", "alpha")}` only.
+- 100% coverage on `path_dag.py` and the modified portions of `discovery_engine.py`, `path_tree_io.py`.
+- Architecture invariants green (import_graph, trig_imports unchanged).
+
+**Dep**: PR-03 (BFS engine + Path/PathStep/PathTree shape), PR-13 (M2 gate test infrastructure).
+
+**Out of scope**:
+- The matcher itself (Layer 4-5, future PR set). PR-13c ships the **contract** (PathDAG shape + four-tier feedback table in ARCHITECTURE.md), not the implementation.
+- BFS performance optimizations beyond eager dedup (e.g. A*, iterative deepening). If eager dedup proves insufficient on a future fixture, a follow-up PR can revisit.
+- `encounter_simple` solving — requires symbolic algebra layer, deferred to v3.x.
+
+---
+
 ### PR-14 — `physics/ingestion/engine/scoped_quantity_builder.py` — three-tier canonicalization
 
 **Goal**: ship the `CANONICAL_SET / SAFE_ALIASES / AMBIGUOUS_FORBIDDEN` policy, the indexed-force regex matcher, and the scope binding for energy/work canonical symbols.

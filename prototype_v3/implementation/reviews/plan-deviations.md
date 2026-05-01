@@ -137,6 +137,24 @@ Categories:
 **Spec sanction**: implicit (spec said «existing v2 families» but v2 had ones that v3 replaced; v3 spec didn't enumerate the replacements explicitly).
 **Implications / follow-up**: 4 fixtures pass that wouldn't have otherwise (`free_fall_simple`, `inclined_smooth` partly, `multi_goal_simple`'s α and β goals).
 
+## PR-13c — Eager BFS dedup + PathDAG (design approved before implementation)
+
+**Spec source**: NEW PR — designed in chat-level review with the user. The pre-PR-13c spec assumed lazy dedup (PR-03 carryover from v2) and treated paths as opaque ordered step tuples. PR-13c was added to address two issues simultaneously: BFS path explosion on multi-segment / multi-body fixtures (4 of 13 M2 cases hung) and missing partial-order metadata for the future student-side matcher.
+**What the user requested**: (a) eliminate BFS explosion without losing any distinct strategy, (b) keep ALL discovered paths including orphan-augmented ones so the matcher can distinguish "valid but redundant student step" (mild correction) from "invalid student step" (hard error), (c) document everything in ARCHITECTURE.md and pr-details.md before implementation.
+**Design decisions** (chat-level review approved):
+  1. **Eager dedup**: BFS checks `derivation_fingerprint` on every successor before enqueueing, not on overflow. Same path semantics, bounded queue, removes path-explosion mode.
+  2. **`Path.dag: PathDAG`** field built eagerly via `Path.from_steps(steps, initial_state, goal)`. Carries `rules`, `contributing_rules` (subset reaching the goal via backward traversal), `dependencies` (variant_id → frozenset of dep variant_ids), and `initial_inputs`. Computed from `PathStep.rule_needs` (new field) and `produced_by` index.
+  3. **Keep all orphan-augmented paths** as distinct entries in the PathTree. Reason: the LLM is specified to emit every physically-valid rule per segment, so orphan-augmented variants are the natural product of BFS — and the matcher needs them to give pedagogically useful feedback.
+  4. **Schema v2 bump** for PathTree JSON: persists `dag` per path and `rule_needs` per step; drops `dedup_activated` (always True post-PR-13c). Legacy v1 blobs get forward-migrated.
+  5. **DiscoveryConfig changes**: drop `max_queue_size`, raise `max_paths` default to 400 (already raised in PR-13b for two_body_contact_flat).
+  6. **`encounter_simple.alpha`** remains permanent xfail — separate plan-deviation entry.
+**Why approved**: user explicitly walked through the Pareto-improvement argument for eager dedup (no path loss, all strategies preserved), the orphan-keep policy (4-tier pedagogical feedback granularity), and the documentation-first workflow. Implementation deferred until ARCHITECTURE.md, pr-details.md, and module docstrings are updated.
+**Spec sanction**: approved-by-user (chat-level design review, transcript preserved in conversation).
+**Implications / follow-up**:
+  - Implementation phase: ~10 LOC for eager dedup, ~80 LOC for `path_dag.py`, additive changes to `path.py`/`path_step.py`/`path_tree_io.py`, drop `dedup_activated` references everywhere.
+  - M2 gate target post-implementation: 12/13 PASSING (only `encounter_simple` permanent xfail).
+  - Matcher implementation (Layer 4-5) consumes the `PathDAG` shape; PR-13c documents the contract, future PRs implement the matcher.
+
 ## PR-13 — `encounter_simple` declared out-of-scope for v3.0 (forward-prop BFS limitation)
 
 **Spec source**: ARCHITECTURE.md §"interactions" (encounter type defined) and pr-details PR-12 §"Acceptance criteria" (8 fixtures BFS-pass).

@@ -118,6 +118,14 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [process] Document-first design for cross-cutting changes: PathDAG insight surfaced in chat (PR-13c)
+
+The `PathDAG` design — keep all BFS-discovered paths (including orphan-augmented variants) and attach a partial-order DAG with contributing-vs-orphan classification — was not in any pre-existing spec. It emerged from a chat-level review where the user observed: (a) state-level dedup would collapse strategies and break the «every valid student-style path» semantic, (b) but lazy fingerprint dedup hangs on complex fixtures, (c) the resolution is eager fingerprint dedup + per-path DAG so the matcher gets enough information to distinguish redundant vs invalid student steps. The resulting design is a Pareto improvement: no path loss, bounded BFS queue, four-tier pedagogical feedback granularity, and zero implementation cost beyond a `frozenset` allocation per fire.
+
+Lesson: when a design decision has cross-cutting implications (BFS engine + Path data model + persistence + future matcher contract), the documentation phase **before** implementation is non-negotiable. The user explicitly requested «κανε ενα καλο review» before code, and the resulting `ARCHITECTURE.md` + `pr-details.md` updates surfaced two implementation details (PathStep.rule_needs propagation, `Path.from_steps` signature change) that would have been easy to miss in a code-first approach.
+
+References: ARCHITECTURE.md §"Eager dedup", §"PathDAG", pr-details.md §PR-13c, plan-deviations.md PR-13c entry.
+
 ## 2026-05-01 — [physics] Tag self-markers in registry: dispatcher contract requires explicit pass-through (PR-13)
 
 The `skill_rules` dispatcher reads `"free_flight" in families`, `"no_friction" in families`, etc. — i.e. it expects regime tags to appear as RESOLVED FAMILY STRINGS, not just as regime tag inputs. Initially the registry mapped `free_flight` → projectile families only, omitting the tag itself. Result: dispatcher missed the `free_flight` flag, didn't emit projectile motion rules, BFS found 0 paths for free-fall fixtures. Fix: add the tag string itself to its own `includes` set (self-marker). Same pattern as `constant_acceleration_shared` and `projectile_launch` (both already had this). Lesson: when a dispatcher gates on tag strings, the registry MUST forward those strings as families — there is no implicit «tags pass through alongside families» channel in this architecture.
