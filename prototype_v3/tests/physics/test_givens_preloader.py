@@ -89,12 +89,48 @@ class TestExpressionEvaluator:
         with pytest.raises(InvariantViolation, match="theta"):
             _resolve_constant_value(spec, {"g": 10.0})
 
-    def test_multiplication_unsupported(self) -> None:
-        # The minimal evaluator (level Α) does NOT support multiplication.
-        # That is reserved for inclined-plane follow-up.
-        spec = ConstantSpec(expression="-g*sin(theta)")
+    def test_multiplication_with_two_globals(self) -> None:
+        # Level Β: multiplication of two global symbols.
+        spec = ConstantSpec(expression="g*m")
+        assert _resolve_constant_value(spec, {"g": 10.0, "m": 2.0}) == 20.0
+
+    def test_multiplication_with_literal(self) -> None:
+        spec = ConstantSpec(expression="2*g")
+        assert _resolve_constant_value(spec, {"g": 10.0}) == 20.0
+
+    def test_negation_then_multiplication(self) -> None:
+        # `-g*m` parses as `-(g*m)` — unary minus applies to the whole product.
+        spec = ConstantSpec(expression="-g*m")
+        assert _resolve_constant_value(spec, {"g": 10.0, "m": 2.0}) == -20.0
+
+    def test_sin_of_global_angle_in_degrees(self) -> None:
+        # Trig functions take degrees (degrees-at-data-boundary convention).
+        spec = ConstantSpec(expression="sin(theta)")
+        assert _resolve_constant_value(spec, {"theta": 30.0}) == pytest.approx(0.5)
+
+    def test_cos_of_global_angle_in_degrees(self) -> None:
+        spec = ConstantSpec(expression="cos(theta)")
+        assert _resolve_constant_value(spec, {"theta": 60.0}) == pytest.approx(0.5)
+
+    def test_g_times_sin_phi_inclined_pattern(self) -> None:
+        # The canonical inclined-plane decomposition: gs = g*sin(phi).
+        spec = ConstantSpec(expression="g*sin(phi)")
+        assert _resolve_constant_value(spec, {"g": 10.0, "phi": 30.0}) == pytest.approx(5.0)
+
+    def test_negative_g_times_sin_phi(self) -> None:
+        spec = ConstantSpec(expression="-g*sin(phi)")
+        assert _resolve_constant_value(spec, {"g": 10.0, "phi": 30.0}) == pytest.approx(-5.0)
+
+    def test_unknown_function_raises(self) -> None:
+        spec = ConstantSpec(expression="tan(theta)")
+        with pytest.raises(InvariantViolation, match="tan"):
+            _resolve_constant_value(spec, {"theta": 30.0})
+
+    def test_division_unsupported(self) -> None:
+        # Division is NOT supported even in level Β.
+        spec = ConstantSpec(expression="g/2")
         with pytest.raises(InvariantViolation):
-            _resolve_constant_value(spec, {"g": 10.0, "theta": 0.785})
+            _resolve_constant_value(spec, {"g": 10.0})
 
 
 # ----------------------------------------------------------------------
@@ -145,6 +181,88 @@ class TestFreeFlightRegime:
         ex = _make_exercise([timeline], known={"g": 9.81})
         preloaded = preload_constants(ex)
         assert preloaded[_ref("ay", phase="launch_0", end_phase="impact_1", body=1)] == -9.81
+
+
+# ----------------------------------------------------------------------
+# Regime constants — inclined_plane (PR-13e.1)
+# ----------------------------------------------------------------------
+class TestInclinedPlaneRegime:
+    def test_inclined_plane_emits_gs_and_gn_per_segment(self) -> None:
+        # Inclined plane: gs = g*sin(phi), gn = g*cos(phi).
+        # phi is segment-scoped (per inclined surface segment) in exercise.known.
+        timeline = BodyTimeline(
+            body=1,
+            phases=["top_0", "base_1"],
+            phase_events={},
+            segment_regimes=[
+                SegmentRegime(
+                    from_phase="top_0",
+                    to_phase="base_1",
+                    tags=["inclined_plane", "no_friction", "constant_acceleration", "sliding_down"],
+                ),
+            ],
+        )
+        ex = _make_exercise(
+            [timeline],
+            known={
+                "g": 10.0,
+                "phi|top_0|base_1|b1": 30.0,
+            },
+        )
+        preloaded = preload_constants(ex)
+
+        # gs|top_0|base_1|b1 = g*sin(phi) = 10*sin(30°) = 5
+        gs_ref = _ref("gs", phase="top_0", end_phase="base_1", body=1)
+        assert preloaded[gs_ref] == pytest.approx(5.0)
+
+        # gn|top_0|base_1|b1 = g*cos(phi) = 10*cos(30°) ≈ 8.660
+        gn_ref = _ref("gn", phase="top_0", end_phase="base_1", body=1)
+        assert preloaded[gn_ref] == pytest.approx(10.0 * (3**0.5) / 2)
+
+    def test_inclined_plane_with_45_degrees(self) -> None:
+        timeline = BodyTimeline(
+            body=1,
+            phases=["start_0", "end_1"],
+            phase_events={},
+            segment_regimes=[
+                SegmentRegime(
+                    from_phase="start_0",
+                    to_phase="end_1",
+                    tags=["inclined_plane", "constant_acceleration"],
+                ),
+            ],
+        )
+        ex = _make_exercise(
+            [timeline],
+            known={
+                "g": 10.0,
+                "phi|start_0|end_1|b1": 45.0,
+            },
+        )
+        preloaded = preload_constants(ex)
+        # Both gs and gn equal g/sqrt(2) at 45°.
+        expected = 10.0 * (2**0.5) / 2
+        assert preloaded[_ref("gs", phase="start_0", end_phase="end_1", body=1)] == pytest.approx(expected)
+        assert preloaded[_ref("gn", phase="start_0", end_phase="end_1", body=1)] == pytest.approx(expected)
+
+    def test_inclined_plane_missing_phi_raises(self) -> None:
+        # If phi is not in exercise.known, the preloader must raise — phi is
+        # required for inclined-plane regime (no sensible default).
+        timeline = BodyTimeline(
+            body=1,
+            phases=["top_0", "base_1"],
+            phase_events={},
+            segment_regimes=[
+                SegmentRegime(
+                    from_phase="top_0",
+                    to_phase="base_1",
+                    tags=["inclined_plane"],
+                ),
+            ],
+        )
+        ex = _make_exercise([timeline], known={"g": 10.0})  # phi missing
+        with pytest.raises(InvariantViolation, match="phi"):
+            preload_constants(ex)
 
 
 # ----------------------------------------------------------------------

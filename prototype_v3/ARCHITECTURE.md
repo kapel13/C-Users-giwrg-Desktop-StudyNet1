@@ -505,7 +505,10 @@ Two categories, both declarative consequences of the problem statement rather th
    - `apex` → `vy = 0` at the phase carrying this event.
    - `same_level` (between phases p_i, p_j) → `Δy|p_i|p_j = 0` (span quantity).
 
-Inclined-plane regime constants (`as = -g·sinθ`, `an = -g·cosθ`) are **out-of-scope for the first iteration** — they require segment-specific parameters (the angle θ varies by segment) and a richer expression evaluator. Tracked for a follow-up PR; for v3.0 inclined fixtures continue to use the existing rule-based emission.
+3. **Inclined-plane gravity decomposition (PR-13e.1)** — declared in the `inclined_plane` `TagRuleEffect`:
+   - `gs = g·sin(φ)` (slope-axis gravity component, per segment).
+   - `gn = g·cos(φ)` (normal-axis gravity component, per segment).
+   - `φ` is segment-scoped in `exercise.known` (`phi|<from>|<to>|b<body>`); the level-Β evaluator's symbol-lookup falls back to segment-scoped render strings when a segment context is supplied.
 
 ##### How preloading works
 
@@ -551,15 +554,29 @@ def _build_initial_state(exercise: ParsedExercise) -> SolverState:
 
 ##### Constant value resolution
 
-The `ConstantSpec.expression` is a small DSL (intentionally minimal — extension to multiplication / trig will come with inclined-plane support):
+The `ConstantSpec.expression` is a small DSL. **Level Α** (PR-13e initial) supported literal / symbol / `-symbol`. **Level Β** (PR-13e.1, added for inclined-plane support) extends it with multiplication and trig:
 
-| Pattern | Meaning |
-|---|---|
-| `"0"`, `"-9.81"`, `"3.14"` | Literal float |
-| `"g"`, `"theta"`, `"vm"` | Lookup symbol in `exercise.known` |
-| `"-g"`, `"-theta"` | Negation of looked-up symbol |
+| Pattern | Meaning | Level |
+|---|---|---|
+| `"0"`, `"-9.81"`, `"3.14"` | Literal float | Α |
+| `"g"`, `"theta"`, `"vm"` | Lookup symbol in `exercise.known` (global first, then segment-scoped render `name\|<from>\|<to>\|b<body>`) | Α |
+| `"-g"`, `"-theta"` | Negation | Α |
+| `"g*m"`, `"2*g"` | Multiplication of two factors | Β |
+| `"sin(phi)"`, `"cos(theta)"` | Trig in degrees (per IBD-3 degrees-at-data-boundary). `tan` and inverse trig are NOT supported | Β |
+| `"g*sin(phi)"`, `"-g*sin(phi)"` | Combined: the canonical inclined-plane decomposition pattern | Β |
 
-Anything else raises `InvariantViolation` at preloading time so the spec author gets immediate feedback rather than a confusing BFS failure.
+Grammar (recursive descent):
+```
+expr   := term ('*' term)*
+term   := unary | factor
+unary  := '-' factor
+factor := number | call | symbol | '(' expr ')'
+call   := name '(' expr ')'   where name in {sin, cos}
+```
+
+Anything else (division, addition, `tan`, `asin`, …) raises `InvariantViolation` at preloading time so the spec author gets immediate feedback rather than a confusing BFS failure.
+
+**Segment-scoped symbol lookup**: when a regime constant is being resolved for a particular segment, the evaluator receives a `_SegmentContext(from_phase, to_phase, body)` and falls back to `name|<from>|<to>|b<body>` lookup if `name` is not in `exercise.known` as a global key. This is how `phi` resolves correctly in `g*sin(phi)` even though `phi` is per-segment.
 
 ##### Rule-library cleanup (drop, not no-op)
 

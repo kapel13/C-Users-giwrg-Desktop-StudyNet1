@@ -1049,10 +1049,59 @@ prototype_v3/tests/
 **Dep**: PR-03 (BFS engine + Path/PathDAG shape), PR-13 (`regime_rule_registry` + `TAG_RULE_EFFECTS`), PR-13c (PathDAG split here), PR-13d (goal-relevance pruning composes orthogonally).
 
 **Out of scope**:
-- **Inclined-plane regime constants** (`as = -g·sinθ`, `an = -g·cosθ`) — require segment-specific parameters and a richer expression evaluator. Tracked as PR-13e.1 follow-up.
+- **Inclined-plane regime constants** (`as = -g·sinθ`, `an = -g·cosθ`) — ~~tracked as PR-13e.1 follow-up~~ **shipped as PR-13e.1**, see entry below.
 - **Energy / dynamics rule cleanup** for projectile-only-gravity scenarios (e.g. removing `flat.fy_force_sum` from `free_flight` segments). Orthogonal optimization; would shrink the rule library further but isn't required for the M2 gate. Considered a follow-up.
 - **Encounter solving** (`encounter_simple`) — requires symbolic algebra, deferred to v3.x.
 - **Collision dynamics** (body lifecycle, mass conservation when bodies merge) — PR-15+.
+
+---
+
+### PR-13e.1 — Inclined-plane smart-givens (extends PR-13e to level-Β evaluator)
+
+**Goal**: extend smart-givens preloading to cover the `inclined_plane` regime, completing the cleanup of regime-constant emissions across all v3 acceptance fixtures. Level-Α expression DSL upgraded to level-Β (multiplication + trig).
+
+**Motivation**: PR-13e shipped smart-givens for `free_flight`, `uniform_velocity`, `no_friction` (all literal-or-`-symbol` constants). The `inclined_plane` regime requires `gs = g·sin(φ)`, `gn = g·cos(φ)` — declarative facts a student writes once as auxiliary («αφού η κλίση είναι 30°…») rather than as derivation steps. The level-Α DSL couldn't express these because they need both multiplication and trig functions. The original PR-13e plan deferred this to a follow-up; PR-13e.1 closes that gap.
+
+**Files**:
+```
+prototype_v3/subject_modules/physics/ingestion/engine/
+├── regime_rule_registry.py         (extend inclined_plane TagRuleEffect with
+│                                     preloaded_constants = (("gs", g*sin(phi)),
+│                                     ("gn", g*cos(phi))))
+└── givens_preloader.py             (rewrite _resolve_constant_value as a
+                                      recursive-descent parser; add _SegmentContext
+                                      for segment-scoped symbol lookup; level-Β
+                                      grammar with mult + sin/cos)
+
+prototype_v3/tests/physics/
+└── test_givens_preloader.py        (extend: 11 new tests covering level-Β
+                                      evaluator + inclined_plane regime)
+```
+
+**ARCHITECTURE.md anchors**:
+- §"Smart-givens preloading (post-PR-13e)" — extended with inclined-plane bullet (item 3 in the constants list).
+- §"Constant value resolution" — DSL table updated with level-Α / level-Β columns and grammar block; segment-scoped symbol lookup documented.
+
+**Key implementation notes**:
+1. **Level-Β grammar** (recursive descent): `expr := term ('*' term)*; term := unary | factor; unary := '-' factor; factor := number | call | symbol | '(' expr ')'; call := name '(' expr ')'`. Function names restricted to `{sin, cos}` (degrees, per IBD-3). Division, addition, `tan`, inverse trig all raise `InvariantViolation`.
+2. **Segment-scoped symbol lookup**: `_lookup_symbol(name, known, segment)` tries `known[name]` first (global); falls back to `known[f"{name}|{from_phase}|{to_phase}|b{body}"]` if a `_SegmentContext` is supplied. This is how `phi` resolves correctly in `g*sin(phi)` even though `phi` is per-segment in `exercise.known`.
+3. **Backward compat**: `_resolve_constant_value(spec, known)` (no segment context) still works for the level-Α use cases in `free_flight` / `uniform_velocity` / `no_friction`. The new `segment` keyword is optional.
+4. **Registry update**: `inclined_plane` TagRuleEffect's `preloaded_constants` tuple gets `("gs", ConstantSpec("g*sin(phi)"))` and `("gn", ConstantSpec("g*cos(phi)"))`. The 8-variant `inclined_gravity_decomposition_rules` emitter is **kept as-is** — the 2 forward variants (`gs_from_g_phi`, `gn_from_g_phi`) become no-fire (skipped via `state.has(produces)`) but the 6 inverses are still emitted because they invert non-preloaded relationships and remain useful for some BFS chains.
+5. **Trig consistency**: uses `cos_deg` and `sin_deg` from `physics/domain/_trig.py` per IBD-3. No new `math.sin/cos` imports introduced.
+
+**Acceptance criteria**:
+- M2 gate stays at 12 PASS / 1 XFAIL (no regression on `inclined_smooth` or `inclined_rough_up`). Verified: M2 runtime 2:51 (vs 2:53 pre-PR-13e.1, within noise).
+- 1206 unit tests pass (was 1195 + 11 new for level-Β + inclined_plane).
+- Architecture invariants green (no new physics imports cross into Layer 1).
+- `test_givens_preloader.py::TestExpressionEvaluator` covers all 6 new patterns (mult, trig, combined, unsupported variants).
+- `test_givens_preloader.py::TestInclinedPlaneRegime` covers 30°, 45°, missing-phi error.
+
+**Dep**: PR-13e (smart-givens core), PR-09 (`inclined_plane_laws.py` + `_trig.py`).
+
+**Out of scope**:
+- Dropping the 2 forward variants from `inclined_gravity_decomposition_rules` emitter — minor optimization, deferred. Current state: forwards emit but don't fire (state.has(produces)=True from preload).
+- Inclined-plane phase-event constants (none currently identified — apex/same_level are projectile-specific).
+- Division and addition in the DSL — keep level Β minimal until a real need arises.
 
 ---
 

@@ -28,6 +28,13 @@ that the smart-givens preloader injects into the segment's initial state
 (e.g. `free_flight` declares `ax = 0`, `ay = -g`). Rules that previously
 emitted these facts as zero-arg BFS steps are dropped. See
 `givens_preloader.py` for the consuming logic.
+
+PR-13e.1: extended the `preloaded_constants` evaluator from level-Α
+(literal / symbol / -symbol) to level-Β (multiplication + sin/cos in
+degrees). This unlocks the inclined-plane regime: `gs = g*sin(phi)`,
+`gn = g*cos(phi)` per segment. `phi` is segment-scoped in
+`exercise.known` and resolved via the evaluator's global → segment-scoped
+fallback.
 """
 
 from __future__ import annotations
@@ -212,6 +219,14 @@ TAG_RULE_EFFECTS: dict[str, TagRuleEffect] = {
                 "inclined_plane.newton_slope",
                 "inclined_plane.velocity_magnitude_definition",
             }
+        ),
+        preloaded_constants=(
+            # PR-13e.1: gs = g·sin(φ), gn = g·cos(φ) per inclined segment.
+            # `phi` is segment-scoped in exercise.known
+            # (`phi|<from>|<to>|b<body>`); the level-Β evaluator's
+            # global→segment-scoped fallback resolves it via the segment context.
+            ("gs", ConstantSpec(expression="g*sin(phi)")),
+            ("gn", ConstantSpec(expression="g*cos(phi)")),
         ),
         excludes=frozenset(
             {
