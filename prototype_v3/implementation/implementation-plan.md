@@ -62,7 +62,13 @@ The job is to fill the v3 skeleton with real code that satisfies the architectur
 | 5 | **Two-step LLM** — Step 1 CoT + Step 2 structured extraction; corrections injected at Step 1 | `physics/ingestion/` |
 | 6 | **`|` separator in `QuantityRef.render()`** — breaking change; semantic phase names (`launch_0`, `apex_1`) need disambiguation | every persisted artifact |
 
-The work splits into **7 phases / 28 v3.0 PRs** (PR-00 + PR-01..PR-04 + PR-04b + PR-05..PR-14 + PR-15a + PR-15b + PR-16..PR-25a; PR-15 split for risk distribution, PR-25 split into 25a structural skeleton in v3.0 + 25b deferred to v3.x as recognizer/matcher prerequisite). Each PR is independently reviewable and ships with green CI.
+The work splits into **7 phases / 31 v3.0 PRs** (PR-00 + PR-01..PR-04 + PR-04b + PR-05..PR-13 + PR-13b + PR-13c + PR-13d + PR-13e + PR-14 + PR-15a + PR-15b + PR-16..PR-25a; PR-13 retrofit-extended with PR-13b/c/d/e during the M2 acceptance push, PR-15 split for risk distribution, PR-25 split into 25a structural skeleton in v3.0 + 25b deferred to v3.x as recognizer/matcher prerequisite). Each PR is independently reviewable and ships with green CI.
+
+**Current status (post-PR-13e, M2 acceptance closed)**:
+- Phases 0–2 complete, Phase 3 partial (PR-13 + PR-13b/c/d/e shipped; PR-14..PR-17 pending).
+- M2 acceptance gate at **12 PASS / 1 XFAIL** (the single XFAIL `encounter_simple.alpha` is permanent OOS v3.0 — simultaneous-equation system).
+- 1195 unit tests + 12 acceptance + 1 documented xfail; all 5 architecture invariants green; ruff format clean.
+- Next active work: PR-14 (`scoped_quantity_builder.py`) per original plan, plus optional PR-13e.1 (inclined-plane preloading) as smart-givens follow-up.
 
 ---
 
@@ -113,7 +119,7 @@ A phase is closed only when **both** the per-PR Definitions of Done (§5) hold f
 |---|---|---|
 | **M1 — Solver alive** | end of Phase 1 | `discover_paths` runs end-to-end on a hand-built `SolverState` + handful of `RuleVariant`s; returns a `PathTree` with at least one `Path`. No physics-domain imports. |
 | **M2 — Single-body acceptance** | mid-Phase 2 (after PR-08) | `free_fall_simple` and `multi_segment_friction` fixtures pass with handcrafted `ParsedExercise` (no LLM). |
-| **M3 — Inclined + energy** | end of Phase 2 (after PR-12) | `inclined_smooth`, `inclined_rough_up`, `projectile_45deg`, `multi_goal_simple` pass with handcrafted `ParsedExercise`. |
+| **M3 — Inclined + energy** | end of Phase 2 (after PR-12) — **but** full closure required PR-13c+13d+13e (BFS engine work + smart-givens) | `inclined_smooth`, `inclined_rough_up`, `projectile_45deg.{α,β,γ}`, `multi_goal_simple.{α,β,γ}`, `multi_segment_friction.alpha`, `two_body_contact_flat.{α,β}` pass with handcrafted `ParsedExercise`. **Status: CLOSED post-PR-13e** at 12 PASS + 1 permanent XFAIL (`encounter_simple` — simultaneous-equation system, OOS v3.0). |
 | **M4 — Live ingestion** | end of Phase 3 | A real Greek statement → LLM → `ParsedExercise` → BFS for `free_fall_simple` (the canonical smoke). |
 | **M5 — Multi-body** | mid-Phase 4 | `two_body_contact_flat` + `encounter_simple` pass end-to-end (handcrafted + live). |
 | **M6 — All architecture invariants green** | end of Phase 5 | All 5 CI guard tests in `tests/architecture/` pass. |
@@ -142,6 +148,10 @@ A phase is closed only when **both** the per-PR Definitions of Done (§5) hold f
 | PR-11 | `physics/domain/{encounter_rules,interaction_rules,linking_laws}.py` — cross-body | 2 | PR-08 | ~500 | §"encounter_rules.py"; §"interaction_rules.py"; §"linking_laws.py"; §CD-1..5 |
 | PR-12 | `physics/domain/skill_rules.py` — `rules_for_body` + `all_rules_for_exercise` + IBD-2 cases | 2 | PR-07..PR-11 | ~450 | §"skill_rules.py"; §IBD-2; §RQ-9, RQ-10 |
 | PR-13 | `physics/ingestion/engine/regime_rule_registry.py` — TAG_RULE_EFFECTS, resolve_segment_rule_families | 3 | PR-07..PR-11 | ~300 | §"regime_rule_registry.py"; §DF-2 (bootstrap map) |
+| PR-13b | BFS calibration follow-up — raise `max_paths` default to 400 for multi-body coupling fixtures | 3 | PR-13 | ~10 | §"DiscoveryConfig" |
+| PR-13c | Eager BFS dedup + `PathDAG` partial-order metadata + matcher contract | 3 | PR-03, PR-13 | ~600 | §"Eager dedup (post-PR-13c)"; §"PathDAG"; §"Matcher contract" |
+| PR-13d | Goal-relevance pruning (BFS engine) — backward sweep filters rule library to goal-bound rules per goal | 3 | PR-13c | ~150 | §"Goal-relevance pruning (post-PR-13d)" |
+| PR-13e | Smart-givens preloading — regime constants (`free_flight ax=0, ay=-g`; etc.) + phase-event constants (`apex vy=0`, `same_level Δy=0`) move from BFS-fired steps into segment initial state. `PathDAG.initial_inputs` splits into `explicit_inputs` + `implied_inputs`. Schema v2 → v3. **Closes M2 acceptance gate at 12/13** | 3 | PR-13c, PR-13d | ~1700 | §"Smart-givens preloading (post-PR-13e)"; §"PathDAG" extended; §"PathTree persistence format" v3 |
 | PR-14 | `physics/ingestion/engine/scoped_quantity_builder.py` — three-tier canonicalization | 3 | PR-05 | ~300 | §"scoped_quantity_builder.py — v3 changes"; §"Canonicalization policy (C5)" |
 | PR-15a | `prompt_builder.py` core — system prompt + 3 baseline examples + builder shells | 3 | PR-13, PR-14 | ~600 | §"prompt_builder.py"; §RQ-15 (signature only); §RQ-16 (signature only) |
 | PR-15b | `prompt_builder.py` extension — 6 more examples + RQ-15/16 full templates | 3 | PR-15a | ~600 | §"prompt_builder.py"; §RQ-15; §RQ-16 |
@@ -181,7 +191,9 @@ PR-01 (shared_kernel) ──┬──► PR-02 (path_discovery domain) ──┐
                                                                                                         ▼
 PR-04 (llm_core) ──► PR-17 (corrections) ──┐                                                      PR-11 (encounter, interaction)
                                             │                                                            │
-PR-13 (regime registry) ──► PR-15a (prompt core) ──► PR-15b (prompt full) ──► PR-19 (ingest_statement) ──► PR-20 (orchestrators) ──► PR-12 (skill_rules)
+PR-13 (regime registry) ──► PR-13b (max_paths=400) ──► PR-13c (eager dedup + PathDAG) ──► PR-13d (goal-relevance pruning) ──► PR-13e (smart-givens preloading; M2 closes)
+   │                                                                                                                              │
+   └──► PR-15a (prompt core) ──► PR-15b (prompt full) ──► PR-19 (ingest_statement) ──► PR-20 (orchestrators) ──► PR-12 (skill_rules)
 PR-16 (mappers)         ────────────────────┘                                       │                    │
                                                                                     ▼                    │
                                                                             PR-18 (generate_path_trees) ─┘
@@ -269,7 +281,7 @@ If a PR turns out to need any of these, **stop and escalate** — it likely mean
 | Risk | Probability | Impact | Mitigation |
 |---|---|---|---|
 | **Drift between `ARCHITECTURE.md` and code** as PRs land | high | high | CI gate `tests/architecture/test_families_md.py` (PR-23 skeleton + PR-25a structural) + reviewer mandate to cite exact section |
-| **`max_paths` cap (200) too tight for compound exercises** | medium | medium | `paths_saturated` flag exposed (PR-02); calibrate per fixture in PR-24; bump default if `two_body_contact_flat` saturates |
+| **`max_paths` cap (200) too tight for compound exercises** | ~~medium~~ **TRIGGERED — RESOLVED** | medium | `paths_saturated` flag exposed (PR-02). Triggered during M2 push: PR-13b raised default to 400; PR-13c eager dedup + PR-13d goal-relevance pruning + PR-13e smart-givens preloading collapsed effective chain depth so default 400 now suffices for all v3.0 fixtures. M2 acceptance gate runs at 12 PASS + 1 OOS xfail. |
 | **Cross-body BFS deadlock not fully unblocked** by `composite_system_newton_rules` | low | high | PR-11 includes targeted unit test for the worst-case (3kg/2kg push) before integration; M5 milestone gate |
 | **`variant_id` accidentally non-deterministic** (set iteration, dict-hash randomization) | medium | high | CI gate `test_variant_id_stability.py` runs `all_rules_for_exercise` twice and compares (PR-23) |
 | **LLM regresses to non-canonical symbols** (`v0`, `a`, `fx` without index) | high | low | Three-tier canonicalizer raises `AmbiguousSymbol`; Stage 2 retry loop catches; auto-harvest learns over time |
