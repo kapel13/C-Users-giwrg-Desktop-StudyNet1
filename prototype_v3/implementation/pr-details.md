@@ -825,13 +825,16 @@ prototype_v3/path_discovery/
    ```
    Drop the `dedup_active` toggle and the seed-from-queue logic. The `dedup_activated` flag in PathTree is dropped (always True post-PR-13c, no longer informative).
 
-2. **`PathStep.rule_needs`**: new field, defaults to `()` for backward compat. BFS engine populates it when constructing successor steps:
+2. **`PathStep.rule_needs`**: new field, defaults to `()` for backward compat. BFS engine populates it when constructing successor steps (note: the PathStep field is `produced` — `RuleVariant.produces` resolves to the produced QuantityRef):
    ```python
    next_step = PathStep(
-       variant_id=rule.id, family=rule.family, produces=rule.produces,
-       produced_value=produced_value, formula_text=rule.formula_text,
+       variant_id=rule.id,
+       family=rule.family,
+       produced=rule.produces,                # PathStep.produced ← RuleVariant.produces
+       produced_value=produced_value,
+       formula_text=rule.formula_text,
        tags=rule.tags,
-       rule_needs=rule.needs,   # ← NEW
+       rule_needs=rule.needs,                  # ← NEW PR-13c
    )
    ```
 

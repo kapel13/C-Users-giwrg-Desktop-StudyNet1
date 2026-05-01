@@ -547,7 +547,7 @@ class PathDAG:
 
 ##### Construction algorithm (`Path.from_steps`)
 
-Two passes over `steps` (each `O(N)` in path length, `N ≤ ~15` for typical exercises):
+Three passes over `steps` (each `O(N)` in path length, `N ≤ ~15` for typical exercises). Pass 1 indexes producers by their output render string; Pass 2 walks every step's `rule_needs` to build dependency edges (a need that matches a previous step's `produced` becomes an edge, otherwise the need was supplied by `initial_inputs`); Pass 3 does a backward BFS from the goal-quantity render string through the produced-by index to mark every step that contributes to the goal chain. Total cost `O(N · max_needs)` where `max_needs ≤ 4` for the entire rule library.
 
 ```python
 def _build_dag(
@@ -3967,17 +3967,20 @@ class BootstrapSettings:
 
 `llm_provider` and `llm_model` are fully decoupled from the solver — they are only used by `container.py` when instantiating the `LLMAdapter`. The solver and physics domain never see them.
 
-**`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`). Authoritative definition is in the `path_discovery/engines/numerical_bfs/` section above (lines ~395-405); reproduced here for the bootstrap reader:
+**`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`). Authoritative definition is in the `path_discovery/engines/numerical_bfs/` section above; reproduced here for the bootstrap reader:
 
 ```python
+# Post-PR-13c shape:
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 200            # initial estimate; calibrated against acceptance fixtures
-    max_queue_size: int = 500_000   # dedup activation threshold, NOT hard cap
+    max_paths: int = 400            # raised from 200 in PR-13b for multi-body coupling
+    max_total_states: int = 1_000_000   # adversarial-input safety cap on visited-set size
 ```
 
-**`max_paths` calibration note**: 200 is set based on empirical path-count estimates per exercise complexity — single-body kinematic problems land at 5-15 paths, single-body inclined-with-energy at 30-60, two-body composite-with-all-strategies at 80-150, and compound multi-segment multi-body at 100-250. A 200 ceiling covers realistic Greek high-school exercises with headroom for outliers; the `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits it. The number is a default — not a contract. Acceptance fixtures (RQ-11) calibrate it during the implementation cycle; bumps are local changes to one default.
+`max_queue_size` was dropped in PR-13c (it was the lazy-dedup activation threshold; eager dedup makes it obsolete).
+
+**`max_paths` calibration note**: 400 is calibrated against the acceptance fixtures (RQ-11) — single-body kinematic problems land at 5-15 paths, single-body inclined-with-energy at 30-60, two-body composite-with-all-strategies at 100-250, and compound multi-segment multi-body at 200-400. The cap covers realistic Greek high-school exercises with headroom for outliers; the `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits it. The number is a default — not a contract. Bumps are local changes to one default.
 
 `BootstrapSettings` does **not** hold BFS params — `DiscoveryConfig` owns them with sensible defaults. `container.py` constructs a `DiscoveryConfig` with those defaults; override is possible by passing a different config at call site.
 
