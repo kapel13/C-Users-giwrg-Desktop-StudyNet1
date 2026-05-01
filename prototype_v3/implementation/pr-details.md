@@ -1107,43 +1107,73 @@ prototype_v3/tests/physics/
 
 ### PR-14 — `physics/ingestion/engine/scoped_quantity_builder.py` — three-tier canonicalization
 
-**Goal**: ship the `CANONICAL_SET / SAFE_ALIASES / AMBIGUOUS_FORBIDDEN` policy, the indexed-force regex matcher, and the scope binding for energy/work canonical symbols.
+**Goal**: replace the 69-line stub at `physics/ingestion/engine/scoped_quantity_builder.py` with a working implementation of the three-tier canonicalization policy (C5 — RESOLVED), the indexed-force regex matcher, and the scope-binding validator for energy/work/incline canonical symbols. The module is the **single source of truth** for «what counts as a valid physics symbol» in the v3 ingestion pipeline.
 
 **Files**:
 ```
 prototype_v3/subject_modules/physics/ingestion/engine/
-└── scoped_quantity_builder.py     (REWRITTEN)
+└── scoped_quantity_builder.py     (REWRITTEN — replaces stub)
+
+prototype_v3/shared_kernel/domain/
+└── exceptions.py                  (extend: add ScopeMismatch alongside the
+                                     existing AmbiguousSymbol / UnknownSymbol)
+
+prototype_v3/tests/physics/
+└── test_scoped_quantity_builder.py (NEW — ~50 cases)
 ```
 
 **ARCHITECTURE.md anchors**:
-- §"scoped_quantity_builder.py — v3 changes"
-- §"Canonicalization policy (C5 — RESOLVED)"
+- §"Symbol canonicalization — `scoped_quantity_builder.py`" (top-of-file overview)
+- §"`scoped_quantity_builder.py` — v3 changes"
+- §"Canonicalization policy (C5 — RESOLVED)" — full sets + grammar + import-time invariant + scope rules
 - §IBD-1 — relies on `QuantityRef.from_render` from PR-01
 
 **Key implementation notes**:
-1. Three disjoint sets, full content in ARCHITECTURE.md §"Canonicalization policy". Implementer copies the literal sets:
-   - `CANONICAL_SET` — ~32 named quantities
-   - `SAFE_ALIASES` — ~17 entries (Unicode `θ→th`, `K→Ek`, `W_βάρους→W_gravity`, etc.)
-   - `AMBIGUOUS_FORBIDDEN` — 8 entries (`v`, `v0`, `u`, `a`, `fx`, `fy`, `F`, `W_F`)
-2. `canonicalize(symbol)` returns:
-   - The symbol itself if in `CANONICAL_SET`
-   - The mapped symbol if in `SAFE_ALIASES` (silent — no log)
-   - Raises `AmbiguousSymbol` if in `AMBIGUOUS_FORBIDDEN`
-   - Returns identity if it matches the indexed-force regex (`fx\d+`, `fy\d+`, `F\d+`, `th_F\d+`, `fn\d+`, `fs\d+`, `W_F\d+`)
-   - Raises `UnknownSymbol` otherwise
-3. **Scope binding** — separate from canonicalization but lives in this file: when a `known` key (or goal target) is parsed via `QuantityRef.from_render`, validate that the symbol's scope kind is correct:
-   - `Ek`, `Ug`, `Em`, `vx`, `vy`, `vm`, `vs`, `x`, `y` → state (3 segments after `name`)
-   - `dx`, `dy`, `ds`, `dt`, `ax`, `ay`, `as`, `an_perp`, `fnx`, `fny`, `fns`, `fnn`, `fx_friction`, `fs_friction`, `n`, `w`, `f`, `phi`, `gs`, `gn`, `W_*`, indexed force components → segment (4 segments)
-   - `g` → global
-   - `m`, `mu` → body_constant
+1. **Three disjoint sets**, full content in ARCHITECTURE.md §"Canonicalization policy":
+   - `CANONICAL_SET` — ~36 named quantities including `gs`, `gn` (PR-13e.1 inclined-plane gravity components).
+   - `SAFE_ALIASES` — ~22 entries (Unicode `θ/Θ → th`, `φ/Φ → phi`, `μ → mu`; energy short forms `K → Ek`, `U → Ug`, `E → Em`; Greek work forms `W_βάρους → W_gravity`, `W_τριβής → W_friction`, `W_ολ → W_net`, `W_F_ολ → W_applied`, etc.).
+   - `AMBIGUOUS_FORBIDDEN` — 8 entries (`v`, `v0`, `u`, `a`, `fx`, `fy`, `F`, `W_F`).
+
+2. **`canonicalize(symbol) -> str`** returns:
+   - The symbol itself if in `CANONICAL_SET` (identity).
+   - The mapped symbol if in `SAFE_ALIASES` (silent — no log).
+   - Raises `AmbiguousSymbol` with a `_helpful_message` listing concrete alternatives (e.g. `v` → suggest `vx, vy, vm, vs`).
+   - Returns identity if matches indexed-force regex `^(?:F\d+|f[xysn]\d+|th_F\d+|W_F\d+)$`.
+   - Raises `UnknownSymbol` otherwise.
+
+3. **`build_scoped_quantity(symbol, scope) -> QuantityRef`**: combines `canonicalize` with a scope-binding check. Scope kinds:
+   - **state** (`<sym>|<phase>|b<i>`): `x`, `y`, `vx`, `vy`, `vm`, `vs`, `Ek`, `Ug`, `Em`, `th`.
+   - **segment** (`<sym>|<from>|<to>|b<i>`): `dx`, `dy`, `ds`, `dt`, `ax`, `ay`, `as`, `an_perp`, `fnx`, `fny`, `fns`, `fnn`, `fx_friction`, `fs_friction`, `gs`, `gn`, `phi`, `n`, `w`, `f`, `W_gravity`, `W_friction`, `W_net`, `W_applied`, all indexed forms (`F<i>`, `fx<i>`, `fy<i>`, `fs<i>`, `fn<i>`, `th_F<i>`, `W_F<i>`).
+   - **body_constant** (`<sym>|b<i>`): `m`, `mu`.
+   - **global** (no suffix): `g`.
    Mismatches raise `ScopeMismatch("symbol Ek must be state-scoped, got segment")`.
-4. **`AmbiguousSymbol`** error message includes a suggestion list (`v` → suggest `vx, vy, vm, vs`) so the LLM's Stage 2 retry has actionable feedback.
+
+4. **Module-import-time invariant** `_validate_disjoint_sets()`: runs at import; asserts (a) the three sets are pairwise disjoint, (b) every value in `SAFE_ALIASES` is in `CANONICAL_SET`. Failure raises `InvariantViolation` so drift surfaces immediately on `import`, not on first `canonicalize()` call.
+
+5. **`_AMBIGUOUS_SUGGESTIONS`** map: literal dict from `AMBIGUOUS_FORBIDDEN` entries → list of correct canonical alternatives. Used by `_helpful_message` to give the LLM Stage 2 retry actionable feedback. Entries: `v→[vx,vy,vm,vs]`, `v0/u→[vx,vy,vm]`, `a/a0→[ax,ay,as]`, `fx→[fx1,fx2,...,fnx]`, `fy→[fy1,fy2,...,fny]`, `F→[F1,F2,...]`, `W_F→[W_F1,W_F2,...,W_applied]`.
+
+6. **Strict input handling**: empty string and whitespace-padded inputs raise `UnknownSymbol`. The canonicalizer does NOT auto-strip — pre-cleaning is the caller's (Pydantic validator's) responsibility. This keeps the canonicalizer's behaviour predictable under property-based tests.
+
+7. **No Pydantic plumbing in this PR**. Hooking `canonicalize` / `build_scoped_quantity` into `ParsedExercise.known` field validators is part of PR-15a (prompt + Stage 2 retry). PR-14 ships the canonicalizer as a standalone callable module that downstream PRs can wire in.
 
 **Acceptance criteria**:
-- `tests/ingestion/test_scoped_quantity_builder.py`: every entry in each set behaves correctly. Indexed forces (`fx1`, `W_F100`) accepted. Bare `W_F` raises `AmbiguousSymbol`. `Ek|p0|p1|b1` (segment scope) raises `ScopeMismatch`.
-- All 8 acceptance fixtures' `parsed_exercise.json` `known` keys parse cleanly.
+- All ~50 unit tests pass (~30 canonicalize, ~10 build_scoped_quantity, ~10 indexed-form regex, ~5 disjoint-set invariant, ~5 Greek alias UTF-8 round-trip).
+- 100% line + branch coverage on `scoped_quantity_builder.py` and the new `ScopeMismatch` branch in `exceptions.py`.
+- Module-import-time invariant fires correctly when given a synthetic conflicting set (test with monkeypatch).
+- Bare `W_F` raises `AmbiguousSymbol`; `W_F1` returns identity.
+- `Ek` + segment scope raises `ScopeMismatch`; `W_gravity` + state scope raises `ScopeMismatch`.
+- 1219 existing tests still pass; M2 gate stable at 12/13 + 1 xfail.
+- Architecture invariants pass (the canonicalizer is in physics layer; no path_discovery imports change).
+- Ruff format/check clean.
+- Greek alias UTF-8 round-trip verified for every Unicode key.
 
-**Dep**: PR-05.
+**Dep**: PR-01 (QuantityRef + InvariantViolation), PR-05 (ParsedExercise — though Pydantic hook deferred to PR-15a).
+
+**Out of scope**:
+- Pydantic field validators in `parsed_exercise.py` calling `canonicalize` — PR-15a.
+- Persistence of canonicalization decisions in `corrections.json` — PR-17.
+- AI-driven suggestion engine beyond the static `_AMBIGUOUS_SUGGESTIONS` map.
+- Streamlit UI integration of error messages — PR-22.
 
 ---
 

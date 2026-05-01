@@ -2826,6 +2826,7 @@ CANONICAL_SET = {
     "phi", "th",                           # angles
     "fx_friction", "fs_friction",          # signed friction components
     "fnx", "fny", "fns", "fnn",            # net force per axis
+    "gs", "gn",                            # PR-13e.1: slope-frame gravity components (preloaded)
     # energy / work
     "Ek", "Ug", "Em",
     "W_gravity", "W_friction", "W_net", "W_applied",
@@ -2898,6 +2899,16 @@ def canonicalize(symbol: str) -> str:
 - **Unknown reject**: an unrecognised symbol means either the LLM hallucinated (extraction bug — surface it) or a new physics concept entered the system without being added to the canonical table (codebase bug — fix the table). Silent accept would mask both.
 
 **Aliases live with their canonicals, not with the LLM**: the prompt explicitly trains the LLM toward canonical output (`Ek` not `K`, `W_gravity` not `W_βάρους`). The aliases exist as a **fallback** for cases where the LLM regresses to textbook notation despite the prompt — which happens, especially with smaller models and long CoT chains. Logging is deliberately omitted: a silent alias should not be a debugging signal because it indicates "LLM did the easy thing instead of the canonical thing", which is acceptable behaviour, not a bug.
+
+**Module-import-time invariant** (PR-14): `_validate_disjoint_sets()` asserts at import time that the three sets are pairwise disjoint and that every value in `SAFE_ALIASES` appears in `CANONICAL_SET`. Catches accidental drift if a future contributor adds a symbol in two places (e.g. typo causes `K` to appear in both CANONICAL_SET and SAFE_ALIASES.keys()). Failure raises `InvariantViolation` at import time, surfacing immediately rather than at the first `canonicalize()` call.
+
+**Scope binding API** (PR-14, separate from canonicalize): `build_scoped_quantity(symbol, scope_info) -> QuantityRef` validates that the symbol's scope binding matches the caller-supplied scope, raising `ScopeMismatch` on disagreement. Scope rules:
+- **state** (`<sym>|<phase>|b<i>`): `x`, `y`, `vx`, `vy`, `vm`, `vs`, `Ek`, `Ug`, `Em`, `th`.
+- **segment** (`<sym>|<from>|<to>|b<i>`): `dx`, `dy`, `ds`, `dt`, `ax`, `ay`, `as`, `an_perp`, `fnx`, `fny`, `fns`, `fnn`, `fx_friction`, `fs_friction`, `gs`, `gn`, `phi`, `n`, `w`, `f`, `W_gravity`, `W_friction`, `W_net`, `W_applied`, `W_F<i>`, `F<i>`, `fx<i>`, `fy<i>`, `fs<i>`, `fn<i>`, `th_F<i>`.
+- **body_constant** (`<sym>|b<i>`): `m`, `mu`.
+- **global** (`<sym>`, no suffix): `g`.
+
+`ScopeMismatch` exception names the symbol and the expected vs supplied scope kind, so caller (Pydantic validators in `parsed_exercise.py`, hooked in PR-15a) can return useful Stage 2 error to the LLM retry loop.
 
 **Forbidden-list reclassifications vs the previous draft**:
 - `W_F_ολ` was previously listed as forbidden ("semantic nonsense") but is now mapped to `W_applied`. The new canonical `W_applied` (sum of works of all indexed external forces — see `energy_laws.py`) is precisely what the Greek phrase «ολικό έργο των δυνάμεων F» refers to.

@@ -14,6 +14,10 @@ attach in PR-14 / PR-11 respectively):
                          when LLM emits a symbol in AMBIGUOUS_FORBIDDEN.
   - UnknownSymbol        raised when an LLM-emitted symbol is not in any
                          of CANONICAL_SET / SAFE_ALIASES / AMBIGUOUS_FORBIDDEN.
+  - ScopeMismatch        raised by scoped_quantity_builder.build_scoped_quantity()
+                         when a canonical symbol is paired with the wrong
+                         scope kind (e.g. `Ek` with a segment scope, or
+                         `W_gravity` with a state scope).
   - ConfigurationError   raised by interaction_rules generators when a
                          configuration is out-of-scope for v3.0 (e.g.
                          cross-frame N3 pair).
@@ -45,6 +49,20 @@ class UnknownSymbol(PrototypeV3Error):
 
     Indicates either an LLM hallucination (extraction bug — fix in retry)
     or a missing canonical entry (codebase bug — fix in `quantities.py`).
+    """
+
+
+class ScopeMismatch(PrototypeV3Error):
+    """A canonical symbol was paired with the wrong scope kind.
+
+    Surfaced by `scoped_quantity_builder.build_scoped_quantity()` when the
+    caller-provided scope contradicts the symbol's documented scope binding.
+    Examples:
+      - `Ek` (state-scoped) given a segment scope → ScopeMismatch.
+      - `W_gravity` (segment-scoped) given a state scope → ScopeMismatch.
+      - `phi` (segment-scoped, per-incline-segment) given a state scope.
+      - `g` (global) given a body scope.
+    The error message names the symbol and the expected vs supplied scope.
     """
 
 
