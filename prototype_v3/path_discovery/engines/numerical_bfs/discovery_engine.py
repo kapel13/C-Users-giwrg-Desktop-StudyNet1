@@ -2,21 +2,34 @@
 
 Per ARCHITECTURE.md §"path_discovery/engines/numerical_bfs/" + §RQ-2 +
 §RQ-12 + §"Cycle detection — derivation fingerprint, not state signature"
-+ §"Eager dedup (post-PR-13c)".
++ §"Eager dedup (post-PR-13c)" + §"Goal-relevance pruning (post-PR-13d)".
 
 Algorithm:
+  - **Goal-relevance pruning (PR-13d)**: before BFS, a one-time backward
+    sweep from the goal filters the rule tuple to only those rules whose
+    `produces` is the goal or transitively contributes to producing it.
+    For complex multi-segment fixtures this collapses ~190 rules to
+    ~30–50 per goal and makes most depth-10+ chains tractable.
   - Breadth-first search over the state space of known quantities.
   - Start from the SolverState passed in by the caller.
   - Expand each RuleVariant whose `needs` are all in the current state and
     whose `produces` is NOT already known (avoids loop expansion).
   - Goal check: `state.has(goal)` (primitive QuantityRef membership).
-  - **Eager** derivation-fingerprint dedup: every successor's fingerprint
-    is checked before enqueueing; duplicates are skipped. The visited set
-    is seeded with the empty path's fingerprint at startup.
+  - **Eager** derivation-fingerprint dedup (PR-13c): every successor's
+    fingerprint is checked before enqueueing; duplicates are skipped. The
+    visited set is seeded with the empty path's fingerprint at startup.
   - Limits: `DiscoveryConfig(max_depth=10, max_paths=400, max_total_states=1_000_000)`.
   - Numerical guards: `try/except (ArithmeticError, ValueError)` and
     `is_finite_number(produced_value)` skip the step. Other exception
     types propagate (programmer bug, not numerical degeneracy).
+
+Out-of-tree fallback for residual M2 gap (`projectile_45deg.alpha`,
+chain depth 16+) is **deferred** to a future smart-givens preloading PR.
+That refactor will move regime constants (ax=0, ay=-g for free_flight)
+and phase-event constants (vy=0 at apex, Δy=0 across same_level) from
+BFS-emitted steps into the initial state, dramatically reducing chain
+depth and making forward BFS sufficient. See plan-deviations.md
+"PR-13e — deferred" for context.
 
 PR-13c changes vs v2 (RQ-2 already in PR-03):
   1. **Eager dedup** replaces lazy-on-overflow. The fingerprint set is
@@ -87,6 +100,46 @@ class DiscoveryConfig:
 
 
 # ---------------------------------------------------------------------------
+# Goal-relevance pruning — PR-13d
+# ---------------------------------------------------------------------------
+def _compute_goal_relevant_rules(
+    rules: tuple[RuleVariant, ...],
+    goal: QuantityRef,
+) -> tuple[RuleVariant, ...]:
+    """Backward-chaining sweep: keep only rules transitively producing `goal`.
+
+    Fixed-point iteration: round 0 starts with `relevant_qty = {goal}`. Each
+    round adds every rule whose `produces ∈ relevant_qty` to `relevant_ids`,
+    and adds that rule's `needs` to `relevant_qty`. Converges in ≤ |rules|
+    rounds (each round adds at least one rule until nothing new is found).
+
+    Static — does not consult any initial state. A rule whose `needs` are
+    not yet producible is still kept; the BFS will skip it via its own
+    `state.has_all(needs)` precondition. This preserves orphan-augmented
+    paths the matcher relies on (PR-13c §PathDAG).
+
+    Returns rules in original input order — BFS iteration order is
+    deterministic.
+    """
+    relevant_qty: set[QuantityRef] = {goal}
+    relevant_ids: set[str] = set()
+    while True:
+        added = False
+        for rule in rules:
+            if rule.id in relevant_ids:
+                continue
+            if rule.produces in relevant_qty:
+                relevant_ids.add(rule.id)
+                for need in rule.needs:
+                    if need not in relevant_qty:
+                        relevant_qty.add(need)
+                        added = True
+        if not added:
+            break
+    return tuple(r for r in rules if r.id in relevant_ids)
+
+
+# ---------------------------------------------------------------------------
 # discover_paths — main entry point
 # ---------------------------------------------------------------------------
 def discover_paths(
@@ -105,6 +158,7 @@ def discover_paths(
     structure. See ARCHITECTURE.md §"PathDAG" for the matcher contract.
     """
     cfg = config or DiscoveryConfig()
+    rules = _compute_goal_relevant_rules(rules, goal)  # PR-13d
     queue: deque[tuple[SolverState, tuple[PathStep, ...]]] = deque([(initial_state, ())])
     discovered: list[Path] = []
     visited: set[frozenset[str]] = {frozenset()}  # eager dedup, seeded with empty path

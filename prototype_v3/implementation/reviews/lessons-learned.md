@@ -118,6 +118,43 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [architecture] Events and regime constants belong in givens, not steps (PR-13e deferred → smart-givens)
+
+The residual M2 gap on `projectile_45deg.alpha` is **not a search-algorithm problem** — it's a rule-emission problem. Diagnostic of the one path that forward BFS does eventually find (under loose limits, ~6 min wall time, chain depth 17): the path has 16 contributing steps and 0 orphans. Of those 16, **seven are regime/event constants that no high-school student would write as derivation steps**:
+
+- 4 free-flight constants (`ax = 0` and `ay = -g` for each of two segments) — students state these once as «αφού ελεύθερη πτώση» and never again.
+- 1 apex event constant (`vy = 0` at apex) — student writes «στο μέγιστο ύψος» as a given, not as a step from a constraint rule.
+- 1 same-level event constant (`Δy = 0` across launch→impact) — student writes «επιστρέφει στο έδαφος».
+- 1 trivial composition (`Δy_apex_impact = -h`) — direct algebraic consequence of the previous, not a discrete step.
+
+The BFS treats all 7 as separate firings, each adding a fingerprint and inflating the queue. This roughly doubles the chain depth on multi-segment projectile-style problems and pushes the depth-16 case past forward-BFS reach.
+
+**Lesson**: when forward BFS can't find a path that the rule library mathematically supports, the temptation is to add a fallback algorithm (backward DFS, best-first, A\*). The architecturally cleaner fix is to ask «what is being emitted as a step that should have been a given?». Regime tags and phase events are by their nature **declarative constraints**, not derivation steps — they should live in the initial state, not in the BFS-fired chain. Moving them eliminates the search problem entirely instead of working around it.
+
+This insight aborted the PR-13e backward DFS implementation in its GREEN-tests phase. The smart-givens refactor (sized as a future PR, scope: extend `regime_rule_registry` so tags declare preloaded constants alongside rule families) is now the planned fix. See `pr-details.md` §PR-13e (deferred entry) and `plan-deviations.md` PR-13e for the full reasoning trail.
+
+## 2026-05-01 — [process] A workaround that will be obsoleted by the next PR is worse than honest deferral (PR-13e)
+
+PR-13e was at GREEN-tests phase (14 unit tests passing, integration test failing on cartesian-product explosion) when it became clear that a deeper architectural fix (smart-givens preloading) would close the same gap with strictly better matcher feedback. The choice was: ship a degraded backward-DFS fallback now (single canonical Kahn's linearization, no orphan-augmented variants, ~150 LOC + schema v3 bump that the next PR would obsolete), or ship PR-13d cleanly with the gap clearly documented as deferred.
+
+The deferral was the right call. Reasons:
+1. **Architectural cleanliness**: a fallback that we know we will throw away is dead code on day one.
+2. **Matcher feedback**: `paths_via_fallback=True` paths cap the matcher at 2/4-3/4 feedback dimensions. Smart-givens preserves full 4/4 across all fixtures.
+3. **Git history**: «PR-13e: deferred → PR-15: smart-givens closes it» is one transition. «PR-13e: ship fallback → PR-15: smart-givens → PR-15a: remove fallback module → PR-15b: schema v4 to drop paths_via_fallback» is four transitions of churn.
+4. **Risk**: a half-done backward-DFS module sitting in the codebase invites confusion («is this the canonical fallback or interim?») and bit-rot.
+
+Lesson: when an interim solution is being designed because the «real» fix is too big to do today, sanity-check that the interim is not being pre-obsoleted. If the next PR will replace it, ship the gap as documented xfail and skip the interim. Documenting why we deferred is more valuable than shipping scaffolding.
+
+References: `pr-details.md` §PR-13e (deferred), `plan-deviations.md` PR-13e (full implementation-aborted-at-GREEN narrative).
+
+## 2026-05-01 — [process] Diagnose before designing — confirm rule-library state before scoping new rule families (PR-13d)
+
+Post-PR-13c the M2 gate landed at 10/13 instead of the predicted 12/13. The two failing fixtures (`multi_segment_friction.alpha`, `projectile_45deg.alpha`) were initially relabelled "rule-library gaps" on the assumption that they needed cross-phase composition rules the library didn't have, and the next PR was scoped as new rule modules (`phase_propagation`, `span_aggregation`). Direct inspection of the active rule list — *before any code was written* — showed the cross-phase rules already exist: `kinematics.uniform::vel_end_equals_vel_start` covers the velocity preservation case, and `structural.segment_composition` already emits `dx|launch_0|impact_2 = dx|launch_0|apex_1 + dx|apex_1|impact_2`. Priming the BFS with the goal-producing rule's `needs` confirms the rule fires in 1 step. The actual bottleneck was BFS scalability — depth-14+ chains drowning in irrelevant short-prefix rule subsets — and the right fix is goal-relevance pruning, not new rule families.
+
+Lesson: when a fixture returns "0 paths, no hang", the rule library's reachability claim deserves independent verification before any new rule is designed. A 15-line script that lists `r for r in rules if r.produces == goal` and primes BFS with the rule's needs is enough to distinguish "rule missing" from "rule present but unreachable under current BFS limits". Skipping that step nearly produced redundant code and would have left the real problem unfixed. The user's instinct to «check the rule library first» before approving the new modules saved a wasted PR.
+
+References: pr-details.md §PR-13d, plan-deviations.md PR-13d entry.
+
 ## 2026-05-01 — [process] Document-first design for cross-cutting changes: PathDAG insight surfaced in chat (PR-13c)
 
 The `PathDAG` design — keep all BFS-discovered paths (including orphan-augmented variants) and attach a partial-order DAG with contributing-vs-orphan classification — was not in any pre-existing spec. It emerged from a chat-level review where the user observed: (a) state-level dedup would collapse strategies and break the «every valid student-style path» semantic, (b) but lazy fingerprint dedup hangs on complex fixtures, (c) the resolution is eager fingerprint dedup + per-path DAG so the matcher gets enough information to distinguish redundant vs invalid student steps. The resulting design is a Pareto improvement: no path loss, bounded BFS queue, four-tier pedagogical feedback granularity, and zero implementation cost beyond a `frozenset` allocation per fire.

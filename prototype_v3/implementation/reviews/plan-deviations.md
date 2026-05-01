@@ -137,6 +137,69 @@ Categories:
 **Spec sanction**: implicit (spec said «existing v2 families» but v2 had ones that v3 replaced; v3 spec didn't enumerate the replacements explicitly).
 **Implications / follow-up**: 4 fixtures pass that wouldn't have otherwise (`free_fall_simple`, `inclined_smooth` partly, `multi_goal_simple`'s α and β goals).
 
+## PR-13e — Backward DFS multi-path fallback — DEFERRED
+
+**Status**: design phase reached, implementation phase aborted, replaced by smart-givens preloading PR (PR-15+ or new).
+
+**Original spec**: a goal-driven backward DFS fallback that activates when forward BFS yields zero paths, returning K direct paths (no orphans) via memoized backward chaining. Designed to close `projectile_45deg.alpha` after PR-13d landed at 11/13.
+
+**Why deferred**: a deeper analysis during implementation surfaced that the chain-depth inflation driving the gap is **structural, not algorithmic**. Specifically:
+- The chain to `dx|launch_0|impact_2|b1` is **16 BFS steps** long.
+- **Of those 16, seven are regime/event constants** (`ax = 0` and `ay = -g` in `free_flight` × 2 segments = 4 steps; `vy = 0` at `apex` = 1 step; `Δy = 0` across `same_level` = 1 step; `solve_term_1` aux algebra = 1 step) that a high-school student writes once as auxiliary givens, never as derived steps.
+- Empirical confirmation: forward BFS with `max_depth=20, max_total_states=10M` finds the path in ~6 minutes (chain reached at depth 17). With smart-givens preloading, the chain drops to ~9 actual steps → tractable with default limits.
+- Backward DFS would have shipped degraded matcher feedback (single canonical Kahn's linearization, no orphan-augmented variants) for a case the smart-givens refactor closes with full forward-BFS feedback.
+
+**Design exploration before deferral** (chat-level review): four pure-algorithmic alternatives evaluated and rejected:
+- **Best-first / A\***: breaks PR-13c's exhaustive-enumeration semantic. Heuristics in a generic numerical solver are not admissible.
+- **Bidirectional BFS**: rule library is densely connected → backward direction has equally high branching. Path stitching across the meet point is non-trivial.
+- **Deterministic rule deactivation by family heuristic**: requires hardcoded physics knowledge in the engine. Breaks RQ-2 subject-agnostic invariant.
+- **LLM-guided rule deactivation**: non-deterministic, slow, unsafe.
+- **Multi-path backward DFS fallback**: approved at design level, then aborted (see below).
+
+**Implementation aborted at**: GREEN tests phase. The multi-path backward DFS prototype was written and 14 unit tests passed in milliseconds, but the integration test against the real `projectile_45deg.alpha` fixture hung indefinitely on cartesian-product explosion. Diagnosis: even with `max_paths=1`, intermediate sub-targets (e.g. `dx|launch_0|apex_1`) enumerate astronomical numbers of rule subsets via `itertools.product` over needs' solutions, and the global counter only short-circuits at the goal target. Single-path backward DFS was considered as a degraded fallback but rejected because:
+- It would lock the matcher into degraded feedback (2/4 dimensions) for this case.
+- The smart-givens refactor closes the case with full feedback at no additional matcher cost.
+- Backward DFS code (~150 LOC + tests + schema v3 bump) would all be obsoleted by smart-givens.
+
+**Pre-implementation review (8 design gaps caught and fixed before code)** — preserved here for archival value, since these patterns may recur in other backward-chaining work:
+1. Cap counter scope must be global, not per-call (single mutable counter shared across recursive calls).
+2. Memoization in cycles requires context-aware cache key `(target, frozenset(in_progress))` — context-independent caching loses subsets that depend on ancestor chain.
+3. `_topo_sort_and_execute` needs Kahn's algorithm with sorted-variant_id tie-break for determinism; must reuse the BFS's `_build_kwargs`; numerical failure → drop subset.
+4. Unique-producer post-validation: cycle detection via `in_progress` does not prevent subsets where two rules emit the same `produces`. Filter-after via `_validates_unique_producer`.
+5. Counter increment only on `set.add`-induced new subsets (not iteration count).
+6. Migration cascade v1 → v2 → v3 explicit with standalone migration functions.
+7. `paths_saturated` must NOT be overloaded for fallback cap — separate `fallback_capped` flag.
+8. Matcher contract: `paths_via_fallback=True` PathTrees require DAG topological-sort validation, not strict step-sequence matching (because backward DFS emits one canonical linearization per subset).
+
+**Replacement (smart-givens PR — sized as PR-15+ or a new PR-13f)**: extend `regime_rule_registry` so each regime tag declares **constants to preload** into the segment's initial state (e.g. `free_flight` → `ax = 0, ay = -g`). Extend phase-event handling so each event injects its constraint as a known. Audit and remove redundant rules. Re-run M2 gate; expected: `projectile_45deg.alpha` PASSES with default limits, matcher gets full 4/4 feedback.
+
+**Spec sanction**: deferral approved by user (chat-level review). The architectural argument was: a workaround that we know we will throw away in the next PR is worse than honest deferral. Better to ship PR-13d cleanly with the gap clearly documented than to bolt on temporary scaffolding.
+
+**Implications / follow-up**:
+- M2 gate stays at **11/13 PASS + 2 XFAIL** post-PR-13d (`encounter_simple` and `projectile_45deg.alpha`).
+- PR-13e formal entry in `pr-details.md` is a deferred placeholder pointing to the smart-givens replacement.
+- Rule-library inspection script (used to confirm chain length) preserved in conversation transcript for future smart-givens work.
+- Lessons captured in `lessons-learned.md`: «Events and regime constants belong in givens, not steps» and «A workaround that will be obsoleted by the next PR is worse than honest deferral».
+
+## PR-13d — Goal-relevance pruning (re-diagnosed BFS scalability gap)
+
+**Spec source**: NEW PR — designed in chat-level review with the user after PR-13c's M2 gate landed at 10/13 instead of the predicted 12/13.
+**Initial misdiagnosis**: PR-13c retired the four fixtures previously labelled "BFS path explosion (perf)" with the expectation that eager dedup alone would close them all. Two of the four (`projectile_45deg.{β,γ}`, on top of `two_body_contact_flat.{α,β}`) did flip to PASS, but the other two (`multi_segment_friction.alpha`, `projectile_45deg.alpha`) reclassified to "0 paths returned, no hang". The first PR-14 design proposed adding new rule families (`kinematics.phase_propagation`, `kinematics.span_aggregation`) on the assumption that the rule library lacked cross-phase composition rules.
+**What live inspection of the rule library showed** (this is the deviation): the cross-phase rules already exist. `kinematics.uniform::vel_end_equals_vel_start` already emits `vx|end_2 = vx|transition_1` for `multi_segment_friction.alpha`, and `structural.segment_composition` already emits `dx|launch_0|impact_2 = dx|launch_0|apex_1 + dx|apex_1|impact_2` for `projectile_45deg.alpha`. Priming the BFS with the goal-producing rule's `needs` as the initial state confirms the rules fire and produce the goal in 1 step. The first PR-14 design — adding new rule modules — would have been entirely redundant.
+**Re-diagnosis (root cause)**: BFS scalability. Diagnostic instrumentation showed the BFS exhausting 200K expansions on `projectile_45deg.alpha` while reaching only depth 10 (out of `max_depth=15`), with 350K visited fingerprints and 150K queued — the queue is dominated by *irrelevant* short-prefix rule subsets that consume search budget before depth 11+ can be reached. Eager dedup prevents *re-exploring* a rule subset; it does not prevent *first-exploring* an irrelevant one. Of the ~190 active rules, only ~30–50 transitively contribute to any given goal; the BFS spends most of its budget exploring the other ~150.
+**What the user requested**: (a) confirm the same root cause for `multi_segment_friction.alpha` before scoping the fix (done — same depth-9 ceiling, same queue/visited shape), (b) re-design PR-14 around the actual problem rather than the misdiagnosed one, (c) keep the documentation-first workflow.
+**Design decisions** (chat-level review approved):
+  1. **Backward-chaining goal-relevance pruning**: compute the set of rules whose `produces` is the goal or transitively contributes to producing it; BFS only iterates over this filtered tuple. Fixed-point iteration over the static rule library, `O(R²)` worst case, sub-millisecond on `R ≤ 200`.
+  2. **Static, not state-dependent**: the sweep ignores `initial_state` deliberately. Removing rules whose `needs` are not in the initial state would lose orphan-augmented paths that the matcher relies on (PR-13c §PathDAG semantics).
+  3. **No new DiscoveryConfig field**: pruning is unconditional (correctness-preserving on all reachable goals; on unreachable goals it returns 0 paths faster). Same precedent as eager dedup in PR-13c.
+  4. **Renamed PR**: started as "PR-14" in conversation, renamed to "PR-13d" in the docs phase to keep the original PR-14 (`scoped_quantity_builder.py` — ingestion canonicalization) untouched in the plan. The "d" suffix marks this as the second BFS-engine sibling of PR-13c.
+**Why approved**: user explicitly walked through the diagnostic data (depth 10 vs `max_depth=15`, branching factor analysis) and the correctness invariant for pruning (no false drops because the fixed point is exhaustive over rule chains). The user pushed back on the first PR-14 design as scope creep, asked for confirmation that the same root cause held in `multi_segment_friction`, and approved re-scoping only after the rule-library inspection confirmed that no new rules are needed.
+**Spec sanction**: approved-by-user (chat-level design review, transcript preserved in conversation).
+**Implications / follow-up**:
+  - Implementation: ~30 LOC for `_compute_goal_relevant_rules` plus a one-line wire-in at the top of `discover_paths`. Test file `test_goal_relevance.py` covers correctness, edge cases, and convergence.
+  - M2 gate target post-implementation: 12/13 PASSING (only `encounter_simple` permanent xfail). Runtime expected to drop from 3 minutes (PR-13c) to <30 seconds total.
+  - Lessons captured in `lessons-learned.md` ("Diagnose before designing — confirm the rule library state before scoping new rule families").
+
 ## PR-13c — Eager BFS dedup + PathDAG (design approved before implementation)
 
 **Spec source**: NEW PR — designed in chat-level review with the user. The pre-PR-13c spec assumed lazy dedup (PR-03 carryover from v2) and treated paths as opaque ordered step tuples. PR-13c was added to address two issues simultaneously: BFS path explosion on multi-segment / multi-body fixtures (4 of 13 M2 cases hung) and missing partial-order metadata for the future student-side matcher.

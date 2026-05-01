@@ -866,6 +866,123 @@ prototype_v3/path_discovery/
 
 ---
 
+### PR-13d — Goal-relevance pruning (BFS engine)
+
+**Goal**: close the remaining 2 M2 gate failures (`multi_segment_friction.alpha`, `projectile_45deg.alpha`) by adding a static, correctness-preserving rule-pruning pass before BFS that drops rules unreachable from the goal via backward chaining.
+
+**Motivation**: PR-13c's eager dedup closed the BFS *path-explosion* failure mode (queue accumulating ordering permutations of the same rule subsets). Post-PR-13c the M2 gate runs cleanly to termination on every fixture, but two `alpha` goals — both requiring depth-14+ derivation chains — return 0 paths despite their full input chains being individually reachable. Diagnostic instrumentation in the PR-13d review pass showed: after 200K BFS expansions on `projectile_45deg.alpha`, max depth reached = 10 with 350K visited fingerprints and 150K queued — the BFS is drowning in *irrelevant* short-prefix rule subsets that consume search budget before depth 11+ can be reached.
+
+The fix is structural, not heuristic: a one-time backward sweep from the goal computes the set of *goal-relevant rules* (rules whose `produces` is the goal, or transitively contributes to producing it). The BFS then only iterates over this filtered tuple. For the v3 acceptance fixtures the filtered count drops from ~190 → ~30–50 per goal, which collapses the branching factor at every depth and makes the depth-14+ chains trivially reachable.
+
+The diagnosis was double-checked via direct inspection of the rule library: `kinematics.uniform::vel_end_equals_vel_start` (the velocity-preservation rule that seemed to be missing for `multi_segment_friction.alpha`) and `structural.segment_composition` (the cross-phase displacement aggregation rule for `projectile_45deg.alpha`) both already exist and emit correctly. Priming the BFS with the rule's needs as the initial state confirms the rules fire and produce the goal in 1 step. The blocker is purely BFS scalability.
+
+**Files**:
+```
+prototype_v3/path_discovery/engines/numerical_bfs/
+├── discovery_engine.py            (extend: add _compute_goal_relevant_rules; call
+│                                   it once at entry of discover_paths to filter
+│                                   `rules` before the BFS loop)
+└── goal_relevance.py              (NEW — extract _compute_goal_relevant_rules
+                                    if it grows past ~30 LOC; otherwise inline)
+prototype_v3/tests/path_discovery/
+└── test_goal_relevance.py         (NEW)
+prototype_v3/tests/physics/
+└── test_acceptance_fixtures.py    (shrink _KNOWN_M2_GAPS to encounter_simple only)
+```
+
+**ARCHITECTURE.md anchors**:
+- §"path_discovery/engines/numerical_bfs/" — Algorithm preamble updated to enumerate the two-stage pipeline (pruning, then eager-dedup BFS).
+- §"Goal-relevance pruning (post-PR-13d)" — NEW section, full algorithm + correctness invariant + performance analysis.
+- §"DiscoveryConfig" — note that pruning adds no new config field (always-on, like eager dedup).
+
+**Key implementation notes**:
+1. **Algorithm** (canonical form, copied from ARCHITECTURE.md):
+   ```python
+   def _compute_goal_relevant_rules(
+       rules: tuple[RuleVariant, ...], goal: QuantityRef
+   ) -> tuple[RuleVariant, ...]:
+       relevant_qty: set[QuantityRef] = {goal}
+       relevant_ids: set[str] = set()
+       while True:
+           added = False
+           for rule in rules:
+               if rule.id in relevant_ids:
+                   continue
+               if rule.produces in relevant_qty:
+                   relevant_ids.add(rule.id)
+                   for need in rule.needs:
+                       if need not in relevant_qty:
+                           relevant_qty.add(need)
+                           added = True
+           if not added:
+               break
+       return tuple(r for r in rules if r.id in relevant_ids)
+   ```
+2. **Wire site**: at the very top of `discover_paths`, after `cfg = config or DiscoveryConfig()`:
+   ```python
+   rules = _compute_goal_relevant_rules(rules, goal)
+   ```
+   The rest of the BFS is unchanged.
+3. **Static, not state-dependent**: the sweep ignores `initial_state` deliberately. A rule whose `needs` are not in the initial state but might be produced later by another goal-relevant rule is still kept. This preserves orphan-augmented paths (PR-13c §PathDAG semantics): the matcher needs to see paths that include valid intermediate algebra not on the goal-bound chain.
+4. **Goal already in initial state**: if `goal in initial_state`, the BFS short-circuits at the first pop and returns a single empty path. Pruning yields an empty tuple in that case (no producer of `goal` is needed); BFS pops the empty path, sees `state.has(goal)` is True, accepts it, the queue empties, and returns `PathTree(paths=(empty_path,), paths_saturated=False)`. Behavior unchanged from PR-13c.
+5. **Performance**: backward sweep is `O(R²)` worst case. For `R ≤ 200` and convergence in ≤8 rounds (measured on v3 acceptance fixtures), this is sub-millisecond. Runs once per goal.
+6. **Subject-agnostic invariant**: pruning operates entirely on `RuleVariant` and `QuantityRef`, both shared-kernel types. CI-enforced by the existing `test_import_graph.py` Guard 1 — no new code path to verify.
+
+**Acceptance criteria**:
+- All 1148 existing unit tests pass post-implementation. No test changes expected outside `test_acceptance_fixtures.py`.
+- **M2 gate**: 12/13 acceptance fixture cases PASS (was 10/13 post-PR-13c). The two reclassified failures (`multi_segment_friction.alpha`, `projectile_45deg.alpha`) flip to PASS. `encounter_simple.alpha` remains a permanent xfail (out-of-scope v3.0 — 2-unknown simultaneous system).
+- M2 gate runtime drops substantially. PR-13c clocked 3 minutes for 13 cases (most of which spent BFS time on goal-irrelevant rule subsets up to queue exhaustion); PR-13d expected sub-30-second total.
+- New unit tests in `test_goal_relevance.py`:
+  - Linear chain: backward sweep from goal yields all chained producers in order.
+  - Branching: rule with two consumers — both retained if either consumer is goal-relevant.
+  - Fan-in: rule whose `needs` include multiple unrelated quantities — only the relevant `needs` propagate.
+  - Disconnected rules: rules emitting quantities that never appear in any goal-relevant chain are dropped.
+  - Goal already in initial state: pruning returns empty tuple.
+  - Goal unreachable: pruning returns empty tuple (no producer of `goal` exists).
+  - No false pruning: every rule on a hand-constructed goal-bound chain is retained.
+  - Convergence: fixed-point terminates within `R+1` iterations on a worst-case rule library.
+- 100% coverage on the new code (whether inlined in `discovery_engine.py` or extracted to `goal_relevance.py`).
+- Architecture invariants green (`test_import_graph.py`, `test_trig_imports.py` unchanged).
+- `_KNOWN_M2_GAPS` shrinks to `{("encounter_simple", "alpha")}` only.
+
+**Dep**: PR-03 (BFS engine), PR-13c (eager dedup — composes orthogonally with pruning; both must be present for the v3 acceptance fixtures to pass).
+
+**Out of scope**:
+- Heuristic search (A*, best-first). Goal-relevance pruning is exhaustive and correctness-preserving; no heuristic is needed for the current fixtures.
+- State-dependent pruning (drop rules whose `needs` include a quantity that's neither in the initial state nor produced by any kept rule). Tempting but unsafe — would lose orphan-augmented paths the matcher relies on.
+- Bidirectional BFS / iterative deepening. May become relevant if M3+ fixtures expose deeper chains; revisit then.
+- `encounter_simple` solving — still requires symbolic algebra, deferred to v3.x.
+
+---
+
+### PR-13e — Backward DFS fallback (BFS engine) — DEFERRED, REPLACED BY SMART-GIVENS PR
+
+**Status**: deferred and superseded.
+
+**Original goal**: close the residual M2 gap (`projectile_45deg.alpha`) by adding a goal-driven backward DFS fallback that activates when forward BFS yields zero paths.
+
+**Why deferred**: a deeper analysis during the implementation phase identified that the chain-depth inflation driving the gap is **structural, not algorithmic**. Specifically, regime constants (`ax = 0`, `ay = -g` in `free_flight`) and phase-event constants (`vy = 0` at `apex`, `Δy = 0` across `same_level`) are currently emitted as BFS-fired steps rather than preloaded into the initial state of each segment. A high-school student writes the solution by stating these once as auxiliary givens; the BFS treats them as ~6–8 separate steps per goal, roughly doubling the chain depth. For `projectile_45deg.alpha` (chain depth 16+) this pushes the search past forward-BFS reach.
+
+The backward-DFS fallback was prototyped and reviewed (8-rule pre-implementation pass), but rejected because it would have shipped degraded matcher feedback (single canonical Kahn's linearization, no orphan-augmented variants) for a case the smart-givens refactor (see below) closes with full feedback. Shipping fallback would have required ~150 LOC of code + tests + schema v3 bump that would all be obsoleted by the smart-givens PR.
+
+**Replacement**: smart-givens preloading PR (PR-15+ or new). Scope:
+1. Extend `regime_rule_registry` so each regime tag declares **constants** to preload into the segment's initial state (e.g. `free_flight` → `ax = 0`, `ay = -g`).
+2. Extend phase-event handling so each event injects its constraint as a known (e.g. `apex` → `vy = 0` at that phase; `same_level` → `Δy = 0` across the span).
+3. Audit the current rule library for emitted-step rules that are now redundant because their `produces` is preloaded; remove the redundant emissions.
+4. Re-run M2 gate; verify `projectile_45deg.alpha` PASSES via forward BFS with default limits.
+5. Verify all currently-passing fixtures still pass (regression).
+
+**Key references for future work**:
+- Diagnostic data: `projectile_45deg.alpha` chain has 16 BFS steps, of which **7** are regime/event constants that a student would not write (see `lessons-learned.md` "Events and regime constants belong in givens, not steps").
+- Empirical confirmation: forward BFS with `max_depth=20, max_total_states=10M` finds the path in 6 minutes (chain reached at depth 17). With smart-givens preloading, expected chain depth drops to ~9–10 → tractable with default limits.
+- Architectural guard: `regime_rule_registry` already maps tags → rule families; extending it to also map tags → preloaded constants is the natural extension. Subject-agnostic invariant remains intact (the BFS engine still consumes only `RuleVariant` and `QuantityRef`).
+
+**Out of scope of THIS deferred PR**:
+- Backward DFS, best-first, A\*, bidirectional BFS, iterative deepening — all explored and rejected during the design review pass; see `plan-deviations.md` "PR-13e — deferred" for the full evaluation.
+- Encounter solving (`encounter_simple`) — orthogonal, requires symbolic algebra, deferred to v3.x.
+
+---
+
 ### PR-14 — `physics/ingestion/engine/scoped_quantity_builder.py` — three-tier canonicalization
 
 **Goal**: ship the `CANONICAL_SET / SAFE_ALIASES / AMBIGUOUS_FORBIDDEN` policy, the indexed-force regex matcher, and the scope binding for energy/work canonical symbols.

@@ -359,7 +359,17 @@ BFS solver. Imports `RuleVariant` and `SolverState` from `shared_kernel`. **No p
 
 #### Algorithm
 
-Deque-based BFS, **eager** derivation-fingerprint dedup (post PR-13c), `try/except (ArithmeticError, ValueError)` numerical guards, `is_finite_number(produced_value)` finiteness check. Each successor state's path is fingerprinted (frozenset of variant_ids) before enqueueing — duplicates are skipped. The fingerprint set is seeded with the empty path's fingerprint at startup and grows monotonically. v2's «lazy dedup-when-queue-overflows» policy is dropped; eager dedup is `O(1)` per fire, bounds the queue to one entry per unique rule subset, and removes the path-explosion mode that hung complex acceptance fixtures.
+Deque-based BFS with **two correctness-preserving optimizations** (PR-13c, PR-13d):
+
+1. **Goal-relevance pruning (PR-13d)** — before the BFS loop starts, a one-time backward sweep from the goal computes the set of *goal-relevant rules*: rules whose `produces` is the goal, or transitively contributes to producing it. The BFS then only iterates over this filtered tuple. For complex multi-segment acceptance fixtures the active rule count drops from ~190 to ~30–50, collapsing the branching factor at every depth.
+
+2. **Eager derivation-fingerprint dedup (PR-13c)** — each successor state's path is fingerprinted (frozenset of variant_ids) before enqueueing; duplicates are skipped. The fingerprint set is seeded with the empty path's fingerprint at startup and grows monotonically.
+
+Both run on top of the standard guards: `try/except (ArithmeticError, ValueError)` numerical safety, `is_finite_number(produced_value)` finiteness check, and the per-rule `state.has_all(needs)` precondition.
+
+v2's «lazy dedup-when-queue-overflows» policy is dropped; eager dedup is `O(1)` per fire and bounds the queue to one entry per unique rule subset. Goal-relevance pruning is the structural complement — eager dedup prevents *redundant* exploration of equivalent fingerprints, while goal-relevance pruning prevents *irrelevant* exploration of rule subsets that cannot reach the goal regardless of ordering. Together they make depth-10..14 chains tractable for the v3 acceptance fixtures (`free_fall_simple`, `multi_segment_friction.alpha`, `projectile_45deg.{β,γ}`, `two_body_contact_flat.{α,β}`, etc.).
+
+**Residual M2 gap — `projectile_45deg.alpha`** (βεληνεκές, chain depth 16+) is **out-of-tree-deferred**, not handled in the engine. The architecturally-correct fix is structural: **move regime constants and phase-event constants out of BFS steps and into the initial state of each segment**. Currently the engine treats facts like «in `free_flight` regime, `ax = 0`» and «at the `apex` event, `vy = 0`» as BFS-fired steps (one-rule-per-fact), even though a high-school student writes the solution by stating these once as auxiliary givens and never derives them as steps. This inflation roughly doubles the chain depth on multi-segment projectile-style problems and drives the depth-16 case past forward-BFS reach. The fix is a smart-givens preloading PR scoped against `regime_rule_registry` + `parsed_exercise` ingestion, not a BFS-engine fallback. A backward-DFS fallback was prototyped during PR-13e design review and rejected because smart-givens supersedes it entirely — fallback would have shipped degraded matcher feedback (single canonical linearization, no orphan-augmented variants) for a case the smart-givens refactor solves with full feedback. See `implementation/plan-deviations.md` "PR-13e — deferred" and `implementation/lessons-learned.md` "Events and regime constants belong in givens, not steps" for the full reasoning trail.
 
 #### v3 changes (vs v2 reference)
 
@@ -436,6 +446,43 @@ This guarantees the queue contains at most one entry per unique rule subset — 
 
 **Why eager (vs v2's lazy)**: v2's lazy mode (activate-on-overflow) was sized for ≤80 path goals. v3's complex multi-segment acceptance fixtures (`multi_segment_friction`, `projectile_45deg`) generate exponentially-many ordering permutations of the same rule sets, which exceed any reasonable queue threshold before the dedup activates — by then the queue has millions of entries that must still drain. Eager dedup is `O(1)` extra work per fire and removes that failure mode entirely. Path semantics are unchanged: every distinct rule subset reaching the goal is still discovered exactly once. Only marginal performance is given up on trivial exercises (microseconds of fingerprint computation), which is dominated by anything else the engine does.
 
+#### Goal-relevance pruning (post-PR-13d)
+
+Before the BFS loop, a one-time backward sweep from the goal filters the rule tuple to the **goal-relevant subset**: rules whose `produces` is the goal, plus rules whose `produces` is transitively needed by some goal-relevant rule. Implemented as a fixed-point iteration over the static rule library (each rule contributes its `needs` to the relevant-quantity set whenever its `produces` becomes relevant):
+
+```python
+def _compute_goal_relevant_rules(
+    rules: tuple[RuleVariant, ...], goal: QuantityRef
+) -> tuple[RuleVariant, ...]:
+    """Backward sweep — keep only rules transitively contributing to `goal`."""
+    relevant_qty: set[QuantityRef] = {goal}
+    relevant_ids: set[str] = set()
+    while True:
+        added = False
+        for rule in rules:
+            if rule.id in relevant_ids:
+                continue
+            if rule.produces in relevant_qty:
+                relevant_ids.add(rule.id)
+                for need in rule.needs:
+                    if need not in relevant_qty:
+                        relevant_qty.add(need)
+                        added = True
+        if not added:
+            break
+    return tuple(r for r in rules if r.id in relevant_ids)
+```
+
+**Correctness invariant** (no false pruning): a rule is dropped only when neither it nor any of its `produces`-consumers can reach the goal. Equivalently: every rule whose firing could appear on some goal-bound path is retained. Proof sketch — by induction on the iteration count of the fixed point: round 0 keeps all direct producers of `goal`; round `k+1` keeps every producer of a quantity needed by a round-`k` rule. Since rule chains have finite depth (bounded by the rule count), the iteration converges in `O(R)` rounds, and any rule on any goal-bound chain has been added by then. Path multiplicity, ordering, and dedup semantics are unaffected — the BFS explores fewer rule subsets but the same set of *reachable* rule subsets relative to the goal.
+
+**Static, not state-dependent**: pruning ignores the initial state. A rule whose `needs` are not in the initial state but might be produced later is still kept. (Removing such rules would lose orphan-augmented paths the matcher uses for «redundant valid step» feedback — see §"PathDAG".)
+
+**Why structural pruning is necessary on top of eager dedup**: eager dedup prevents *re-exploring* a rule subset, but it does not prevent *first-exploring* an irrelevant rule subset. Without pruning, a complex fixture with ~190 rules generates a tree of fingerprints whose breadth at depth `d` is bounded by `C(190, d)` — for `d=10` this is `~10^15` candidate subsets even after `state.has_all(needs)` filtering keeps only a polynomial fraction. The diagnostic in PR-13d review showed BFS exhausting 200K expansions while reaching only depth 9–10, with 275K–475K queue/visited entries — almost all on rule subsets that cannot reach the goal regardless of how they extend. Pruning eliminates those subsets at their root.
+
+**Performance**: backward sweep is `O(R²)` worst case (each fixed-point round scans all `R` rules; convergence in ≤`R` rounds). For the v3 acceptance fixtures (`R ≤ 200`, convergence in ≤8 rounds), this is sub-millisecond — invisible compared to the BFS itself. The pruning runs **once per goal**, not per BFS step.
+
+**Subject-agnostic invariant preserved**: the pruning logic operates entirely on `RuleVariant` and `QuantityRef`, both shared-kernel types. No physics imports are introduced.
+
 #### `DiscoveryConfig`
 
 Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
@@ -444,10 +491,13 @@ Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 400      # raised from v2's 80 in PR-13b for multi-body coupling
+    max_paths: int = 400              # raised from v2's 80 in PR-13b for multi-body coupling
+    max_total_states: int = 1_000_000 # PR-13c: adversarial-input safety cap on visited
 ```
 
-`max_queue_size` is **dropped** in PR-13c (was the lazy-dedup activation threshold). With eager dedup the queue size is naturally bounded; no separate threshold is needed.
+`max_queue_size` was **dropped** in PR-13c (was the lazy-dedup activation threshold). With eager dedup the queue size is naturally bounded; no separate threshold is needed. `max_total_states` is the visited-set safety cap for adversarial inputs and should never trigger in production.
+
+PR-13d adds **no new config field**: goal-relevance pruning is unconditional (correctness-preserving and pure win on reachable-goal scenarios; on unreachable goals it returns 0 paths faster). Eager dedup followed the same pattern in PR-13c.
 
 #### `PathStep` / `Path` / `PathTree` — `path_discovery/domain/`
 
@@ -488,11 +538,11 @@ class Path:
 @dataclass(frozen=True)
 class PathTree:
     paths: tuple[Path, ...] = field(default_factory=tuple)
-    paths_saturated: bool = False                         # PR-02: True if max_paths hit and queue non-empty
+    paths_saturated: bool = False                         # PR-02: True if max_paths hit and BFS queue non-empty
     # PR-13c: `dedup_activated` field DROPPED — eager dedup is unconditional now.
 ```
 
-**`paths_saturated` semantics**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit (i.e. there were more candidate paths to explore but the cap stopped enumeration). Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested. The matcher uses this to decide whether "this student step does not appear in the path tree" is a real negative or a possible truncation.
+**`paths_saturated` semantics**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit (i.e. there were more candidate paths to explore but the cap stopped enumeration). Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested.
 
 `PathStep` propagation rules:
 - `tags`: copied verbatim from `RuleVariant.tags` — no transformation, no filtering. v3.0 always produces `tags=()`. Unconditional so future tagged rules flow through without engine changes.
@@ -717,7 +767,6 @@ def load_path_trees(blob: dict, rule_library: tuple[RuleVariant, ...]) -> dict[s
         )
         trees[goal_id] = PathTree(
             paths=paths,
-            dedup_activated=tree_blob.get("dedup_activated", False),
             paths_saturated=tree_blob.get("paths_saturated", False),
         )
     return trees

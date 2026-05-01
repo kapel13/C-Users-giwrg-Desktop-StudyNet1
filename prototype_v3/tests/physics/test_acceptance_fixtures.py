@@ -64,34 +64,33 @@ def _all_goal_cases() -> list[tuple[str, str]]:
     return cases
 
 
-# M2 gate gaps (final, post-PR-13c):
+# M2 gate gaps (post-PR-13d):
 #
 # `encounter_simple` is **out-of-scope for v3.0** — solving requires
 # simultaneous-equation reasoning (y_A(t) = y_B(t) → t), which the
 # forward-propagation BFS cannot perform without dedicated encounter rules.
 # Documented in plan-deviations PR-13.
 #
-# PR-13c (eager dedup) closed the BFS-path-explosion HANGS that previously
-# affected `multi_segment_friction` and `projectile_45deg.{α,β,γ}`.
-# `projectile_45deg.{β,γ}` and `two_body_contact_flat.{α,β}` now PASS;
-# the remaining `*.alpha` failures are **rule-library gaps**, not BFS perf:
+# `projectile_45deg.alpha` (βεληνεκές) is **deferred to a future smart-givens
+# preloading PR**. Diagnostic in PR-13e review confirmed that the rule chain
+# is 16+ steps long because every regime constant (ax=0, ay=-g) and every
+# phase-event constant (vy=0 at apex, Δy=0 across same_level) is currently
+# emitted as a BFS step rather than preloaded into the initial state. Forward
+# BFS with default limits exhausts the search space at max_depth=15 before
+# reaching the goal. The architecturally-correct fix is to move regime/event
+# constants from steps to givens (matches how a high-school student writes
+# the solution: "αφού ελεύθερη πτώση, ay=-g" stated once, not derived). This
+# refactor is non-trivial (touches regime_rule_registry + parsed_exercise
+# schema) and is sized as its own PR; backward-DFS fallback was considered
+# as an interim solution but rejected because smart-givens supersedes it
+# entirely. See plan-deviations.md "PR-13e — deferred" + lessons-learned.md
+# "Events and regime constants belong in givens, not steps".
 #
-#   - `multi_segment_friction.alpha` (vx|end_2|b1) needs a cross-phase
-#     uniform-velocity preservation rule for the no-friction segment 2
-#     (vx|end_2 = vx|transition_1). The current rule library has no
-#     "phase-to-phase velocity propagation under no_friction" emitter.
-#
-#   - `projectile_45deg.alpha` (dx|launch_0|impact_2|b1) needs cross-phase
-#     additive composition: dx|launch_0|impact_2 = dx|launch_0|apex_1 +
-#     dx|apex_1|impact_2. The library emits within-segment displacement
-#     but not multi-segment span aggregation.
-#
-# Both are tracked as PR-14 follow-up (new rule-family designs, not BFS
-# work). PR-13c's scope ends at eager dedup + PathDAG.
+# Closed by PR-13c (eager dedup): `projectile_45deg.{β,γ}`, `two_body_contact_flat.{α,β}`.
+# Closed by PR-13d (goal-relevance pruning): `multi_segment_friction.alpha`.
 _KNOWN_M2_GAPS: set[tuple[str, str]] = {
     ("encounter_simple", "alpha"),  # 2-unknown system — out of scope v3.0
-    ("multi_segment_friction", "alpha"),  # PR-14: cross-phase velocity preservation
-    ("projectile_45deg", "alpha"),  # PR-14: cross-phase displacement composition
+    ("projectile_45deg", "alpha"),  # depth-16 chain — deferred to smart-givens PR
 }
 
 
@@ -101,9 +100,8 @@ def test_acceptance_fixture_bfs_finds_path(fixture_id: str, goal_id: str) -> Non
 
     Remaining gaps in `_KNOWN_M2_GAPS`:
       - `encounter_simple.alpha`: out-of-scope v3.0 (simultaneous equations).
-      - `multi_segment_friction.alpha` and `projectile_45deg.alpha`: rule-
-        library gaps (cross-phase velocity / displacement composition).
-        Tracked for PR-14 — orthogonal to PR-13c's BFS-engine scope.
+      - `projectile_45deg.alpha`: depth-16 chain — deferred to smart-givens
+        preloading PR (regime/event constants → initial state, not steps).
     """
     if (fixture_id, goal_id) in _KNOWN_M2_GAPS:
         pytest.xfail(f"Known M2 gap: {fixture_id}/{goal_id} — see _KNOWN_M2_GAPS comment.")
