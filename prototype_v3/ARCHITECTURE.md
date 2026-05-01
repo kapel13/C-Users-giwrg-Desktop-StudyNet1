@@ -522,15 +522,27 @@ def _build_initial_state(exercise: ParsedExercise) -> SolverState:
     # Regime constants — per body × per segment × per regime tag.
     for body_timeline in exercise.body_timelines:
         for segment_regime in body_timeline.segment_regimes:
+            seg_ctx = _SegmentContext(
+                from_phase=segment_regime.from_phase,
+                to_phase=segment_regime.to_phase,
+                body=body_timeline.body,
+            )
             for tag in segment_regime.tags:
                 effect = TAG_RULE_EFFECTS.get(tag)
                 if effect is None or not effect.preloaded_constants:
                     continue
-                for const_name, spec in effect.preloaded_constants.items():
+                # `preloaded_constants` is a tuple of (name, ConstantSpec)
+                # pairs (kept tuple, not dict, so TagRuleEffect stays hashable).
+                for const_name, spec in effect.preloaded_constants:
                     ref = _build_segment_quantity_ref(
                         const_name, segment_regime, body_timeline.body
                     )
-                    value = _resolve_constant_value(spec, exercise.known)
+                    # PR-13e.1: pass segment context so level-Β evaluator can
+                    # resolve segment-scoped symbols like `phi` correctly via
+                    # `phi|<from>|<to>|b<body>` fallback.
+                    value = _resolve_constant_value(
+                        spec, exercise.known, segment=seg_ctx
+                    )
                     implied[ref] = value
 
     # Phase-event constants — per body × per phase event.

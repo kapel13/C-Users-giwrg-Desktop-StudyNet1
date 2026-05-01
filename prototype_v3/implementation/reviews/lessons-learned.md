@@ -118,6 +118,16 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-02 — [architecture] Build the contract before the implementation: matcher is post-v3.0 (M2 closure)
+
+The four BFS-engine PRs that closed M2 (PR-13c eager dedup + PathDAG, PR-13d goal-relevance pruning, PR-13e smart-givens, PR-13e.1 inclined-plane) all targeted **matcher readiness** rather than matcher implementation. The matcher itself is explicitly out-of-scope for v3.0 per `implementation-plan.md` §7. Confusion almost crept in mid-cycle when the «next big feature» framing made it sound like the matcher should ship next; in fact every PathTree shape decision (orphan rules, contributing rules, partial-order dependencies, explicit-vs-implied input split) was already a pure contract decision — implementing the matcher in v3.0 would only have meant building a consumer for a contract that's perfectly serviceable as a future v3.x deliverable.
+
+The pattern: when a feature splits cleanly into «producer» (path discovery, matcher contract) and «consumer» (matcher implementation), shipping just the producer + frozen contract first is more maintainable than shipping both at once. The contract becomes the test target — every PathTree gets validated against the four-tier feedback table even though no live matcher is verifying it. The matcher PR (v3.x) will then have a substantial empirical baseline of paths to test against.
+
+Lesson: re-check scope every time you describe «what's next». If the original plan documented something as out-of-scope and you find yourself drafting an implementation review template for it, stop and re-confirm scope. The cost of a 2-minute scope check is much smaller than the cost of half-built code that has to be partially rolled back.
+
+References: `implementation-plan.md` §7 (out-of-scope list), §"Matcher status — explicitly post-v3.0"; `ARCHITECTURE.md` §"Four-tier matcher feedback contract"; `pr-details.md` §PR-13c (matcher contract introduced) + §PR-13e (contract extended with explicit/implied split).
+
 ## 2026-05-01 — [architecture] Events and regime constants belong in givens, not steps (PR-13e deferred → smart-givens)
 
 The residual M2 gap on `projectile_45deg.alpha` is **not a search-algorithm problem** — it's a rule-emission problem. Diagnostic of the one path that forward BFS does eventually find (under loose limits, ~6 min wall time, chain depth 17): the path has 16 contributing steps and 0 orphans. Of those 16, **seven are regime/event constants that no high-school student would write as derivation steps**:

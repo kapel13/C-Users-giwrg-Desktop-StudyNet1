@@ -132,6 +132,59 @@ class TestExpressionEvaluator:
         with pytest.raises(InvariantViolation):
             _resolve_constant_value(spec, {"g": 10.0})
 
+    # G1: parens (audit gap from PR-13e.1)
+    def test_parens_around_symbol(self) -> None:
+        spec = ConstantSpec(expression="(g)")
+        assert _resolve_constant_value(spec, {"g": 10.0}) == 10.0
+
+    def test_parens_around_product(self) -> None:
+        spec = ConstantSpec(expression="(g*m)")
+        assert _resolve_constant_value(spec, {"g": 10.0, "m": 2.0}) == 20.0
+
+    def test_parens_nested(self) -> None:
+        spec = ConstantSpec(expression="((g))")
+        assert _resolve_constant_value(spec, {"g": 10.0}) == 10.0
+
+    def test_parens_then_multiply(self) -> None:
+        spec = ConstantSpec(expression="(g*m)*2")
+        assert _resolve_constant_value(spec, {"g": 10.0, "m": 2.0}) == 40.0
+
+    def test_double_negation_via_parens(self) -> None:
+        # `-(-g)` is the only way to express double-negation in level-Β.
+        spec = ConstantSpec(expression="-(-g)")
+        assert _resolve_constant_value(spec, {"g": 10.0}) == 10.0
+
+    # G2: trailing input + miscellaneous malformed expressions
+    def test_trailing_token_raises(self) -> None:
+        # "g extra" → tokenizer strips space → "gextra" → unknown symbol
+        # (current behaviour). The exact phrasing of the error is brittle
+        # but the assertion that it raises is solid.
+        spec = ConstantSpec(expression="g extra")
+        with pytest.raises(InvariantViolation):
+            _resolve_constant_value(spec, {"g": 10.0})
+
+    def test_trailing_operator_raises(self) -> None:
+        spec = ConstantSpec(expression="g*")
+        with pytest.raises(InvariantViolation):
+            _resolve_constant_value(spec, {"g": 10.0})
+
+    def test_empty_parens_raises(self) -> None:
+        spec = ConstantSpec(expression="()")
+        with pytest.raises(InvariantViolation):
+            _resolve_constant_value(spec, {})
+
+    def test_starts_with_operator_raises(self) -> None:
+        spec = ConstantSpec(expression="*g")
+        with pytest.raises(InvariantViolation):
+            _resolve_constant_value(spec, {"g": 10.0})
+
+    def test_double_negation_without_parens_raises(self) -> None:
+        # `--g` is intentionally NOT supported (level-Β grammar is unary applies
+        # to factor, not term). Use `-(-g)` if you really need double-negation.
+        spec = ConstantSpec(expression="--g")
+        with pytest.raises(InvariantViolation):
+            _resolve_constant_value(spec, {"g": 10.0})
+
 
 # ----------------------------------------------------------------------
 # Regime constants — free_flight
@@ -435,6 +488,27 @@ class TestEdgeCases:
         assert preloaded[_ref("ax", phase="start_0", end_phase="end_1", body=1)] == 0.0
         # ay = -g (from free_flight only)
         assert preloaded[_ref("ay", phase="start_0", end_phase="end_1", body=1)] == -10.0
+
+    # G3: same_level on first phase (audit gap from PR-13e)
+    def test_same_level_on_first_phase_yields_no_constraint(self) -> None:
+        # If `same_level` event is on the body's first phase, the span
+        # `first → first` is degenerate. Preloader returns no constraint
+        # (the `_build_phase_event_ref` function returns None for this case).
+        timeline = BodyTimeline(
+            body=1,
+            phases=["start_0", "end_1"],
+            phase_events={"start_0": "same_level"},
+            segment_regimes=[
+                SegmentRegime(
+                    from_phase="start_0",
+                    to_phase="end_1",
+                    tags=["constant_acceleration"],
+                ),
+            ],
+        )
+        ex = _make_exercise([timeline])
+        preloaded = preload_constants(ex)
+        assert preloaded == {}
 
     def test_phase_event_without_preloaded_constant_is_skipped(self) -> None:
         # `ground_impact` is a valid phase event in v3 but has no entry in

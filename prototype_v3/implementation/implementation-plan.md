@@ -64,11 +64,18 @@ The job is to fill the v3 skeleton with real code that satisfies the architectur
 
 The work splits into **7 phases / 31 v3.0 PRs** (PR-00 + PR-01..PR-04 + PR-04b + PR-05..PR-13 + PR-13b + PR-13c + PR-13d + PR-13e + PR-14 + PR-15a + PR-15b + PR-16..PR-25a; PR-13 retrofit-extended with PR-13b/c/d/e during the M2 acceptance push, PR-15 split for risk distribution, PR-25 split into 25a structural skeleton in v3.0 + 25b deferred to v3.x as recognizer/matcher prerequisite). Each PR is independently reviewable and ships with green CI.
 
-**Current status (post-PR-13e, M2 acceptance closed)**:
-- Phases 0–2 complete, Phase 3 partial (PR-13 + PR-13b/c/d/e shipped; PR-14..PR-17 pending).
+**Current status (post-PR-13e.1, M2 acceptance closed)**:
+- Phases 0–2 complete, Phase 3 partial (PR-13 + PR-13b/c/d/e/e.1 shipped; PR-14..PR-17 pending).
 - M2 acceptance gate at **12 PASS / 1 XFAIL** (the single XFAIL `encounter_simple.alpha` is permanent OOS v3.0 — simultaneous-equation system).
-- 1195 unit tests + 12 acceptance + 1 documented xfail; all 5 architecture invariants green; ruff format clean.
-- Next active work: PR-14 (`scoped_quantity_builder.py`) per original plan, plus optional PR-13e.1 (inclined-plane preloading) as smart-givens follow-up.
+- 1206 unit tests + 12 acceptance + 1 documented xfail; all 5 architecture invariants green; ruff format clean.
+- Next active work: **PR-14** (`scoped_quantity_builder.py`) per original plan.
+
+**Matcher status — explicitly post-v3.0** (per §"What is explicitly out of scope for v3.0"):
+The student-side matcher (Layer 4-5) consumes `PathTree` + student step sequence and emits four-tier feedback (correct / redundant_step / ordering_error / invalid_step). v3.0 ships the **matcher contract** but **NOT** the matcher implementation:
+- The contract is fully specified: `PathDAG` (PR-13c) + `explicit_inputs/implied_inputs` split (PR-13e) + `paths_saturated` truncation flag + four-tier feedback table (ARCHITECTURE.md §"Four-tier matcher feedback contract").
+- Every `Path` produced by `discover_paths` is matcher-ready: `path.dag.contributing_rules`, `path.dag.orphan_rules`, `path.dag.dependencies`, `path.dag.explicit_inputs`, `path.dag.implied_inputs` all populated.
+- The matcher implementation lives in `prototype_v3/student_side/matcher/` (not yet created) and is delivered as the **first PR of the v3.x cycle**, alongside `PR-25b` (Greek `families.md` content) and the recognizer.
+- v3.0's job is «produce matcher-ready PathTrees from any acceptance fixture»; the matcher build-out is its own scoped milestone.
 
 ---
 

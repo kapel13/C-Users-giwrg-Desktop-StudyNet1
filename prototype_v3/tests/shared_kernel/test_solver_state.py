@@ -181,3 +181,37 @@ class TestImpliedKeys:
             implied_keys=frozenset({ax}),
         )
         assert s.implied_keys.issubset(s.quantities.keys())
+
+    def test_merge_preserves_implied_keys_for_non_overlapping_extras(self) -> None:
+        # Common case: per-goal extras add NEW quantities (e.g. mu=0.5 for a
+        # parameter-variant goal). implied_keys carries through unchanged.
+        ax = QuantityRef(name="ax", phase="p0", end_phase="p1", body=1)
+        base = SolverState(
+            quantities={ax: 0.0, QuantityRef(name="m", body=1): 2.0},
+            implied_keys=frozenset({ax}),
+        )
+        merged = base.merge({"mu|b1": 0.5})
+        assert merged.implied_keys == frozenset({ax})
+        assert merged.get(QuantityRef.from_render("mu|b1")) == 0.5
+
+    def test_merge_preserves_implied_keys_for_overlapping_extras(self) -> None:
+        # Edge case (S2 in PR-13e.1 audit): per-goal extras OVERRIDE an
+        # implied-key value. Current behaviour: the new value wins, but the
+        # key STAYS in implied_keys (merge preserves implied_keys verbatim,
+        # without removing keys that get explicitly overridden).
+        #
+        # Rationale: this case is not exercised by any v3.0 fixture and the
+        # matcher (Layer 4-5, post-v3.0) hasn't been built yet. If the matcher
+        # ever needs to distinguish "overridden implied" from "regime implied",
+        # SolverState.merge will need to subtract overridden keys from
+        # implied_keys at that point. Tracked as audit S2.
+        ay = QuantityRef(name="ay", phase="p0", end_phase="p1", body=1)
+        base = SolverState(
+            quantities={ay: -10.0},
+            implied_keys=frozenset({ay}),
+        )
+        merged = base.merge({"ay|p0|p1|b1": -9.81})
+        # Value updated.
+        assert merged.get(ay) == -9.81
+        # implied_keys still includes ay (current behaviour, documented).
+        assert ay in merged.implied_keys
