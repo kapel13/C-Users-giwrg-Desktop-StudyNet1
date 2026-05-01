@@ -64,11 +64,16 @@ The job is to fill the v3 skeleton with real code that satisfies the architectur
 
 The work splits into **7 phases / 31 v3.0 PRs** (PR-00 + PR-01..PR-04 + PR-04b + PR-05..PR-13 + PR-13b + PR-13c + PR-13d + PR-13e + PR-14 + PR-15a + PR-15b + PR-16..PR-25a; PR-13 retrofit-extended with PR-13b/c/d/e during the M2 acceptance push, PR-15 split for risk distribution, PR-25 split into 25a structural skeleton in v3.0 + 25b deferred to v3.x as recognizer/matcher prerequisite). Each PR is independently reviewable and ships with green CI.
 
-**Current status (post-PR-13e.1, M2 acceptance closed)**:
-- Phases 0–2 complete, Phase 3 partial (PR-13 + PR-13b/c/d/e/e.1 shipped; PR-14..PR-17 pending).
+**Current status (post-PR-15a, mid-Phase-3)**:
+- Phases 0–2 complete, Phase 3 partial (PR-13 + PR-13b/c/d/e/e.1 + PR-14 + PR-15a shipped; PR-15b/16/17 pending).
 - M2 acceptance gate at **12 PASS / 1 XFAIL** (the single XFAIL `encounter_simple.alpha` is permanent OOS v3.0 — simultaneous-equation system).
-- 1206 unit tests + 12 acceptance + 1 documented xfail; all 5 architecture invariants green; ruff format clean.
-- Next active work: **PR-14** (`scoped_quantity_builder.py`) per original plan.
+- 1424 unit tests + 12 acceptance + 1 documented xfail; all architecture invariants green; ruff check + ruff format clean on PR-15a-touched files.
+- PR-14: three-tier canonicalization (`scoped_quantity_builder.py`) shipped with module-import-time disjoint-set invariant + 153 tests.
+- PR-15a: `prompt_builder.py` core shipped — `SYSTEM_PROMPT` (3203 tokens, ~300 tokens of headroom under the 3.5K target measured via tiktoken cl100k_base) + `build_cot_prompt` + `build_extraction_prompt` + `get_response_format` (R9 < 30 KB schema-size assertion) + 3 worked examples (`free_fall_simple`, `projectile_45deg`, `inclined_smooth`) + golden-file drift detection.
+- Next active work: **PR-15b** (6 more worked examples + RQ-15 corrections template + RQ-16 retry templates) per original plan.
+
+**Open process items** (not blocking, but flagged so they don't slip):
+- M2 + M3 milestone gate review files in `reviews/milestones/` are still `status: pending`. Phase 2 is functionally closed (per the bullet above) but the formal milestone write-ups have not been filled in. Per `reviews/README.md` this is social-contract-only (no CI guard), but it's worth a 30-min pass to update each before Phase 3 closes.
 
 **Matcher status — explicitly post-v3.0** (per §"What is explicitly out of scope for v3.0"):
 The student-side matcher (Layer 4-5) consumes `PathTree` + student step sequence and emits four-tier feedback (correct / redundant_step / ordering_error / invalid_step). v3.0 ships the **matcher contract** but **NOT** the matcher implementation:

@@ -118,6 +118,24 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-02 — [llm] Token-budget verification needs a real tokenizer, not a char heuristic (PR-15a)
+
+PR-15a's `SYSTEM_PROMPT` had to fit under a 3.5K-token target with ~500-token headroom for PR-15b's 6 additional examples. The first complete draft hit ~12 000 chars and looked fine on a 4-chars-per-token rule of thumb (≈ 3 000 tokens), but tiktoken `cl100k_base` measured **3 893 tokens** — over the 3.5K target and dangerously close to the 4K hard cap. Greek-heavy mixed prompts run at ≈ 3.0 chars/token, not 4.0; bilingual content makes the heuristic unreliable in either direction. Trimmed verbose section headers and merged compact phrasing got it to 3 203 tokens (~300 tokens of headroom). The PR's char-based assertion (`< 14 000` for the 4K cap, `< 12 000` for the 3.5K target) is good enough as a smoke guard, but PR-23 should add a tokenizer-based CI check before PR-15b lands so the budget is enforced on the actual tokenizer the model uses.
+
+References: `subject_modules/physics/ingestion/engine/prompt_builder.py` SYSTEM_PROMPT, `tests/physics/test_prompt_builder.py::TestSystemPromptStructure::test_under_3500_token_target_for_pr15a`, `pr-details.md §PR-15a` bullet 5 (token budget), `pr-details.md §PR-23` (CI guard).
+
+## 2026-05-02 — [tooling] Frozen-dataclass field shape forces hashability discipline (PR-13e → PR-14)
+
+`TagRuleEffect` (frozen dataclass) needed a new `preloaded_constants` field so each regime tag could declare what to inject into segment initial state. The natural shape was `dict[str, ConstantSpec]`, but adding a `dict` field made the dataclass unhashable (test `test_frozen_hashable` flipped red), which broke downstream code that put `TagRuleEffect` instances in sets / used them as dict keys. The fix is mechanical — `tuple[tuple[str, ConstantSpec], ...]` — but it's worth flagging because the test catch is what surfaces the issue. A frozen dataclass's hashability is "all fields hashable" by structural rule, and adding any mutable container silently breaks it; a single `test_frozen_hashable` per dataclass is cheap insurance against regression.
+
+References: `subject_modules/physics/ingestion/engine/regime_rule_registry.py` `TagRuleEffect`, `tests/physics/test_regime_rule_registry.py::test_frozen_hashable`.
+
+## 2026-05-02 — [spec] Three-tier canonicalization with module-import-time invariant (PR-14)
+
+`scoped_quantity_builder.py` partitions every legal LLM-emitted symbol into three disjoint sets: `CANONICAL_SET` (identity), `SAFE_ALIASES` (silent rewrite — `K → Ek`, `W_βάρους → W_gravity`, etc.), and `AMBIGUOUS_FORBIDDEN` (hard reject — `v0`, `a`, `u`, bare `F`/`fx`/`fy` whose canonical depends on segment frame the canonicalizer can't see). The disjointness is asserted at module import via `_validate_disjoint_sets()` so a bad merge can never ship. The reason this was worth a dedicated invariant: in v2 the symbol mapper accumulated overrides as scenario-specific dicts (`_2D_PROJECTILE_OVERRIDES`, `_1D_OVERRIDES`) which silently flipped the canonical of `v0` based on regime context — a category error that caused subtle wrong-symbol bugs in horizontal-launch problems. Splitting "always-safe" from "ambiguous, force CoT to disambiguate" makes the contract loud and the invariant cheap.
+
+References: `subject_modules/physics/ingestion/engine/scoped_quantity_builder.py` `CANONICAL_SET` / `SAFE_ALIASES` / `AMBIGUOUS_FORBIDDEN` / `_validate_disjoint_sets`, ARCHITECTURE.md §"Canonicalization policy (C5 — RESOLVED)", `pr-details.md §PR-14`.
+
 ## 2026-05-02 — [architecture] Build the contract before the implementation: matcher is post-v3.0 (M2 closure)
 
 The four BFS-engine PRs that closed M2 (PR-13c eager dedup + PathDAG, PR-13d goal-relevance pruning, PR-13e smart-givens, PR-13e.1 inclined-plane) all targeted **matcher readiness** rather than matcher implementation. The matcher itself is explicitly out-of-scope for v3.0 per `implementation-plan.md` §7. Confusion almost crept in mid-cycle when the «next big feature» framing made it sound like the matcher should ship next; in fact every PathTree shape decision (orphan rules, contributing rules, partial-order dependencies, explicit-vs-implied input split) was already a pure contract decision — implementing the matcher in v3.0 would only have meant building a consumer for a contract that's perfectly serviceable as a future v3.x deliverable.
