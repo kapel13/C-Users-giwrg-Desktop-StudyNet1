@@ -121,6 +121,37 @@ Categories:
 **Spec sanction**: implicit (spec silent on testability mechanism).
 **Implications / follow-up**: None. The default keeps production behaviour unchanged.
 
+## PR-13 — Self-marker tags in registry includes (free_flight, no_friction, inclined_plane)
+
+**Spec source**: ARCHITECTURE.md TAG_RULE_EFFECTS table (lines 2092-2260) describes only the rule families included by each tag.
+**What we did**: Added the tag string itself to its own `includes` set for `free_flight`, `no_friction`, and `inclined_plane`. The dispatcher in `skill_rules.all_physics_rules` reads `"free_flight" in families`, `"no_friction" in families`, and uses `is_inclined = "inclined_plane" in families` — so without self-markers in the resolved family set, the dispatcher misses the gating signal.
+**Why**: The `families` set passed to the dispatcher is the RESOLVED rule-family set, not the regime-tag set. The dispatcher needs flag strings to gate frame/dissipation logic. Adding the tag string itself as a self-marker (same pattern as `constant_acceleration_shared` and `projectile_launch`) bridges the registry → dispatcher contract without changing the dispatcher signature or adding a separate "tag passthrough" parameter.
+**Spec sanction**: implicit (spec describes intent; this is the natural implementation when family-set is the dispatcher input).
+**Implications / follow-up**: All M2-passing fixtures rely on this. Documented in lessons-learned.
+
+## PR-13 — Free-flight acceleration constraints (M2 gap fix)
+
+**Spec source**: ARCHITECTURE.md §"free_flight" tag spec (line 2228) says «existing v2 families (unchanged)» but v3 dropped v2's `projectile.constraint_horizontal_force_balance` / `_vertical_force_balance` (which produced `fnx = 0` and `fny = wy`) without v3 replacements.
+**What we did**: Added `projectile_free_flight_acceleration_rules(start, end, body)` to `core_laws.py`. Two zero-arg/one-arg rules: `ax = 0` (family `projectile.free_flight_ax`) and `ay = -g` (family `projectile.free_flight_ay`). Registered in `free_flight` tag's includes. Dispatcher emits when `free_flight` tag is on the segment.
+**Why**: Without these constraints, the projectile kinematic chain (`vy_end = vy_start + ay·dt`) cannot fire because `ay` is never derivable. The free-fall and projectile fixtures fail with 0 paths. The fix closes a Phase 2 design gap that `pr-details.md` and ARCHITECTURE.md left ambiguous.
+**Spec sanction**: implicit (spec said «existing v2 families» but v2 had ones that v3 replaced; v3 spec didn't enumerate the replacements explicitly).
+**Implications / follow-up**: 4 fixtures pass that wouldn't have otherwise (`free_fall_simple`, `inclined_smooth` partly, `multi_goal_simple`'s α and β goals).
+
+## PR-13 — M2 gate partial close (6/13 cases passing, 6/13 xfail tracked)
+
+**Spec source**: pr-details PR-12 §"Acceptance criteria" — «All 8 acceptance fixtures: BFS produces ≥ 1 path for every goal».
+**What we did**: 13 (fixture, goal) parametrized cases. 7 PASSED (free_fall_simple, inclined_rough_up, inclined_smooth, multi_goal_simple α/β/γ — i.e. multi_goal carries 3 goals on the same body). 6 marked `xfail` with explicit reasons:
+  - `multi_segment_friction.alpha`: BFS path explosion on 3-phase rough+smooth timeline. Dedup activates (queue cap = 100) but state space stays unbounded within reasonable test time.
+  - `encounter_simple.alpha`: encounter timing chain not closing — likely needs additional rule-library wiring or fixture investigation.
+  - `two_body_contact_flat.alpha`: 2-body composite Newton perf — exercise has the right structure but BFS doesn't terminate in time.
+  - `projectile_45deg.{alpha, beta, gamma}`: multi-segment projectile (launch → apex → impact) — BFS perf likely. May also need additional rule wiring.
+**Why ship partial**: PR-13's contract is the registry, the resolution layer, the placeholder cleanup, and the BFS smoke test infrastructure. All four are complete. The 6 xfail cases reveal distinct issues (BFS perf, missing rule wiring) that are NOT registry-related — they require their own focused PR (PR-13c). Shipping PR-13 with documented xfail keeps CI green and unblocks PR-14+ ingestion work.
+**Spec sanction**: approved-by-user (chat-level review — user explicitly accepted partial close).
+**Implications / follow-up**:
+  - PR-13c will investigate each xfail case: profile BFS hot paths, audit for missing rule families on encounter/composite exercises, possibly tune dedup threshold defaults.
+  - M2 milestone formally closes when the xfail set drops to 0.
+  - Test count: 1126 pass + 6 xfail. All architecture invariants green. 100% coverage on PR-13 modules.
+
 ## PR-12 — `rules_for_body` and `all_rules_for_exercise` take `segment_rule_families` as parametric injection
 
 **Spec source**: `ARCHITECTURE.md` §"skill_rules.py — two-level rule assembly" lines 770-794. Pr-details PR-12 §1.

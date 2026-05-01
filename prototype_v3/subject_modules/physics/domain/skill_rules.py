@@ -38,6 +38,7 @@ from prototype_v3.shared_kernel.domain import RuleVariant
 from prototype_v3.subject_modules.physics.domain.core_laws import (
     kinematics_1d_const_accel_core_laws,
     kinematics_1d_uniform_core_laws,
+    projectile_free_flight_acceleration_rules,
     projectile_horizontal_motion_laws,
     projectile_launch_decomposition_rules,
     projectile_vertical_motion_laws,
@@ -317,6 +318,8 @@ def _dispatch_flat_segment(
     if "free_flight" in families:
         rules.extend(projectile_vertical_motion_laws(start, end, body))
         rules.extend(projectile_horizontal_motion_laws(start, end, body))
+        # Free-flight acceleration constraints (M2 gap fix per PR-13b)
+        rules.extend(projectile_free_flight_acceleration_rules(start, end, body))
 
     return rules
 
@@ -556,9 +559,34 @@ def all_rules_for_exercise(
     return per_body + cross_body
 
 
+# ----------------------------------------------------------------------
+# Resolved wrapper — end-to-end entry point
+# ----------------------------------------------------------------------
+def all_rules_for_exercise_resolved(exercise: ParsedExercise) -> tuple[RuleVariant, ...]:
+    """End-to-end orchestrator: builds `segment_rule_families` per body via
+    the regime_rule_registry, then delegates to `all_rules_for_exercise`.
+
+    This is the function callers (PR-15a / PR-21) use to obtain the full
+    rule library for a `ParsedExercise` without managing the resolution
+    layer themselves.
+
+    The actual tag→family table lives in
+    `physics/ingestion/engine/regime_rule_registry.py` (PR-13).
+    """
+    from prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry import (
+        resolve_segment_rule_families,
+    )
+
+    seg_families_per_body: dict[int, dict[tuple[str, str], frozenset[str]]] = {}
+    for timeline in exercise.body_timelines:
+        seg_families_per_body[timeline.body] = resolve_segment_rule_families(timeline.segment_regimes)
+    return all_rules_for_exercise(exercise, seg_families_per_body)
+
+
 __all__ = [
     "all_physics_rules",
     "all_rules_for_exercise",
+    "all_rules_for_exercise_resolved",
     "infer_event_constraints",
     "rules_for_body",
 ]

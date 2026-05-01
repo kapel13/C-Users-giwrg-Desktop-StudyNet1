@@ -20,7 +20,7 @@ ONE BFS per goal, returning `dict[goal_id, PathTree]`. Per-goal
 sub-questions (α: μ=0.3, β: μ=0.5).
 
 KNOWN_REGIME_TAGS forward-reference: PR-13 ships the canonical set in
-`regime_rule_registry.py`. PR-05 uses `_PLACEHOLDER_REGIME_TAGS`
+`regime_rule_registry.py`. PR-13 imports `KNOWN_REGIME_TAGS` from there
 (verbatim copy of the 13-entry set) so Stage 1 validation works
 without circular imports. PR-13 acceptance asserts the placeholder
 is removed and the import is rewired (drift guard).
@@ -54,29 +54,11 @@ from prototype_v3.shared_kernel.domain import (
     QuantityRef,
 )
 
-# ----------------------------------------------------------------------
-# Forward-reference: KNOWN_REGIME_TAGS placeholder (cleaned up in PR-13)
-# ----------------------------------------------------------------------
-# Verbatim copy of the canonical set defined in PR-13's
-# `regime_rule_registry.py`. PR-13 deletes this placeholder and
-# rewires the import — see plan-deviations.md for the cleanup contract.
-_PLACEHOLDER_REGIME_TAGS: frozenset[str] = frozenset(
-    {
-        "free_flight",
-        "constant_acceleration",
-        "uniform_velocity",
-        "constant_acceleration_shared",
-        "contact",
-        "no_friction",
-        "rough_surface",
-        "moving_right",  # flat-frame motion direction
-        "moving_left",  # flat-frame motion direction
-        "inclined_plane",
-        "sliding_down",  # inclined-frame motion direction
-        "sliding_up",  # inclined-frame motion direction
-        "projectile_launch",
-    }
-)
+# Canonical regime tags live in `physics/ingestion/engine/regime_rule_registry.py`.
+# PR-05 had a placeholder set until PR-13 shipped that registry. The
+# placeholder has been removed; Stage 2's `tags_in_known_set` now imports
+# `KNOWN_REGIME_TAGS` directly. The import is module-local to avoid a circular
+# dependency (registry imports `SegmentRegime` from this module).
 
 # Allowed PhaseEvent values (lowercase string enum per spec)
 _KNOWN_EVENTS: frozenset[str] = frozenset({"apex", "ground_impact", "same_level"})
@@ -214,10 +196,18 @@ class SegmentRegime(BaseModel):
     @field_validator("tags")
     @classmethod
     def _tags_in_known_set(cls, v: list[str]) -> list[str]:
-        unknown = set(v) - _PLACEHOLDER_REGIME_TAGS
+        # Module-local import: physics/ingestion/engine/regime_rule_registry.py
+        # imports SegmentRegime from this module, so a top-level import would
+        # create a circular dependency. The validator only fires at model-
+        # construction time, so the deferred import has no measurable cost.
+        from prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry import (
+            KNOWN_REGIME_TAGS,
+        )
+
+        unknown = set(v) - KNOWN_REGIME_TAGS
         if unknown:
             raise ValueError(
-                f"unknown regime tags: {sorted(unknown)}; " f"valid tags: {sorted(_PLACEHOLDER_REGIME_TAGS)}"
+                f"unknown regime tags: {sorted(unknown)}; valid tags: {sorted(KNOWN_REGIME_TAGS)}"
             )
         return v
 
@@ -863,7 +853,6 @@ def _classify_outcome(report: PreconditionReport) -> str:
 
 
 __all__ = [
-    "_PLACEHOLDER_REGIME_TAGS",
     "_SUGGESTION_TEMPLATES",
     "BodyTimeline",
     "GoalSpec",

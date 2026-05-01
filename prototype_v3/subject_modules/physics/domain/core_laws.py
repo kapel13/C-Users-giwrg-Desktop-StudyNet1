@@ -441,6 +441,49 @@ def projectile_horizontal_motion_laws(start: str, end: str, body: int) -> tuple[
 
 
 # ----------------------------------------------------------------------
+# Projectile free-flight acceleration constraints (M2 gap fix)
+# ----------------------------------------------------------------------
+def projectile_free_flight_acceleration_rules(start: str, end: str, body: int) -> tuple[RuleVariant, ...]:
+    """In free flight (no contact), only gravity acts: `ax = 0`, `ay = -g`.
+
+    Required so the projectile kinematic chain (`vy_end = vy_start + ay·dt`,
+    `vx_end = vx_start + ax·dt`) can fire when ax/ay are not in `known`.
+    Closes the gap from PR-07 — v3 dropped v2's `projectile.constraint_*`
+    families but didn't replace them with explicit acceleration rules.
+
+    Family naming: `projectile.free_flight_ax`, `projectile.free_flight_ay`.
+    Gated by the `free_flight` regime tag (see regime_rule_registry).
+    """
+    from prototype_v3.subject_modules.physics.domain.quantities import gravity
+
+    g_ref = gravity()
+    ax_ref = segment("ax", start, end, body)
+    ay_ref = segment("ay", start, end, body)
+    suffix = f"{start}::{end}::b{body}"
+
+    return (
+        RuleVariant(
+            id=f"projectile.free_flight_ax::{suffix}",
+            family="projectile.free_flight_ax",
+            needs=(),
+            input_names=(),
+            produces=ax_ref,
+            formula_text=f"{ax_ref.render()} = 0",
+            compute_fn=lambda: 0.0,
+        ),
+        RuleVariant(
+            id=f"projectile.free_flight_ay::{suffix}",
+            family="projectile.free_flight_ay",
+            needs=(g_ref,),
+            input_names=("g",),
+            produces=ay_ref,
+            formula_text=f"{ay_ref.render()} = -{g_ref.render()}",
+            compute_fn=lambda *, g: -g,
+        ),
+    )
+
+
+# ----------------------------------------------------------------------
 # Projectile launch decomposition — full 6 variants
 # ----------------------------------------------------------------------
 def projectile_launch_decomposition_rules(launch_phase: str, body: int) -> tuple[RuleVariant, ...]:

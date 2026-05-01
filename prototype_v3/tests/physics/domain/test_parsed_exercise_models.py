@@ -18,7 +18,6 @@ import pytest
 from pydantic import ValidationError
 
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
-    _PLACEHOLDER_REGIME_TAGS,
     BodyTimeline,
     GoalSpec,
     InteractionSpec,
@@ -26,6 +25,9 @@ from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     ParsedExercise,
     RelationSpec,
     SegmentRegime,
+)
+from prototype_v3.subject_modules.physics.ingestion.engine.regime_rule_registry import (
+    KNOWN_REGIME_TAGS as _PLACEHOLDER_REGIME_TAGS,
 )
 
 

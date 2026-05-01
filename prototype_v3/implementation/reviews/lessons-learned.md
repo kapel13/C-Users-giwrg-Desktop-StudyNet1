@@ -118,6 +118,24 @@ The inverse `f = ±fx_friction` of the friction-component rules has a physically
 
 References: `dynamics_laws.py` `flat_fx_friction_moving_right_rules._f_from_fx_friction`, ARCHITECTURE.md §"Flat-surface x-axis friction".
 
+## 2026-05-01 — [physics] Tag self-markers in registry: dispatcher contract requires explicit pass-through (PR-13)
+
+The `skill_rules` dispatcher reads `"free_flight" in families`, `"no_friction" in families`, etc. — i.e. it expects regime tags to appear as RESOLVED FAMILY STRINGS, not just as regime tag inputs. Initially the registry mapped `free_flight` → projectile families only, omitting the tag itself. Result: dispatcher missed the `free_flight` flag, didn't emit projectile motion rules, BFS found 0 paths for free-fall fixtures. Fix: add the tag string itself to its own `includes` set (self-marker). Same pattern as `constant_acceleration_shared` and `projectile_launch` (both already had this). Lesson: when a dispatcher gates on tag strings, the registry MUST forward those strings as families — there is no implicit «tags pass through alongside families» channel in this architecture.
+
+References: `regime_rule_registry.py` (free_flight, no_friction, inclined_plane self-markers), `skill_rules.all_physics_rules` (`is_inclined = "inclined_plane" in families`).
+
+## 2026-05-01 — [physics] v3 free_flight tag was missing acceleration constraints (M2 gap) (PR-13)
+
+ARCHITECTURE.md spec for `free_flight` says «existing v2 families (unchanged)» but v2's `projectile.constraint_horizontal_force_balance` and `_vertical_force_balance` (which produced `fnx = 0` and `fny = wy`) were silently dropped in v3 with no replacement. Result: BFS could derive `wy` and `Em` chain, but couldn't reach `ay` (since no rule said `ay = -g`), so projectile kinematic chain never fired. Discovered when M2 gate tests showed 0 paths for `free_fall_simple` despite all energy chain rules being present. Fix: added `projectile.free_flight_ax` (ay=0, zero-arg) and `projectile.free_flight_ay` (ay = -g, needs g) families in `core_laws.py`. Lesson: «existing v2 families (unchanged)» in the spec is unreliable when v3 broke a v2 family naming convention — always cross-check what v3 actually renames or drops, especially for foundational physics rules.
+
+References: `core_laws.py::projectile_free_flight_acceleration_rules`, `regime_rule_registry.py` `free_flight` tag includes, plan-deviations PR-13.
+
+## 2026-05-01 — [process] BFS path explosion on multi-segment fixtures is a real performance concern (PR-13)
+
+Multi-segment / multi-body fixtures (`multi_segment_friction`, `two_body_contact_flat`, `projectile_45deg`) hit BFS path explosion: even with `max_queue_size=100` (forcing dedup activation immediately), tests don't terminate within minutes. Suggests the dedup mechanism alone isn't enough — the state space genuinely grows too fast for these complex exercises. Possible causes: (a) all-pairs structural composition rules add O(n²) emissions per axis, (b) Newton/weight/friction emit all-pairs internally too (PR-08 carried-over v2 convention), (c) energy.mechanical_conservation emits per spanning conservative run, (d) dedup fingerprints are computed per-derivation (frozenset of variant_ids) — not per-state, so different orderings of equivalent rule fires count as distinct. Lesson: the «every valid student-style path» semantics has an inherent exponential cost. The path-tree saturation mechanism was sized for ~80-200 paths per goal; complex fixtures may need the BFS engine to either (i) implement state-level dedup (frozenset of {ref: rounded_value}), or (ii) prioritize shorter chains, or (iii) cap rule emission preemptively (e.g. drop all-pairs Newton when per-pair Newton suffices). PR-13c will profile and decide.
+
+References: `test_acceptance_fixtures.py::_KNOWN_M2_GAPS` (the 6 xfail cases), plan-deviations PR-13 «M2 gate partial close».
+
 ## 2026-05-01 — [process] Dispatcher splitting into per-frame helpers improves testability (PR-12)
 
 The `all_physics_rules` dispatcher in skill_rules.py is the most complex code in the project — 30+ family checks, 5 distinct dispatch branches (flat / inclined / energy / structural / shared-accel partition). Initially planned as one giant function. Split into 3 inner helpers: `_dispatch_flat_segment`, `_dispatch_inclined_segment`, `_dispatch_energy_segment`. Each has a clear single responsibility (frame-specific or cross-cutting). The flat-vs-inclined branch in the main loop is now a 2-line if/else. Result: 100% coverage achieved with targeted single-flag tests (one test per gated family) — would have been miserable to test with one monolithic function.
