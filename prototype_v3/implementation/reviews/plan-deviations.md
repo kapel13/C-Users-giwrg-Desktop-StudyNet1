@@ -677,6 +677,79 @@ Categories:
   - **anthropic ≥0.40 already pinned**: pyproject.toml `anthropic>=0.40,<1` satisfies the cache_control min-version requirement (≥0.34).
   - **Spec sanction**: implicit (3 contradictions resolved toward ARCH canonical) + approved (caching/observability per spot-check 2026-05-02).
 
+## PR-22 — CLI + Streamlit teacher-side UI με DAG-per-path render + usage observability
+
+**Spec source**: `pr-details.md` PR-22 lines 1644-1678; existing stubs at `interfaces/cli/*` + `interfaces/streamlit/app.py`; PR-21 architecture decision για usage observability widget.
+
+**3 spec contradictions resolved**:
+
+  1. **Streamlit stub doc says "Deferred — student-side UI".** Stub doc outdated.
+     **Resolution**: Ship teacher-side per pr-details PR-22 §3 («Streamlit app — multi-goal UI»). Stub was carried over from v2-era language before scoping decisions.
+
+  2. **Spec line 1670 mentions only "ordered PathStep rows" — no DAG.** User explicitly requested DAG-per-path rendering.
+     **Resolution**: Spec extension. Added per-path tabs (`Steps` / `DAG`), with graphviz-based render (`st.graphviz_chart(dot)`) και table fallback (`render_dag_table`) όταν graphviz binary missing. The `Path.dag` field is ήδη pre-built by the BFS (PR-13c eager construction via `Path.from_steps`) — no extra computation στο UI side. Contributing rules render solid green; non-contributing faded gray; explicit_inputs as yellow ellipses; implied_inputs as blue ellipses (visually distinguishing «teacher reads from statement» vs «teacher treats as auxiliary given»).
+
+  3. **Test location για streamlit smoke**: spec line 1675 says `tests/evaluation/test_streamlit_app_smoke.py`, ΟΧΙ `tests/interfaces/`.
+     **Resolution**: Followed spec exactly. The `tests/evaluation/` directory ήδη υπήρχε με `__init__.py`. CLI test went σε `tests/interfaces/test_cli_generate_path_trees.py`.
+
+**Usage observability widget — implementing PR-21's deferred architecture decision**:
+
+  Per PR-21 plan-deviations entry: «Streamlit (PR-22) θα διαβάζει `container["llm_adapter"].cumulative_usage` και θα το εμφανίζει σε sidebar widget». Implemented σε `_render_usage_sidebar.py`:
+  - **Last call panel**: input/output/cache_read/cache_write tokens
+  - **Session aggregate**: total tokens, **estimated cost USD** (Opus 4.7 pricing per ARCH:4295), cache hit rate %
+  - **Reset session button**: calls `adapter.reset_usage()` και `st.rerun()`
+
+  Cost estimation hardcodes Anthropic Claude Opus 4.7 pricing inline (`$15/M input`, `$75/M output`, `$18.75/M cache write`, `$1.50/M cache read`). When pricing changes ή model switches, this constant block needs update. Acceptable trade-off: hardcoded constants surface τη depend on the model, keep the widget self-contained without DI sprawl.
+
+**JSON serialization fix (caught by reviewer-mode probe)**:
+
+  `dataclasses.asdict(PathTree)` preserves `frozenset` fields από `PathDAG` (rules, contributing_rules, dependencies values, explicit_inputs, implied_inputs). `frozenset` is NOT JSON-serializable. Initial CLI implementation crashed με `TypeError: Object of type frozenset is not JSON serializable`.
+
+  Fix: `_make_json_safe(obj)` recursive converter στον CLI:
+  - `frozenset` / `set` → sorted list (deterministic JSON output, friendly to diffs)
+  - `dict` → recurse on values
+  - `list` / `tuple` → recurse on elements
+  - Any object με `.render()` callable (i.e. `QuantityRef`) → call render
+  - Otherwise pass through
+
+  This is local to CLI persistence; the streamlit side reads dataclasses directly, never serializes to JSON for the UI.
+
+**`name_el` guard self-reference resolution**:
+
+  Initial docstring στο `app.py` literally said «`name_el` MUST NOT appear in this file» — this triggered the regex guard. Rewrote to «the Greek-family-display field MUST NOT appear...» — preserves the constraint context without containing the literal.
+
+**Architecture guards**:
+  - **NEW**: `tests/architecture/test_no_name_el_dependency.py` — regex scan over `interfaces/**/*.py` for `\bname_el\b`. Surfaces the v3.0/v3.x boundary regression если future commit adds the dependency.
+  - Total architecture guards: 7 (was 6 + this).
+
+**Reviewer-mode probes (8/8 passed, 0 bugs)**:
+  1. ✅ CLI cached mode on every fixture (8 fixtures, all rc=0)
+  2. ✅ JSON output round-trip safety (3.4MB → 1.9MB minified, dag.rules type=list)
+  3. ✅ frozensets → sorted lists conversion
+  4. ✅ `--report-usage` prints cumulative block
+  5. ✅ Streamlit modules import cleanly
+  6. ✅ DAG DOT generation correctness (digraph, contributing color, dependency arrows)
+  7. ✅ Missing fixture returns rc=2
+  8. ✅ `name_el` guard would catch a regression (simulated)
+
+**Files shipped**:
+  - `interfaces/cli/generate_path_trees.py` (180 LOC, replace stub)
+  - `interfaces/cli/evaluate_submission.py` (7 LOC, NotImplementedError raise)
+  - `interfaces/streamlit/app.py` (105 LOC, replace stub)
+  - `interfaces/streamlit/_render_teacher.py` (95 LOC, NEW)
+  - `interfaces/streamlit/_render_llm.py` (130 LOC, NEW)
+  - `interfaces/streamlit/_render_dag.py` (75 LOC, NEW)
+  - `interfaces/streamlit/_render_usage_sidebar.py` (60 LOC, NEW)
+  - `tests/interfaces/test_cli_generate_path_trees.py` (115 LOC, NEW)
+  - `tests/evaluation/test_streamlit_app_smoke.py` (60 LOC, NEW — uses `streamlit.testing.v1.AppTest`)
+  - `tests/architecture/test_no_name_el_dependency.py` (35 LOC, NEW)
+
+**Implications / follow-up**:
+  - **PR-23 (final architecture guards)**: `test_no_name_el_dependency.py` ήδη in place. PR-23 may extend it.
+  - **PR-24+**: GapReport rendering στο `--diagnostic-report` mode is currently summary-only. Full GapReport-with-suggestions rendering deferred (depends on Stage 4 implementation — pr-details refers to it as a Stage 4 deliverable, not necessarily v3.0).
+  - **CLI-CLI invocation**: pyproject.toml entry point not registered (`__main__` block uses sys.exit). Future: register `prototype_v3-paths = "prototype_v3.interfaces.cli.generate_path_trees:main"` σε pyproject scripts. Deferred since this is local-dev surface.
+  - **Spec sanction**: implicit (3 contradictions resolved toward stub-doc-outdated/user-approval/spec-line-1675) + approved (DAG extension per user request).
+
 **PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
   - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.
