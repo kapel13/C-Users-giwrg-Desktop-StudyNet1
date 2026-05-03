@@ -750,6 +750,55 @@ Categories:
   - **CLI-CLI invocation**: pyproject.toml entry point not registered (`__main__` block uses sys.exit). Future: register `prototype_v3-paths = "prototype_v3.interfaces.cli.generate_path_trees:main"` σε pyproject scripts. Deferred since this is local-dev surface.
   - **Spec sanction**: implicit (3 contradictions resolved toward stub-doc-outdated/user-approval/spec-line-1675) + approved (DAG extension per user request).
 
+## PR-23 — Final architecture guards (rule_kwargs / variant_id_stability / families_md) + offline fixture validator
+
+**Spec source**: `pr-details.md` PR-23 lines 1682-1722; `ARCHITECTURE.md` lines 3570-3664 (Offline fixture validator + Architecture invariants).
+
+**1 spec contradiction surfaced + resolved (real finding from RED phase)**:
+
+  **`EMPTY_INPUT_NAMES_ALLOWLIST` should contain `interaction_rules.py` only** (per spec line 1706). Empirical audit during RED phase surfaced **two more legitimate cases**:
+  - `dynamics_laws.py` emits `flat.fy_equilibrium::fny_zero::*` rules με empty input_names (segment-scoped equilibrium, render-string lookup)
+  - `inclined_plane_laws.py` emits inclined-segment fy_equilibrium με same pattern
+  - PLUS: zero-needs rules (e.g. `events.ground_impact::y_zero::*`) με empty input_names AND empty needs — these have NO inputs to name, completely orthogonal concern.
+
+  **Resolution**: refined the contract:
+  - `input_names` non-empty → `len(input_names) == len(needs)` (unchanged)
+  - `input_names` empty AND `needs` empty → no inputs to name, OK (NEW carve-out)
+  - `input_names` empty AND `needs` non-empty → must be in `EMPTY_INPUT_NAMES_NEEDS_ALLOWLIST = {interaction_rules.py, dynamics_laws.py, inclined_plane_laws.py}` (allowlist expanded)
+
+  This is a contract refinement, not a regression. Spec line 1706 was over-narrow — it conflated «multi-body collision avoidance» με «empty input_names» but missed (a) zero-needs rules and (b) other segment-scoped flat-keyword cases.
+
+**families.md format clarification**:
+
+  Spec line 1708 says «contains at least one valid YAML block». My initial test parsed `---`...`---` blocks (frontmatter style, what the regex naively assumes). Reality: `families.md` uses **YAML stream inside a `\`\`\`yaml ... \`\`\`` fenced block** (per the file's own docstring lines 9-12), με list entries `- id: <value>` separated by `---`. Fixed test to parse the fenced block + count `- id:` entries (53 found).
+
+  PyYAML is NOT in `pyproject.toml` runtime deps; the test uses regex parsing για compatibility. PR-25a may add PyYAML and structural validation (every active entry has importable `defined_in`).
+
+**Files shipped**:
+  - `tests/architecture/test_rule_kwargs_contract.py` — 12 tests (3 functions × 8-fixture parametrization)
+  - `tests/architecture/test_variant_id_stability.py` — 9 tests (8 parametrized + format check)
+  - `tests/architecture/test_families_md.py` — 3 tests (skeleton)
+  - `tests/architecture/test_validate_fixtures.py` — pytest wrapper for the offline validator (per ARCH:3574)
+  - `scripts/validate_fixtures.py` — standalone runnable με 4-stage validation (Pydantic / cross-ref / preconditions / expected_paths key coverage)
+
+**Reviewer-mode probes (8/8 passed, 0 bugs)**:
+  1. ✅ `scripts/validate_fixtures.py` standalone exits 0 με 8 fixtures
+  2. ✅ variant_id stability across 3 process-internal calls (82 rules, identical)
+  3. ✅ rule_kwargs contract sweep: 1069 rules across 8 fixtures, 0 offenders
+  4. ✅ families.md: yaml fence found, 53 entries με `id:` field
+  5. ✅ validate_fixtures detects synthetic regression (1 Stage-1 error correctly surfaced)
+  6. ✅ Existing arch guards (33 tests: import_graph + trig + dto_serializable + name_el) still green after PR-23 additions
+  7. ✅ pytest wrapper `test_validate_fixtures` runs cleanly
+  8. ✅ Variant_id parametrized sweep: every fixture stable
+
+**Architecture guards count**: 7 → **10** (added rule_kwargs_contract + variant_id_stability + families_md + validate_fixtures wrapper).
+
+**Implications / follow-up**:
+  - **PR-25a** will extend `test_families_md.py` με structural validation (every runtime family has markdown entry; every active entry's `defined_in` resolves to importable function; `name_en` non-empty). May add PyYAML dep.
+  - **PR-25b** (deferred to v3.x) will add content gate (`name_el != "TBD"`, `curriculum_tag != "TBD"`).
+  - **PR-24** will add full acceptance/integration suite — orthogonal to PR-23's guards.
+  - **Spec sanction**: implicit (allowlist expansion based on empirical audit; families.md format already-documented in the file itself).
+
 **PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
   - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.
