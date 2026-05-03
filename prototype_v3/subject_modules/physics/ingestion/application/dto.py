@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from prototype_v3.path_discovery.domain.path_tree import PathTree
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     IngestionIssue,
     ParsedExercise,
@@ -145,6 +146,76 @@ class TeacherStatementIngestionResult:
         return self.path_preparation.has_parsed_exercise and self.outcome_code != "guarded"
 
 
+@dataclass(frozen=True)
+class TeacherStatementPathFlowResult:
+    """Stable application contract for the full teacher-statement → paths
+    flow. Wraps `TeacherStatementIngestionResult` with the per-goal path
+    trees and a flow-level outcome.
+
+    Contract version "teacher_statement_path_flow.v2" (the v1 field
+    `path_tree: PathTree` became `path_trees: dict[str, PathTree]` for
+    multi-goal support — wire-breaking).
+
+    `path_trees`: keyed by `goal_id`. Empty dict if `path_generation_executed`
+    is False (guarded ingestion, no BFS). Goals that exist but produced no
+    paths get an empty `PathTree(paths=())` entry (NOT absent from the dict).
+    """
+
+    contract_version: str
+    outcome_code: str
+    summary: str
+    path_generation_executed: bool
+    ingestion: TeacherStatementIngestionResult
+    path_trees: dict[str, PathTree] = field(default_factory=dict)
+
+    @property
+    def is_usable(self) -> bool:
+        return self.outcome_code in ("ready", "needs_review")
+
+
+def _flow_outcome_code(
+    ingestion: TeacherStatementIngestionResult,
+    path_trees: dict[str, PathTree],
+    path_generation_executed: bool,
+) -> str:
+    """Derive the flow-level outcome from ingestion outcome + per-goal path reachability.
+
+    State machine (per ARCHITECTURE.md Stage 3 + the orchestrator stub doc):
+      ingestion.guarded                                      → guarded
+      not path_generation_executed                            → guarded
+      any goal in path_trees has empty paths                  → fallback
+      ingestion.outcome_code in ("needs_review", "fallback")  → propagate
+      otherwise                                               → ready
+    """
+    if ingestion.outcome_code == "guarded" or not path_generation_executed:
+        return "guarded"
+    if not path_trees:
+        return "guarded"
+    if any(len(tree.paths) == 0 for tree in path_trees.values()):
+        return "fallback"
+    if ingestion.outcome_code in ("needs_review", "fallback"):
+        return ingestion.outcome_code
+    return "ready"
+
+
+def _flow_summary(
+    outcome_code: str,
+    path_trees: dict[str, PathTree],
+    ingestion: TeacherStatementIngestionResult,
+) -> str:
+    """Human-readable one-line summary of the flow result."""
+    if outcome_code == "guarded":
+        return f"Guarded — {ingestion.summary or 'ingestion failed'}"
+    n_goals = len(path_trees)
+    n_paths = sum(len(t.paths) for t in path_trees.values())
+    if outcome_code == "fallback":
+        unreachable = [gid for gid, t in path_trees.items() if len(t.paths) == 0]
+        return f"Fallback — {len(unreachable)}/{n_goals} goal(s) unreachable: {', '.join(unreachable)}"
+    if outcome_code == "needs_review":
+        return f"Needs review — {n_paths} path(s) across {n_goals} goal(s); see ingestion warnings"
+    return f"Ready — {n_paths} path(s) across {n_goals} goal(s)"
+
+
 __all__ = [
     "IngestionIssue",
     "PathPreparation",
@@ -153,4 +224,7 @@ __all__ = [
     "StatementScenarioHint",
     "StatementSymbolHint",
     "TeacherStatementIngestionResult",
+    "TeacherStatementPathFlowResult",
+    "_flow_outcome_code",
+    "_flow_summary",
 ]

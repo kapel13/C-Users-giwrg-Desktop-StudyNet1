@@ -362,7 +362,9 @@ class TestProviderExceptions:
     """
 
     def test_step1_provider_exception_yields_guarded(self, tmp_path: Path) -> None:
-        stub = RetryingStubLLMAdapter([RuntimeError("simulated 503")])
+        from prototype_v3.llm_core.llm_adapter import LLMProviderError
+
+        stub = RetryingStubLLMAdapter([LLMProviderError("simulated 503")])
         result = ingest_statement(
             statement_text="stmt",
             container=_container(stub, tmp_path),
@@ -373,14 +375,27 @@ class TestProviderExceptions:
         assert stub.call_count == 1
 
     def test_step2_provider_exception_yields_guarded(self, tmp_path: Path) -> None:
+        from prototype_v3.llm_core.llm_adapter import LLMProviderError
+
         # Step 1 succeeds, Step 2 raises.
-        stub = RetryingStubLLMAdapter([_cot(), RuntimeError("simulated rate limit")])
+        stub = RetryingStubLLMAdapter([_cot(), LLMProviderError("simulated rate limit")])
         result = ingest_statement(
             statement_text="stmt",
             container=_container(stub, tmp_path),
         )
         assert result.outcome_code == "guarded"
         assert any(i.code == "llm_provider_failure" for i in result.issues)
+
+    def test_programmer_error_bubbles(self, tmp_path: Path) -> None:
+        """ARCH:3201 — non-provider exceptions (programmer errors) are NOT caught."""
+        # ValueError simulates a bug in adapter logic. Should bubble, NOT be
+        # downgraded to guarded.
+        stub = RetryingStubLLMAdapter([ValueError("programmer error in adapter")])
+        with pytest.raises(ValueError, match="programmer error"):
+            ingest_statement(
+                statement_text="stmt",
+                container=_container(stub, tmp_path),
+            )
 
 
 # ----------------------------------------------------------------------

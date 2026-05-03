@@ -61,9 +61,18 @@ Spec sources:
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, ValidationError
+
+from prototype_v3.llm_core.llm_adapter import LLMProviderError
+
+# Per ARCHITECTURE.md §"Application layer — ingestion orchestrators":
+# only provider-level exceptions are caught and downgraded to "guarded".
+# Programmer errors (ValueError, AttributeError, KeyError) bubble.
+PROVIDER_EXCEPTIONS = (LLMProviderError, httpx.HTTPError, asyncio.TimeoutError)
 
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     ParsedExercise,
@@ -144,7 +153,7 @@ def ingest_statement(
         cot_messages = build_cot_prompt(statement_text, corrections=corrections)
         try:
             cot_response = llm_adapter.parse_structured(cot_messages, CotReasoningModel)
-        except Exception as exc:
+        except PROVIDER_EXCEPTIONS as exc:
             return _guarded_result(
                 statement_text=statement_text,
                 errors=(),
@@ -176,7 +185,7 @@ def ingest_statement(
             )
             try:
                 cot_response = llm_adapter.parse_structured(cot_messages, CotReasoningModel)
-            except Exception as exc:
+            except PROVIDER_EXCEPTIONS as exc:
                 return _guarded_result(
                     statement_text=statement_text,
                     errors=tuple(accumulated_errors),
@@ -206,9 +215,10 @@ def ingest_statement(
             try:
                 raw_exercise = llm_adapter.parse_structured(ext_messages, ParsedExercise)
                 last_raw_json = raw_exercise.model_dump_json()
-            except (ValidationError, Exception) as exc:
-                # Stage 1 unrecoverable failure (Pydantic) OR provider
-                # exception — both terminate the loop.
+            except (ValidationError, *PROVIDER_EXCEPTIONS) as exc:
+                # Stage 1 Pydantic structural failure OR provider exception —
+                # both terminate the loop with guarded outcome. Programmer
+                # errors (ValueError, AttributeError) bubble per ARCH:3201.
                 return _guarded_result(
                     statement_text=statement_text,
                     errors=tuple(accumulated_errors),

@@ -46,6 +46,18 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel
 
 
+class LLMProviderError(Exception):
+    """Baseline exception for LLM-provider transport failures.
+
+    Per ARCHITECTURE.md §"Application layer — ingestion orchestrators":
+    every concrete adapter (Anthropic, OpenAI, Gemini) raises this in
+    place of provider-specific exceptions. The live orchestrator
+    `generate_paths_from_live_statement` catches `LLMProviderError`,
+    `httpx.HTTPError`, and `asyncio.TimeoutError` — programmer errors
+    bubble up.
+    """
+
+
 @runtime_checkable
 class LLMAdapter(Protocol):
     """Provider-agnostic LLM interface."""

@@ -571,6 +571,43 @@ Categories:
   - **Container key access verified**: `ingest_statement` reads only `container["llm_adapter"]` and `container["correction_store"]`. Other keys (e.g. `discovery_config`) belong to PR-20's path-flow orchestrator, not PR-19.
   - **The `corrections` 3-tuple shape** matches PR-15b's RQ-15 template signature `(statement_excerpt, wrong, correct)`. PR-19 builds the tuple from `CorrectionExample`'s fields via `_excerpt` to keep prompt budget bounded.
 
+## PR-20 — Path-flow orchestrators (cached + live) + `TeacherStatementPathFlowResult`
+
+**Spec source**: `pr-details.md` PR-20; `ARCHITECTURE.md` §"Application layer — ingestion orchestrators" lines 3182-3219; existing stubs at `generate_paths_from_statement.py` + `generate_paths_from_live_statement.py`.
+
+**4 spec contradictions resolved**:
+
+  1. **Live → cached delegation?** ARCH:3189 says live mode "delegates to `generate_paths_from_statement`". Existing stub explicitly says they "do NOT call each other".
+     **Resolution**: NO delegation — both orchestrators are independent thin wrappers. Stub doc wins (clearer flow + no double-layer ingestion). Live mode runs `ingest_statement(extraction_payload=None, skip_cot=False)` directly + `generate_path_trees`. Cached mode runs `ingest_statement(extraction_payload=..., skip_cot=True)` + `generate_path_trees`. Shared post-processing via `_flow_outcome_code` + `_flow_summary` helpers in `dto.py`.
+
+  2. **Provider exception scope.** ARCH:3191-3201 defines NARROW catch: `(LLMProviderError, httpx.HTTPError, asyncio.TimeoutError)`. PR-19 stub doc said "any exception". `LLMProviderError` didn't exist in `llm_core/llm_adapter.py`.
+     **Resolution**: Added `class LLMProviderError(Exception)` baseline to `llm_core/llm_adapter.py` (5 LOC). Live orchestrator's `PROVIDER_EXCEPTIONS = (LLMProviderError, httpx.HTTPError, asyncio.TimeoutError)`. **Also narrowed PR-19's three `except Exception` blocks to the same set** (see below — bug surfaced by reviewer-mode probe).
+
+  3. **`Container` type.** ARCH uses `Container: TypedDict` (PR-21). PR-19 used `dict[str, Any]`.
+     **Resolution**: PR-20 follows PR-19 pattern — `dict[str, Any]` until PR-21 ships TypedDict. Live orchestrator does eager `container["llm_adapter"]` and `container["correction_store"]` access at top — KeyError bubbles per ARCH:3201 (programmer error).
+
+  4. **DTO scope.** pr-details PR-20 §3 listed all 8 DTOs as PR-20 work. PR-19 already shipped 7.
+     **Resolution**: Only `TeacherStatementPathFlowResult` ships in PR-20 (~30 LOC). Plus `_flow_outcome_code` + `_flow_summary` helpers (~30 LOC).
+
+**REAL BUG surfaced by reviewer-mode probe** (Probe 4):
+
+  - PR-19's three `except Exception` blocks were too broad. A `ValueError` from a buggy adapter (programmer error per ARCH:3201) was being silently downgraded to `outcome="guarded"` instead of bubbling.
+  - **Fix in PR-20 commit**: narrowed the catches to `PROVIDER_EXCEPTIONS = (LLMProviderError, httpx.HTTPError, asyncio.TimeoutError)`. Step 2's catch keeps `ValidationError` (Pydantic structural failure on LLM output is a known recoverable condition that triggers retry with feedback).
+  - **PR-19 tests updated**: `TestProviderExceptions` tests now use `LLMProviderError` instead of bare `RuntimeError`. New test `test_programmer_error_bubbles` pins the new contract.
+  - **PR-20 test added**: `test_valueerror_from_adapter_bubbles` exercises the same contract through the live orchestrator.
+
+**Architecture guards**:
+  - **Guard 1** (`path_discovery/` upstream-only imports): unchanged. Orchestrators live in `physics/`, not `path_discovery/`.
+  - **Guard 2** (`physics/` → `path_discovery/` direction): physics is downstream of path_discovery, so importing `generate_path_trees` and `PathTree` is the normal direction. ✅
+  - **NEW guard**: `tests/architecture/test_dto_serializable.py` — instantiates each ingestion DTO with synthetic data, runs `dataclasses.asdict → json.dumps → json.loads → DTO.__init__`, asserts equality. Catches non-JSON-safe fields (set, datetime, Callable). Per ARCH:3228.
+
+**Implications / follow-up**:
+  - **PR-21 (bootstrap)**: when shipping `Container` TypedDict, PR-20 callers can pass typed instance; orchestrator signatures stay `dict[str, Any]` (forward-compatible).
+  - **PR-22 (CLI/Streamlit)**: stable API ready. `path_trees: dict[goal_id, PathTree]` exactly matches multi-goal UI needs.
+  - **PR-23 (final architecture guards)**: `test_dto_serializable.py` is now in place — PR-23 may extend it but no scope conflict.
+  - **`encounter_simple` fixture fallback outcome**: this fixture is marked DRAFT in `tests/fixtures/acceptance/NOTES.md` — fallback outcome (BFS finds no path) is expected, not a bug. Reviewer-mode probe surfaced it as informational.
+  - **Spec sanction**: implicit (multiple internal contradictions; picked the option each time that aligns with ARCH:3201 — the "narrow catch" canonical anchor — and stub doc clarity).
+
 **PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
   - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.
