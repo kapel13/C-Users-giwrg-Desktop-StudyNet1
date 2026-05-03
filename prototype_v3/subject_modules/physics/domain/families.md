@@ -866,4 +866,163 @@ yet been mapped to a chapter use `curriculum: TBD`.
   status: reserved
   introduced_in: v3.0
   defined_in: physics/domain/dynamics_laws.py::flat_newton_y_rules
+
+---
+
+# ───────────────────────────────────────────────────────────────────────
+# PR-25a — Active runtime families added for catalogue completeness
+# ───────────────────────────────────────────────────────────────────────
+
+- id: dynamics.newton_x
+  greek_name: 2ος νόμος Νεύτωνα κατά x
+  description: >
+    Per-segment Newton's 2nd law on the x-axis: fnx = m·ax. Generic
+    axis-scoped variant emitted alongside dynamics.newton_y; together they
+    cover full 2D Newton dispatch.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/dynamics_laws.py::newton_axis_laws
+
+---
+
+- id: dynamics.newton_y
+  greek_name: 2ος νόμος Νεύτωνα κατά y
+  description: >
+    Per-segment Newton's 2nd law on the y-axis: fny = m·ay. Y-axis
+    counterpart of dynamics.newton_x.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/dynamics_laws.py::newton_axis_laws
+
+---
+
+- id: events.ground_impact
+  greek_name: Συμβάν πρόσκρουσης στο έδαφος
+  description: >
+    Phase-event rule: at a phase tagged with ground_impact, asserts y = 0
+    plus signed-vy fallback for the impact moment. Emitted whenever a
+    body's phase_events maps a phase to GROUND_IMPACT.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/events.py::_ground_impact_rules
+
+---
+
+- id: projectile.angle_from_vx_vm
+  greek_name: Γωνία από vx και μέτρο ταχύτητας
+  description: >
+    Inverse trig relation: θ = acos(vx / vm). Gives the launch / motion
+    angle when the horizontal component vx and total magnitude vm are known.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_horizontal_motion_laws
+
+---
+
+- id: projectile.angle_from_vy_vm
+  greek_name: Γωνία από vy και μέτρο ταχύτητας
+  description: >
+    Inverse trig relation: θ = asin(vy / vm). Vertical-component
+    counterpart of projectile.angle_from_vx_vm.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_vertical_motion_laws
+
+---
+
+- id: projectile.decomposition_horizontal
+  greek_name: Ανάλυση οριζόντιας συνιστώσας στην εκτόξευση
+  description: >
+    Horizontal launch-decomposition: vx = vm · cos(θ). Applied at the
+    launch phase when angle and magnitude are given.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_launch_decomposition_rules
+
+---
+
+- id: projectile.decomposition_vertical_launch
+  greek_name: Ανάλυση κατακόρυφης συνιστώσας στην εκτόξευση
+  description: >
+    Vertical launch-decomposition: vy = vm · sin(θ). Vertical counterpart
+    of projectile.decomposition_horizontal.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_launch_decomposition_rules
+
+---
+
+- id: projectile.displacement_update_x
+  greek_name: Ενημέρωση οριζόντιας θέσης
+  description: >
+    Horizontal-axis displacement update: dx = vx · dt (constant vx σε
+    projectile motion, since ax = 0 horizontally).
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_horizontal_motion_laws
+
+---
+
+- id: projectile.displacement_update_y
+  greek_name: Ενημέρωση κατακόρυφης θέσης
+  description: >
+    Vertical-axis displacement update under gravity: dy = vy·dt − ½·g·dt².
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_vertical_motion_laws
+
+---
+
+- id: projectile.inverse_magnitude_vm_from_vx
+  greek_name: Μέτρο ταχύτητας από vx
+  description: >
+    Magnitude derived from horizontal component: vm = vx / cos(θ).
+    Inverse of projectile.decomposition_horizontal.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_horizontal_motion_laws
+
+---
+
+- id: projectile.inverse_magnitude_vm_from_vy
+  greek_name: Μέτρο ταχύτητας από vy
+  description: >
+    Magnitude derived from vertical component: vm = vy / sin(θ).
+    Inverse of projectile.decomposition_vertical_launch.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_vertical_motion_laws
+
+---
+
+- id: projectile.velocity_update_x
+  greek_name: Ενημέρωση οριζόντιας ταχύτητας
+  description: >
+    Horizontal velocity stays constant στο projectile motion: vx_end = vx_start.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_horizontal_motion_laws
+
+---
+
+- id: projectile.velocity_update_y
+  greek_name: Ενημέρωση κατακόρυφης ταχύτητας
+  description: >
+    Vertical velocity update under gravity: vy_end = vy_start − g·dt.
+  curriculum: TBD
+  status: active
+  introduced_in: v3.0
+  defined_in: physics/domain/core_laws.py::projectile_vertical_motion_laws
 ```
