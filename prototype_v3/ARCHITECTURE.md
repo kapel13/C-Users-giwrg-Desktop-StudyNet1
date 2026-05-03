@@ -405,7 +405,7 @@ def discover_paths(
         ...
 ```
 
-The caller (`generate_path_trees` use case in `physics/ingestion/application/use_cases/`) performs all `ParsedExercise → primitive` conversion **once per goal**: `initial_state` from `_build_initial_state(exercise.known)` then merged with the per-goal `extra_known` (RQ-3), and `goal: QuantityRef` from `QuantityRef.from_render(goal_spec.quantity)` (RQ-1) for each `goal_spec` in `exercise.goals`. The BFS engine itself stays single-goal — it is invoked once per `GoalSpec` and the orchestrator collects the resulting `PathTree` instances into a `dict[goal_id, PathTree]`. The BFS engine never imports a physics type — it satisfies the design-goal directional dependency *Nothing in `path_discovery` imports from `physics`* (see Dependency Graph).
+The caller (`generate_path_trees` use case in `path_discovery/application/use_cases/`) performs all `ParsedExercise → primitive` conversion **once per goal**: `initial_state` from `_build_initial_state(exercise)` (which preloads smart-givens implied constants per §"Smart-givens preloading") then merged with the per-goal `extra_known` (RQ-3), and `goal: QuantityRef` from `QuantityRef.from_render(goal_spec.quantity)` (RQ-1) for each `goal_spec` in `exercise.goals`. The BFS engine itself stays single-goal — it is invoked once per `GoalSpec` and the orchestrator collects the resulting `PathTree` instances into a `dict[goal_id, PathTree]`. The BFS **engine** never imports a physics type — it satisfies the design-goal directional dependency *Nothing in `path_discovery/{engines,domain}/` imports from `physics`* (the wiring `application/` layer is where physics types necessarily enter; see Dependency Graph and Guard 1's narrowed scope).
 
 **2. Removal of the `active_rule_families` filter inside the rule expansion loop** (RQ-2). v2 lines 75–76:
 
@@ -3596,17 +3596,25 @@ The dependency graph and module-boundary rules in this document are not just doc
 Three import-direction guards:
 
 ```python
-# Guard 1: path_discovery never imports from physics (subject-agnostic solver).
+# Guard 1: path_discovery's subject-agnostic core (engines/ + domain/) never
+# imports from physics. The application/ wiring layer is intentionally
+# exempt — see «Application layer Guard 1 narrowing» note below + plan-
+# deviations PR-18.
 FORBIDDEN_FROM_SOLVER = {"prototype_v3.subject_modules.physics"}
 SOLVER_MODULES = [
     "prototype_v3.path_discovery.engines.numerical_bfs.discovery_engine",
     "prototype_v3.path_discovery.engines.numerical_bfs.cycle_detection",
     "prototype_v3.path_discovery.engines.numerical_bfs.goal_reaching",
     "prototype_v3.path_discovery.engines.numerical_bfs.path_tree_builder",
-    "prototype_v3.path_discovery.application.use_cases.generate_path_trees",
     "prototype_v3.path_discovery.domain.path",
     "prototype_v3.path_discovery.domain.path_step",
     "prototype_v3.path_discovery.domain.path_tree",
+    # NOTE: path_discovery.application.use_cases.generate_path_trees IS NOT
+    # a SOLVER_MODULE — it is the wiring layer that imports physics types
+    # (`ParsedExercise`, `all_rules_for_exercise_resolved`,
+    # `preload_constants`) to feed the subject-agnostic BFS engine with
+    # primitives. The orchestrator is intentionally subject-aware; the
+    # invariant scopes to engines/ and domain/. See plan-deviations PR-18.
 ]
 # (test asserts: no transitive import from any SOLVER_MODULE into FORBIDDEN_FROM_SOLVER.)
 

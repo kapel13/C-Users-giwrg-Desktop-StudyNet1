@@ -21,11 +21,9 @@ Structure:
       generate_path_trees.py   per-goal orchestrator — returns
                                dict[goal_id, PathTree] from ParsedExercise.goals
                                (renamed from v2 single-goal generate_path_tree
-                               in commit cdbc7e9; multi-goal model)
-      generate_teacher_paths.py  legacy v2 entry point — STATUS: superseded
-                               by generate_path_trees (kept temporarily for
-                               import-graph stability, will be removed once
-                               implementation lands)
+                               in commit cdbc7e9; multi-goal model). Implemented
+                               in PR-18; the legacy `generate_teacher_paths.py`
+                               stub was deleted in the same PR.
 
 See ARCHITECTURE.md §"Multi-goal exercises" and §RQ-7 for the multi-goal
 orchestration design.

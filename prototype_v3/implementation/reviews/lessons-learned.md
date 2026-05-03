@@ -270,3 +270,91 @@ The path-geometry bridge `dy = -ds·sin(phi)` is intuitive going up the slope, b
 
 References: physics/domain/inclined_plane_laws.py:142, ARCHITECTURE.md §"inclined_plane_laws.py — Path geometry bridge"
 -->
+
+## 2026-05-02 — [llm] Worked-example JSONs in prompts ship MINIFIED, not pretty-printed (PR-15b)
+
+PR-15a's 3 worked examples were embedded as pretty-printed JSON (newlines + indentation) for human readability. Empirical measurement during PR-15b shows the whitespace tax is **~10 % of total tokens** (not 30–40 % as a naive «JSON minification can save 30 %» rule of thumb would suggest — Greek-heavy mixed prompts have less proportional whitespace per content unit than ASCII-only payloads). Concretely, with all 9 worked examples in the prompt:
+
+- Pretty-printed: 16 194 chars / 7 059 tokens.
+- Minified (no whitespace, `json.dumps(obj, separators=(',', ':'), ensure_ascii=False)`): 14 653 chars / 6 336 tokens.
+- Reduction: 1 541 chars (9.5 %) / 723 tokens (10.2 %).
+
+Empty-array drops add another ~120 tokens: omitting `"interactions":[]`, `"relations":[]`, `"newton_third_law_pairs":[]` from examples that don't use them (they're optional-with-default in the schema, so the LLM does not need to see them in every example). Combined: **6 215 tokens at PR-15b ship time, 844-token absolute saving (12.0 %) vs pretty-with-empty-arrays baseline**.
+
+10 % is small enough that you could naively dismiss it as «no point bothering» — but it's load-bearing under cap pressure. Pre-PR-15b the prompt had 228 tokens of headroom under the 4 K cap; post-additions (6 fixture examples + 3 templates) it was 580 tokens over the 4.5 K re-baseline cap. The minification + empty-drop combo is what kept the cap raise from being even larger (would have needed 7 000+ instead of 6 500). When budget is tight, every percent compounds.
+
+Lesson: when a worked example is in a system prompt that is sent on every call, the JSON's whitespace is a permanent recurring cost. Minify at definition time. Use a `_pretty_json_for_humans(name)` debug helper if needed for code review, but the production constant stays minified. **Don't trust generic «JSON minification saves X %» numbers — measure for your specific prompt with your tokenizer of record.** Greek+English+JSON has different whitespace ratios than pure-ASCII JSON-API payloads.
+
+References: `subject_modules/physics/ingestion/engine/prompt_builder.py` (all 9 example JSONs minified inline), plan-deviations PR-15b «System-prompt token cap re-baselined» Step 4 measurement table (the empirical 7059→6336→6215 progression).
+
+## 2026-05-02 — [tooling] Tokenizer measurements need version + context captured per-entry (PR-15b)
+
+The PR-15a `lessons-learned.md` entry from earlier today claimed the system prompt measured 3203 tokens. The PR-15b implementation re-measured the same `SYSTEM_PROMPT` constant on the same day and got **3772 tokens** — 569 tokens (17.7%) higher. The discrepancy was never resolved: either the original measurement used a different tokenizer encoding (cl100k_base vs an older or model-specific encoding), a different tiktoken version (tokenizer rules can shift across releases), the measurement was taken before some uncatalogued post-PR-15a edit landed, or there was simple human/copy-paste error in the original log entry. The char-based smoke test (`< 14 000`) had passed comfortably the whole time, so no CI guard caught the drift.
+
+Net effect: PR-15b's token-budget plan was built on the wrong baseline number, and the «800-token headroom» the spec claimed was actually 228 tokens. The downstream cascade was a re-baselining event mid-implementation and a much larger re-baseline at the end (4K → 6.5K).
+
+Lesson: every lessons-learned entry that cites a tokenizer measurement MUST also cite (a) tokenizer library + version (`tiktoken 0.12.0`), (b) encoding name (`cl100k_base`), and (c) a way to reproduce (`from prompt_builder import SYSTEM_PROMPT; len(enc.encode(SYSTEM_PROMPT))`). Without these three, the number is unverifiable on read-back. Same discipline applies to character counts when they're load-bearing.
+
+Future improvement: PR-23 architecture guard for token-budget should run the tokenizer in CI so a re-baseline event surfaces immediately on PR diff, not by a downstream PR's accidental re-measurement.
+
+References: `lessons-learned.md` original entry «Token-budget verification needs a real tokenizer» (the entry being amended), plan-deviations PR-15b Step 1 measurement.
+
+## 2026-05-03 — [process] When the spec self-contradicts, count references — the dominant interpretation usually wins (PR-18)
+
+PR-18's file location had a 2-way contradiction in the spec itself:
+ARCHITECTURE.md line 408 said `physics/ingestion/application/use_cases/generate_path_trees.py`
+while ARCHITECTURE.md line 3606 (SOLVER_MODULES list) said
+`prototype_v3.path_discovery.application.use_cases.generate_path_trees`. My
+first instinct was to «pick the more architecturally clean location» —
+which led me to recommend Option B (move to physics/ingestion). The
+**actual** spec-true path emerged only after a comprehensive grep:
+8 spec/code references said path_discovery, only 1 (line 408) said
+physics/ingestion. The dominant interpretation was clearly path_discovery.
+
+The «cleaner architecture» framing was misleading because the file was
+ALREADY at path_discovery, the existing CLI consumer ALREADY imported
+from there, and the `path_discovery/__init__.py` description ALREADY
+documented it there. Moving would have created MORE drift, not less.
+
+The fix: tighten Guard 1's scope to match the documented architectural
+intent (the existing module-stub docstring literally said «the CI guards
+explicitly account for the application layer» — but the implementation
+hadn't followed through). Single-location structural fix that preserves
+the critical invariant («BFS engine + data types stay subject-agnostic»)
+and unblocks future application/ orchestrators transparently.
+
+Lesson: when spec self-contradicts, do an exhaustive cross-reference
+count BEFORE choosing. The dominant reference usually represents the
+load-bearing interpretation; outliers are often paragraph-level drift
+that crept in during edits. A 30-second grep saves a multi-PR file move.
+
+References: `plan-deviations.md` PR-18 entry (full discovery + 8:1 ratio
++ resolution); `tests/architecture/test_import_graph.py`
+(`GUARD1_PATH_DISCOVERY_EXEMPT_DIRS` constant + `_iter_guard1_files`
+narrowed iterator + `test_application_layer_is_intentionally_exempt`
+positive-case pin); ARCHITECTURE.md line 408 (now patched) + line 3606
+(SOLVER_MODULES list, now annotated).
+
+## 2026-05-02 — [testing] Reviewer-mode probing catches bugs that spec-driven tests miss (PR-17)
+
+PR-17's acceptance criteria in pr-details exhaustively cover the documented cases of `harvest`'s confidence reinforce/decay logic — but only for the **single-existing-entry** scenario. The 30 spec-driven tests all passed; the implementation looked correct. A reviewer-mode probe through edge cases (running the same harvest sequence with multiple existing entries of mixed agreement) surfaced a real bug: the original implementation treated the entire batch as «disagreeing» whenever any disagreement existed, decaying agreeing entries that should have been reinforced.
+
+Spec single-entry decomposition does not generalise unambiguously to multi-entry cases. The author has to make a per-entry-vs-batch-level decision; the spec doesn't specify which is correct. My first impl picked batch-level (treat the collision as «one event») without realising it; reviewer-mode caught the divergence by exercising the multi-entry path.
+
+Lesson: even with strict TDD red-phase discipline, spec-driven tests have a coverage ceiling at «documented cases». Reviewer-mode is a separate pass that probes edge cases the spec authors did not anticipate. Both passes are necessary; neither replaces the other. For complex stateful methods (`harvest`, `merge`, `migrate`, etc.), schedule explicit reviewer-mode time after the spec-driven tests pass.
+
+The reviewer-mode probe also caught a defensive issue (negative `top_k` falling into Python's negative-slice semantics — silent surprise instead of empty result). Single-line fix, but the test was missing.
+
+References: `tests/physics/test_correction_store.py::TestMixedAgreeingAndDisagreeing`, `subject_modules/physics/ingestion/correction_store.py::PhysicsCorrectionStore.harvest` (per-entry handling block), `query_by_text` top_k clamp.
+
+## 2026-05-02 — [process] Spec scope and spec cap can be internally inconsistent — measure before promising (PR-15b)
+
+The PR-15b spec asked for «6 additional worked examples + RQ-15 corrections template + RQ-16 retry templates, total system prompt < 4K tokens». Empirically the 6 fixture-aligned examples alone cost ~3K tokens (avg 500 tokens each, range 411–982) — that exceeds the 4K cap before any rule text is in the prompt. The 4K cap was set in PR-15a era based on a token estimate that never measured what 6 fixture-shape examples actually cost.
+
+The implementation flow: estimate (720 tokens) → first re-baseline (4500 cap) → empirical (3287 tokens, 4.5× over estimate) → re-baseline again (6500 cap, after measuring all four compression strategies). Two re-baselines in one PR is a smell. The smell points at the original spec writing, not at the implementation: nobody measured whether 6 fixture-aligned examples could actually fit in 4K before promising it.
+
+Lesson: when a future PR's spec contains both a content scope («6 examples») and a budget («< 4K tokens»), measure a representative content unit BEFORE locking the budget. A single existing fixture's JSON serialized through tiktoken takes <30 seconds and gives a calibrated multiplier. Without that, the spec is asserting a relationship between two unmeasured quantities — and the spec author becomes a hostage to the eventual implementer's discovery that the math doesn't work.
+
+Same principle applies to LOC estimates, but tokens are a sharper case because the cost is non-linear (lost-in-the-middle, cache breakpoints) rather than just labor-hours.
+
+References: plan-deviations.md PR-15b «System-prompt token cap re-baselined» (the full Step 1–5 measurement audit), pr-details.md PR-15b §5 (the original «< 4K» that didn't survive contact with reality).

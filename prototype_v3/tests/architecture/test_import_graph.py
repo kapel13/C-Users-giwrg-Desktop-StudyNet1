@@ -52,6 +52,21 @@ BOOTSTRAP_ROOT = _V3_ROOT / "bootstrap"
 # ----------------------------------------------------------------------
 PHYSICS_FORBIDDEN_PREFIX = "prototype_v3.subject_modules.physics"
 
+# Guard 1 narrowing (PR-18): the «no physics imports under path_discovery/»
+# rule scopes to the SUBJECT-AGNOSTIC sub-layers — engines/ (BFS algorithm)
+# and domain/ (data types). The application/ layer is the WIRING layer
+# that intentionally imports physics types (`ParsedExercise`, the rule
+# library, `preload_constants`) to feed the BFS engine with primitives.
+# Per ARCHITECTURE.md design goal #1, the critical invariant is that the
+# BFS engine + data types stay subject-agnostic — orchestrators are
+# necessarily subject-aware. See plan-deviations PR-18 for the full
+# rationale and survey ratio (8:1 in favor of this scoping).
+GUARD1_PATH_DISCOVERY_EXEMPT_DIRS: frozenset[str] = frozenset(
+    {
+        "application",  # path_discovery/application/{use_cases, dto.py}
+    }
+)
+
 # Guard 3: organizational / student-side modules NEVER imported by the
 # teacher hot path. Stored as exact dotted paths so ".scenario_extras"
 # (hypothetical sibling) isn't accidentally banned.
@@ -73,6 +88,25 @@ def _iter_python_files(root: Path) -> Iterator[Path]:
         return
     for path in root.rglob("*.py"):
         if "__pycache__" in path.parts:
+            continue
+        yield path
+
+
+def _iter_guard1_files(root: Path) -> Iterator[Path]:
+    """Like `_iter_python_files`, but for Guard 1 specifically: skips the
+    `application/` sub-tree under `path_discovery/` per the GUARD1_PATH_
+    DISCOVERY_EXEMPT_DIRS narrowing. Use this when scanning path_discovery
+    for the «no physics imports» invariant; use the unscoped iterator
+    everywhere else.
+    """
+    for path in _iter_python_files(root):
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            yield path
+            continue
+        # If the FIRST path component is in the exempt set, skip.
+        if rel.parts and rel.parts[0] in GUARD1_PATH_DISCOVERY_EXEMPT_DIRS:
             continue
         yield path
 
@@ -125,13 +159,39 @@ def _violations(
 # ----------------------------------------------------------------------
 class TestGuard1PathDiscoverySubjectAgnostic:
     def test_no_physics_imports_in_path_discovery(self) -> None:
-        files = list(_iter_python_files(PATH_DISCOVERY_ROOT))
+        # Guard 1 scopes to the subject-agnostic sub-layers
+        # (engines/ + domain/), exempting application/ which is the
+        # wiring layer between physics ingestion and the BFS engine.
+        # See `GUARD1_PATH_DISCOVERY_EXEMPT_DIRS` rationale + plan-
+        # deviations PR-18 for why the narrowing is correct (and why
+        # the BFS-engine-level invariant is preserved).
+        files = list(_iter_guard1_files(PATH_DISCOVERY_ROOT))
         assert files, "path_discovery/ has no .py files — guard cannot run"
         violations = _violations(files, forbidden_prefix=PHYSICS_FORBIDDEN_PREFIX)
         assert violations == [], (
-            "Guard 1 violations (path_discovery/* must not import physics):\n"
-            + "\n".join(f"  • {v} — violates Guard 1" for v in violations)
+            "Guard 1 violations (path_discovery/{engines,domain}/* "
+            "must not import physics):\n" + "\n".join(f"  • {v} — violates Guard 1" for v in violations)
         )
+
+    def test_application_layer_is_intentionally_exempt(self) -> None:
+        # Pin the exemption: this test would FAIL if a future commit
+        # accidentally re-broadened Guard 1 to scan application/. The
+        # generate_path_trees use case CORRECTLY imports physics types
+        # (ParsedExercise, all_rules_for_exercise_resolved, preload_constants).
+        unscoped_files = list(_iter_python_files(PATH_DISCOVERY_ROOT))
+        guard1_scope = list(_iter_guard1_files(PATH_DISCOVERY_ROOT))
+        # The narrowing must skip at least one file (the application
+        # layer is non-empty in the current repo).
+        skipped = set(unscoped_files) - set(guard1_scope)
+        assert skipped, (
+            "Guard 1 scoping is supposed to exempt application/ but no files "
+            "were skipped — either the directory doesn't exist or the iterator "
+            "scoping regressed. Verify GUARD1_PATH_DISCOVERY_EXEMPT_DIRS."
+        )
+        # Every skipped file must be under one of the exempt dirs.
+        for f in skipped:
+            rel_first = f.relative_to(PATH_DISCOVERY_ROOT).parts[0]
+            assert rel_first in GUARD1_PATH_DISCOVERY_EXEMPT_DIRS
 
 
 # ----------------------------------------------------------------------
@@ -376,12 +436,16 @@ class TestFailureMessageFormat:
     ],
 )
 def test_phase_1_codebase_clean(
-    root_name: str,  # used in parametrize id only
+    root_name: str,
     root: Path,
     forbidden_prefix: str,
 ) -> None:
-    _ = root_name  # acknowledge the parametrized argument
     """Top-level smoke: the ACTUAL repo state passes Guards 1 and 2 cleanly."""
-    files = list(_iter_python_files(root))
+    # Guard 1 (path_discovery) uses the narrowed scope; Guard 2 (llm_core)
+    # has no exempt sub-dir, so use the unscoped iterator there.
+    if root_name == "path_discovery":
+        files = list(_iter_guard1_files(root))
+    else:
+        files = list(_iter_python_files(root))
     violations = _violations(files, forbidden_prefix=forbidden_prefix)
     assert violations == [], "\n".join(violations)

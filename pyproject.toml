@@ -25,6 +25,11 @@ dev = [
     "pytest-cov>=4.1",
     "ruff>=0.5",
     "pre-commit>=3.5",
+    # PR-15b: tiktoken-based token-budget assertion in tests/physics/test_prompt_builder.py.
+    # Per lessons-learned 2026-05-02 ("Token-budget verification needs a real tokenizer,
+    # not a char heuristic"). cl100k_base is used as the closest publicly-available
+    # proxy for Anthropic's tokenizer (~5-10% margin error, acceptable vs the 4K cap).
+    "tiktoken>=0.7",
 ]
 
 [tool.setuptools.packages.find]

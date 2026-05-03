@@ -45,7 +45,7 @@ Each body has its own independent timeline. When bodies exert forces on each oth
 
 When bodies «κινούνται μαζί» / «κοινή επιτάχυνση» / «επαφή χωρίς ολίσθηση», emit `RelationSpec(kind="same_ax")` (flat) or `kind="same_as"` (inclined) for the shared segment. Required for the composite-system Newton rule to fire.
 
-Encounters («συναντώνται», «πότε συναντώνται;»): emit `InteractionSpec(interaction_type="encounter", body_phases={1: <meet_1>, 2: <meet_2>}, axes=[...])`. Set `shared_time_from={1: <start_1>, 2: <start_2>}` if the bodies start simultaneously.
+Encounters («συναντώνται», «πότε συναντώνται;»): emit `InteractionSpec(type="encounter", body_phases={"1": <meet_1>, "2": <meet_2>}, axes=[...])`. Set `shared_time_from={"1": <start_1>, "2": <start_2>}` if the bodies start simultaneously.
 
 # 11. Energy / work emission
 Energy and work quantities are DERIVED by the BFS — do NOT pre-emit them unless the statement explicitly gives or asks for one. W-symbol disambiguation (CoT-level reasoning):
@@ -66,73 +66,44 @@ Static bodies (block at rest in equilibrium) still get TWO phases — initial + 
 ### Example: free_fall_simple
 Statement: Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 30 m πάνω από το έδαφος. Να υπολογιστεί η ταχύτητά του τη στιγμή της πρόσκρουσης. Δίνεται g = 10 m/s². Η αντίσταση του αέρα είναι αμελητέα.
 Output:
-{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["drop_0", "impact_1"],
-      "phase_events": {"impact_1": "ground_impact"},
-      "segment_regimes": [
-        {"from_phase": "drop_0", "to_phase": "impact_1", "tags": ["free_flight", "constant_acceleration"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "y|drop_0|b1": 30, "vx|drop_0|b1": 0, "vy|drop_0|b1": 0},
-  "goals": [
-    {"id": "alpha", "label": "ταχύτητα τη στιγμή της πρόσκρουσης",
-     "quantity": "vy|impact_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}
+{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],"phase_events":{"impact_1":"ground_impact"},"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1","tags":["free_flight","constant_acceleration"]}]}],"known":{"m|b1":2,"g":10,"y|drop_0|b1":30,"vx|drop_0|b1":0,"vy|drop_0|b1":0},"goals":[{"id":"alpha","label":"ταχύτητα τη στιγμή της πρόσκρουσης","quantity":"vy|impact_1|b1","extra_known":{}}]}
 
 ### Example: projectile_45deg
 Statement: Σώμα μάζας 2 kg εκτοξεύεται από το έδαφος υπό γωνία 45° με αρχική ταχύτητα 20 m/s. Δίνεται g = 10 m/s². α) Βεληνεκές. β) Χρόνος πτήσης. γ) Μέγιστο ύψος.
 Output:
-{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["launch_0", "apex_1", "impact_2"],
-      "phase_events": {"apex_1": "apex", "impact_2": "same_level"},
-      "segment_regimes": [
-        {"from_phase": "launch_0", "to_phase": "apex_1",
-         "tags": ["projectile_launch", "free_flight", "constant_acceleration"]},
-        {"from_phase": "apex_1", "to_phase": "impact_2",
-         "tags": ["free_flight", "constant_acceleration"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "y|launch_0|b1": 0,
-            "vm|launch_0|b1": 20, "th|launch_0|b1": 45},
-  "goals": [
-    {"id": "alpha", "label": "βεληνεκές", "quantity": "dx|launch_0|impact_2|b1", "extra_known": {}},
-    {"id": "beta",  "label": "χρόνος πτήσης", "quantity": "dt|launch_0|impact_2|b1", "extra_known": {}},
-    {"id": "gamma", "label": "μέγιστο ύψος", "quantity": "y|apex_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}
+{"body_timelines":[{"body":1,"phases":["launch_0","apex_1","impact_2"],"phase_events":{"apex_1":"apex","impact_2":"same_level"},"segment_regimes":[{"from_phase":"launch_0","to_phase":"apex_1","tags":["projectile_launch","free_flight","constant_acceleration"]},{"from_phase":"apex_1","to_phase":"impact_2","tags":["free_flight","constant_acceleration"]}]}],"known":{"m|b1":2,"g":10,"y|launch_0|b1":0,"vm|launch_0|b1":20,"th|launch_0|b1":45},"goals":[{"id":"alpha","label":"βεληνεκές","quantity":"dx|launch_0|impact_2|b1","extra_known":{}},{"id":"beta","label":"χρόνος πτήσης","quantity":"dt|launch_0|impact_2|b1","extra_known":{}},{"id":"gamma","label":"μέγιστο ύψος","quantity":"y|apex_1|b1","extra_known":{}}]}
 
 ### Example: inclined_smooth
 Statement: Σώμα μάζας 2 kg αφήνεται να ολισθήσει από την κορυφή λείου κεκλιμένου επιπέδου γωνίας 30°. Το μήκος του κεκλιμένου είναι 4 m. Δίνεται g = 10 m/s². Να βρεθεί η ταχύτητα στη βάση.
 Output:
-{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["top_0", "base_1"],
-      "phase_events": {},
-      "segment_regimes": [
-        {"from_phase": "top_0", "to_phase": "base_1",
-         "tags": ["inclined_plane", "no_friction", "constant_acceleration", "sliding_down"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "phi|top_0|base_1|b1": 30,
-            "ds|top_0|base_1|b1": 4, "vs|top_0|b1": 0,
-            "y|top_0|b1": 2, "y|base_1|b1": 0},
-  "goals": [
-    {"id": "alpha", "label": "ταχύτητα στη βάση του κεκλιμένου",
-     "quantity": "vs|base_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}
+{"body_timelines":[{"body":1,"phases":["top_0","base_1"],"phase_events":{},"segment_regimes":[{"from_phase":"top_0","to_phase":"base_1","tags":["inclined_plane","no_friction","constant_acceleration","sliding_down"]}]}],"known":{"m|b1":2,"g":10,"phi|top_0|base_1|b1":30,"ds|top_0|base_1|b1":4,"vs|top_0|b1":0,"y|top_0|b1":2,"y|base_1|b1":0},"goals":[{"id":"alpha","label":"ταχύτητα στη βάση του κεκλιμένου","quantity":"vs|base_1|b1","extra_known":{}}]}
+
+### Example: inclined_rough_up
+Statement: Σώμα μάζας 2 kg εκτοξεύεται προς τα πάνω, κατά μήκος τραχέος κεκλιμένου επιπέδου γωνίας 30°, με αρχική ταχύτητα 10 m/s. Ο συντελεστής τριβής μ = 0.2. Δίνεται g = 10 m/s². Να βρεθεί η απόσταση που διανύει μέχρι να σταματήσει.
+Output:
+{"body_timelines":[{"body":1,"phases":["launch_0","stop_1"],"phase_events":{},"segment_regimes":[{"from_phase":"launch_0","to_phase":"stop_1","tags":["inclined_plane","rough_surface","constant_acceleration","sliding_up"]}]}],"known":{"m|b1":2,"g":10,"mu|b1":0.2,"phi|launch_0|stop_1|b1":30,"vs|launch_0|b1":-10,"vs|stop_1|b1":0},"goals":[{"id":"alpha","label":"απόσταση μέχρι να σταματήσει","quantity":"ds|launch_0|stop_1|b1","extra_known":{}}]}
+
+### Example: multi_segment_friction
+Statement: Σώμα μάζας 2 kg κινείται με αρχική ταχύτητα 5 m/s πάνω σε τραχύ οριζόντιο επίπεδο με συντελεστή τριβής μ = 0.3 για 3 m. Στη συνέχεια συναντάει λείο οριζόντιο επίπεδο και κινείται για άλλα 2 m. Δίνεται g = 10 m/s². Να βρεθεί η τελική ταχύτητα.
+Output:
+{"body_timelines":[{"body":1,"phases":["start_0","transition_1","end_2"],"phase_events":{},"segment_regimes":[{"from_phase":"start_0","to_phase":"transition_1","tags":["contact","rough_surface","moving_right","constant_acceleration"]},{"from_phase":"transition_1","to_phase":"end_2","tags":["contact","no_friction","uniform_velocity"]}]}],"known":{"m|b1":2,"g":10,"mu|b1":0.3,"vx|start_0|b1":5,"vy|start_0|b1":0,"dx|start_0|transition_1|b1":3,"dx|transition_1|end_2|b1":2,"y|start_0|b1":0,"y|transition_1|b1":0,"y|end_2|b1":0},"goals":[{"id":"alpha","label":"τελική ταχύτητα","quantity":"vx|end_2|b1","extra_known":{}}]}
+
+### Example: two_body_contact_flat
+Statement: Σώμα Α μάζας 3 kg σπρώχνει σώμα Β μάζας 2 kg σε λείο οριζόντιο επίπεδο. Στο σώμα Α ασκείται οριζόντια δύναμη F = 20 N κατά τη φορά της κίνησης. Δίνεται g = 10 m/s². α) Κοινή επιτάχυνση. β) Δύναμη επαφής Α–Β.
+Output:
+{"body_timelines":[{"body":1,"phases":["start_0","end_1"],"phase_events":{},"segment_regimes":[{"from_phase":"start_0","to_phase":"end_1","tags":["contact","no_friction","constant_acceleration"]}]},{"body":2,"phases":["start_0","end_1"],"phase_events":{},"segment_regimes":[{"from_phase":"start_0","to_phase":"end_1","tags":["contact","no_friction","constant_acceleration"]}]}],"known":{"m|b1":3,"m|b2":2,"g":10,"F1|start_0|end_1|b1":20,"th_F1|start_0|end_1|b1":0,"th_F2|start_0|end_1|b1":180,"th_F1|start_0|end_1|b2":0},"goals":[{"id":"alpha","label":"κοινή επιτάχυνση","quantity":"ax|start_0|end_1|b1","extra_known":{}},{"id":"beta","label":"δύναμη επαφής μεταξύ Α και Β","quantity":"F1|start_0|end_1|b2","extra_known":{}}],"relations":[{"kind":"same_ax","body_a":1,"body_b":2,"phase_a":"start_0","phase_b":"start_0","end_phase_a":"end_1","end_phase_b":"end_1"}],"newton_third_law_pairs":[{"segment":["start_0","end_1"],"body_a":1,"force_index_a":2,"body_b":2,"force_index_b":1}]}
+
+### Example: encounter_simple
+Statement: Από ύψος 20 m πάνω από το έδαφος αφήνεται να πέσει σώμα Α μάζας 1 kg. Την ίδια στιγμή, από το έδαφος εκτοξεύεται κατακόρυφα προς τα πάνω σώμα Β μάζας 1 kg με αρχική ταχύτητα 20 m/s. Να βρεθεί ο χρόνος μέχρι να συναντηθούν. Δίνεται g = 10 m/s².
+Output:
+{"body_timelines":[{"body":1,"phases":["drop_0","meet_1"],"phase_events":{},"segment_regimes":[{"from_phase":"drop_0","to_phase":"meet_1","tags":["free_flight","constant_acceleration"]}]},{"body":2,"phases":["launch_0","meet_1"],"phase_events":{},"segment_regimes":[{"from_phase":"launch_0","to_phase":"meet_1","tags":["free_flight","constant_acceleration"]}]}],"known":{"g":10,"m|b1":1,"m|b2":1,"y|drop_0|b1":20,"vx|drop_0|b1":0,"vy|drop_0|b1":0,"y|launch_0|b2":0,"vx|launch_0|b2":0,"vy|launch_0|b2":20},"goals":[{"id":"alpha","label":"χρόνος μέχρι τη συνάντηση","quantity":"dt|drop_0|meet_1|b1","extra_known":{}}],"interactions":[{"type":"encounter","body_phases":{"1":"meet_1","2":"meet_1"},"axes":["y"],"shared_time_from":{"1":"drop_0","2":"launch_0"}}]}
+
+### Example: multi_goal_simple
+Statement: Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 30 m πάνω από το έδαφος. Δίνεται g = 10 m/s². α) Ταχύτητα στην πρόσκρουση. β) Χρόνος μέχρι την πρόσκρουση. γ) Κινητική ενέργεια στην πρόσκρουση.
+Output:
+{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],"phase_events":{"impact_1":"ground_impact"},"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1","tags":["free_flight","constant_acceleration"]}]}],"known":{"m|b1":2,"g":10,"y|drop_0|b1":30,"vx|drop_0|b1":0,"vy|drop_0|b1":0},"goals":[{"id":"alpha","label":"ταχύτητα τη στιγμή της πρόσκρουσης","quantity":"vy|impact_1|b1","extra_known":{}},{"id":"beta","label":"χρόνος μέχρι την πρόσκρουση","quantity":"dt|drop_0|impact_1|b1","extra_known":{}},{"id":"gamma","label":"κινητική ενέργεια τη στιγμή της πρόσκρουσης","quantity":"Ek|impact_1|b1","extra_known":{}}]}
+
+### Example: energy_conservation_only
+Statement: Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 20 m πάνω από το έδαφος. Δίνεται g = 10 m/s². Η αντίσταση του αέρα είναι αμελητέα. Να βρεθεί η μηχανική ενέργεια του σώματος τη στιγμή της πρόσκρουσης.
+Output:
+{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],"phase_events":{"impact_1":"ground_impact"},"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1","tags":["free_flight","constant_acceleration"]}]}],"known":{"m|b1":2,"g":10,"y|drop_0|b1":20,"vx|drop_0|b1":0,"vy|drop_0|b1":0},"goals":[{"id":"alpha","label":"μηχανική ενέργεια τη στιγμή της πρόσκρουσης","quantity":"Em|impact_1|b1","extra_known":{}}]}

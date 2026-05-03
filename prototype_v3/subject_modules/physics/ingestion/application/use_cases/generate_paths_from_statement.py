@@ -37,7 +37,9 @@ Arguments:
                         by the shared `ingest_statement` signature) and
                         correction_store.
     discovery_config    Optional DiscoveryConfig override for BFS
-                        (max_depth, max_paths, max_queue_size). Default
+                        (max_depth, max_paths, max_total_states — see
+                        path_discovery/engines/numerical_bfs/discovery_engine.py;
+                        max_queue_size was dropped in PR-13c). Default
                         comes from the container.
 
 Control flow:

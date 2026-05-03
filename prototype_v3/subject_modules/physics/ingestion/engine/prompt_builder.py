@@ -1,35 +1,45 @@
-"""Physics statement ingestion prompt builder (PR-15a core).
+"""Physics statement ingestion prompt builder (PR-15a core + PR-15b extension).
 
-Per ARCHITECTURE.md §"prompt_builder.py" + pr-details PR-15a.
+Per ARCHITECTURE.md §"prompt_builder.py" + pr-details PR-15a + PR-15b.
 
 Public API
 ----------
 SYSTEM_PROMPT
     Static, cacheable Greek+English system prompt — identical in Step 1 (CoT)
-    and Step 2 (structured extraction). Sized < 4K tokens. Carries:
-    Greek-terminology table, canonical-symbol contract (kinematic + energy/work),
-    force-index/phase-naming conventions, multi-goal extraction rules, signed
-    dx/vx discipline, body-1 origin auto-injection, inclined-plane frame
-    (phi/vs/as/ds, motion-direction tags), Newton-3rd-law pair rules,
-    same_ax/same_as relation rules, and 3 worked examples
-    (free_fall_simple, projectile_45deg, inclined_smooth).
+    and Step 2 (structured extraction). Sized < 6500 tokens (re-baselined
+    twice per plan-deviations PR-15b «System-prompt token cap re-baselined»;
+    original spec said < 4K, PR-15a measured 3772 tokens, and the 6 PR-15b
+    fixture-aligned examples added ~2.4K tokens that were structurally
+    incompatible with the 4K cap). PR-15b ships at 6215 tokens. JSON example
+    payloads are minified inline (no whitespace); empty `interactions` /
+    `relations` / `newton_third_law_pairs` arrays are omitted. Carries:
+    Greek-terminology table, canonical-symbol contract (kinematic +
+    energy/work), force-index/phase-naming conventions, multi-goal
+    extraction rules, signed dx/vx discipline, body-1 origin auto-injection,
+    inclined-plane frame (phi/vs/as/ds, motion-direction tags),
+    Newton-3rd-law pair rules, same_ax/same_as relation rules, and 9 worked
+    examples (3 from PR-15a + 6 added in PR-15b: inclined_rough_up,
+    multi_segment_friction, two_body_contact_flat, encounter_simple,
+    multi_goal_simple, energy_conservation_only).
 
 build_cot_prompt(statement, *, corrections=(), structural_feedback=None)
-    Construct messages for the Step-1 chain-of-thought call. PR-15a renders
-    `corrections` and `structural_feedback` minimally (plain concatenation);
-    PR-15b replaces these with the full RQ-15 / RQ-16 Greek templates.
+    Construct messages for the Step-1 chain-of-thought call. PR-15b shape:
+    `corrections` is `Iterable[tuple[str, str, str]]` of
+    (statement_excerpt, wrong_excerpt, correct_excerpt) per RQ-15.
+    `structural_feedback` is rendered with the RQ-16 attempt-3 Greek template.
 
 build_extraction_prompt(statement, cot_reasoning, *, validation_feedback=None)
     Construct messages for the Step-2 structured-extraction call. The Step-1
     CoT free-text reasoning is replayed in the assistant role so the model
-    produces JSON conditioned on its own analysis.
+    produces JSON conditioned on its own analysis. `validation_feedback` is
+    rendered with the RQ-16 attempt-2 Greek template.
 
 get_response_format()
     Build the OpenAI `response_format` dict from `ParsedExercise`'s Pydantic
     JSON Schema. Asserts the serialized schema is < 30 KB (R9 risk mitigation
     — if this ever fires, refactor `RelationSpec.kind` enum into `$defs`).
 
-PR-15a does NOT make live LLM calls. Wiring into `ingest_statement.py` is
+PR-15b does NOT make live LLM calls. Wiring into `ingest_statement.py` is
 PR-19's job. This module is a pure prompt-construction utility.
 """
 
@@ -54,62 +64,46 @@ EXAMPLE_BLOCK_MARKER = "### Example:"
 _SCHEMA_SIZE_CAP_BYTES = 30 * 1024
 
 
-# ----------------------------------------------------------------------
-# Worked-example JSON payloads (3 in PR-15a; PR-15b adds 6 more)
-# ----------------------------------------------------------------------
+# ======================================================================
+# PR-15a — 3 baseline examples (kept verbatim)
+# ======================================================================
 _FREE_FALL_SIMPLE_STATEMENT = (
     "Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 30 m πάνω από το έδαφος. "
     "Να υπολογιστεί η ταχύτητά του τη στιγμή της πρόσκρουσης. "
     "Δίνεται g = 10 m/s². Η αντίσταση του αέρα είναι αμελητέα."
 )
 
-_FREE_FALL_SIMPLE_JSON = """{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["drop_0", "impact_1"],
-      "phase_events": {"impact_1": "ground_impact"},
-      "segment_regimes": [
-        {"from_phase": "drop_0", "to_phase": "impact_1", "tags": ["free_flight", "constant_acceleration"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "y|drop_0|b1": 30, "vx|drop_0|b1": 0, "vy|drop_0|b1": 0},
-  "goals": [
-    {"id": "alpha", "label": "ταχύτητα τη στιγμή της πρόσκρουσης",
-     "quantity": "vy|impact_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}"""
+_FREE_FALL_SIMPLE_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],'
+    '"phase_events":{"impact_1":"ground_impact"},'
+    '"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1",'
+    '"tags":["free_flight","constant_acceleration"]}]}],'
+    '"known":{"m|b1":2,"g":10,"y|drop_0|b1":30,"vx|drop_0|b1":0,"vy|drop_0|b1":0},'
+    '"goals":[{"id":"alpha","label":"ταχύτητα τη στιγμή της πρόσκρουσης",'
+    '"quantity":"vy|impact_1|b1","extra_known":{}}]}'
+)
 
 _PROJECTILE_45DEG_STATEMENT = (
     "Σώμα μάζας 2 kg εκτοξεύεται από το έδαφος υπό γωνία 45° με αρχική ταχύτητα 20 m/s. "
     "Δίνεται g = 10 m/s². α) Βεληνεκές. β) Χρόνος πτήσης. γ) Μέγιστο ύψος."
 )
 
-_PROJECTILE_45DEG_JSON = """{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["launch_0", "apex_1", "impact_2"],
-      "phase_events": {"apex_1": "apex", "impact_2": "same_level"},
-      "segment_regimes": [
-        {"from_phase": "launch_0", "to_phase": "apex_1",
-         "tags": ["projectile_launch", "free_flight", "constant_acceleration"]},
-        {"from_phase": "apex_1", "to_phase": "impact_2",
-         "tags": ["free_flight", "constant_acceleration"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "y|launch_0|b1": 0,
-            "vm|launch_0|b1": 20, "th|launch_0|b1": 45},
-  "goals": [
-    {"id": "alpha", "label": "βεληνεκές", "quantity": "dx|launch_0|impact_2|b1", "extra_known": {}},
-    {"id": "beta",  "label": "χρόνος πτήσης", "quantity": "dt|launch_0|impact_2|b1", "extra_known": {}},
-    {"id": "gamma", "label": "μέγιστο ύψος", "quantity": "y|apex_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}"""
+_PROJECTILE_45DEG_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["launch_0","apex_1","impact_2"],'
+    '"phase_events":{"apex_1":"apex","impact_2":"same_level"},'
+    '"segment_regimes":['
+    '{"from_phase":"launch_0","to_phase":"apex_1",'
+    '"tags":["projectile_launch","free_flight","constant_acceleration"]},'
+    '{"from_phase":"apex_1","to_phase":"impact_2",'
+    '"tags":["free_flight","constant_acceleration"]}]}],'
+    '"known":{"m|b1":2,"g":10,"y|launch_0|b1":0,'
+    '"vm|launch_0|b1":20,"th|launch_0|b1":45},'
+    '"goals":['
+    '{"id":"alpha","label":"βεληνεκές","quantity":"dx|launch_0|impact_2|b1","extra_known":{}},'
+    '{"id":"beta","label":"χρόνος πτήσης","quantity":"dt|launch_0|impact_2|b1","extra_known":{}},'
+    '{"id":"gamma","label":"μέγιστο ύψος","quantity":"y|apex_1|b1","extra_known":{}}'
+    "]}"
+)
 
 _INCLINED_SMOOTH_STATEMENT = (
     "Σώμα μάζας 2 kg αφήνεται να ολισθήσει από την κορυφή λείου κεκλιμένου επιπέδου "
@@ -117,32 +111,177 @@ _INCLINED_SMOOTH_STATEMENT = (
     "Να βρεθεί η ταχύτητα στη βάση."
 )
 
-_INCLINED_SMOOTH_JSON = """{
-  "body_timelines": [
-    {
-      "body": 1,
-      "phases": ["top_0", "base_1"],
-      "phase_events": {},
-      "segment_regimes": [
-        {"from_phase": "top_0", "to_phase": "base_1",
-         "tags": ["inclined_plane", "no_friction", "constant_acceleration", "sliding_down"]}
-      ]
-    }
-  ],
-  "known": {"m|b1": 2, "g": 10, "phi|top_0|base_1|b1": 30,
-            "ds|top_0|base_1|b1": 4, "vs|top_0|b1": 0,
-            "y|top_0|b1": 2, "y|base_1|b1": 0},
-  "goals": [
-    {"id": "alpha", "label": "ταχύτητα στη βάση του κεκλιμένου",
-     "quantity": "vs|base_1|b1", "extra_known": {}}
-  ],
-  "interactions": [], "relations": [], "newton_third_law_pairs": []
-}"""
+_INCLINED_SMOOTH_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["top_0","base_1"],'
+    '"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"top_0","to_phase":"base_1",'
+    '"tags":["inclined_plane","no_friction","constant_acceleration","sliding_down"]}]}],'
+    '"known":{"m|b1":2,"g":10,"phi|top_0|base_1|b1":30,'
+    '"ds|top_0|base_1|b1":4,"vs|top_0|b1":0,'
+    '"y|top_0|b1":2,"y|base_1|b1":0},'
+    '"goals":[{"id":"alpha","label":"ταχύτητα στη βάση του κεκλιμένου",'
+    '"quantity":"vs|base_1|b1","extra_known":{}}]}'
+)
 
 
-# ----------------------------------------------------------------------
+# ======================================================================
+# PR-15b — 6 additional examples
+# ======================================================================
+# (1) inclined_rough_up — slope frame + sliding_up + signed friction.
+_INCLINED_ROUGH_UP_STATEMENT = (
+    "Σώμα μάζας 2 kg εκτοξεύεται προς τα πάνω, κατά μήκος τραχέος κεκλιμένου "
+    "επιπέδου γωνίας 30°, με αρχική ταχύτητα 10 m/s. Ο συντελεστής τριβής μ = 0.2. "
+    "Δίνεται g = 10 m/s². Να βρεθεί η απόσταση που διανύει μέχρι να σταματήσει."
+)
+
+_INCLINED_ROUGH_UP_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["launch_0","stop_1"],'
+    '"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"launch_0","to_phase":"stop_1",'
+    '"tags":["inclined_plane","rough_surface","constant_acceleration","sliding_up"]}]}],'
+    '"known":{"m|b1":2,"g":10,"mu|b1":0.2,"phi|launch_0|stop_1|b1":30,'
+    '"vs|launch_0|b1":-10,"vs|stop_1|b1":0},'
+    '"goals":[{"id":"alpha","label":"απόσταση μέχρι να σταματήσει",'
+    '"quantity":"ds|launch_0|stop_1|b1","extra_known":{}}]}'
+)
+
+
+# (2) multi_segment_friction — multi-segment timeline, per-segment regime gating.
+_MULTI_SEGMENT_FRICTION_STATEMENT = (
+    "Σώμα μάζας 2 kg κινείται με αρχική ταχύτητα 5 m/s πάνω σε τραχύ οριζόντιο "
+    "επίπεδο με συντελεστή τριβής μ = 0.3 για 3 m. Στη συνέχεια συναντάει λείο "
+    "οριζόντιο επίπεδο και κινείται για άλλα 2 m. Δίνεται g = 10 m/s². "
+    "Να βρεθεί η τελική ταχύτητα."
+)
+
+_MULTI_SEGMENT_FRICTION_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["start_0","transition_1","end_2"],'
+    '"phase_events":{},'
+    '"segment_regimes":['
+    '{"from_phase":"start_0","to_phase":"transition_1",'
+    '"tags":["contact","rough_surface","moving_right","constant_acceleration"]},'
+    '{"from_phase":"transition_1","to_phase":"end_2",'
+    '"tags":["contact","no_friction","uniform_velocity"]}]}],'
+    '"known":{"m|b1":2,"g":10,"mu|b1":0.3,'
+    '"vx|start_0|b1":5,"vy|start_0|b1":0,'
+    '"dx|start_0|transition_1|b1":3,"dx|transition_1|end_2|b1":2,'
+    '"y|start_0|b1":0,"y|transition_1|b1":0,"y|end_2|b1":0},'
+    '"goals":[{"id":"alpha","label":"τελική ταχύτητα",'
+    '"quantity":"vx|end_2|b1","extra_known":{}}]}'
+)
+
+
+# (3) two_body_contact_flat — N3 pairs + same_ax + composite-system Newton.
+_TWO_BODY_CONTACT_FLAT_STATEMENT = (
+    "Σώμα Α μάζας 3 kg σπρώχνει σώμα Β μάζας 2 kg σε λείο οριζόντιο επίπεδο. "
+    "Στο σώμα Α ασκείται οριζόντια δύναμη F = 20 N κατά τη φορά της κίνησης. "
+    "Δίνεται g = 10 m/s². α) Κοινή επιτάχυνση. β) Δύναμη επαφής Α–Β."
+)
+
+_TWO_BODY_CONTACT_FLAT_JSON = (
+    '{"body_timelines":['
+    '{"body":1,"phases":["start_0","end_1"],"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"start_0","to_phase":"end_1",'
+    '"tags":["contact","no_friction","constant_acceleration"]}]},'
+    '{"body":2,"phases":["start_0","end_1"],"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"start_0","to_phase":"end_1",'
+    '"tags":["contact","no_friction","constant_acceleration"]}]}'
+    "],"
+    '"known":{"m|b1":3,"m|b2":2,"g":10,'
+    '"F1|start_0|end_1|b1":20,"th_F1|start_0|end_1|b1":0,'
+    '"th_F2|start_0|end_1|b1":180,"th_F1|start_0|end_1|b2":0},'
+    '"goals":['
+    '{"id":"alpha","label":"κοινή επιτάχυνση",'
+    '"quantity":"ax|start_0|end_1|b1","extra_known":{}},'
+    '{"id":"beta","label":"δύναμη επαφής μεταξύ Α και Β",'
+    '"quantity":"F1|start_0|end_1|b2","extra_known":{}}'
+    "],"
+    '"relations":[{"kind":"same_ax","body_a":1,"body_b":2,'
+    '"phase_a":"start_0","phase_b":"start_0",'
+    '"end_phase_a":"end_1","end_phase_b":"end_1"}],'
+    '"newton_third_law_pairs":[{"segment":["start_0","end_1"],'
+    '"body_a":1,"force_index_a":2,"body_b":2,"force_index_b":1}]}'
+)
+
+
+# (4) encounter_simple — InteractionSpec → RelationSpec mapping + same_dt.
+_ENCOUNTER_SIMPLE_STATEMENT = (
+    "Από ύψος 20 m πάνω από το έδαφος αφήνεται να πέσει σώμα Α μάζας 1 kg. "
+    "Την ίδια στιγμή, από το έδαφος εκτοξεύεται κατακόρυφα προς τα πάνω σώμα Β "
+    "μάζας 1 kg με αρχική ταχύτητα 20 m/s. Να βρεθεί ο χρόνος μέχρι να συναντηθούν. "
+    "Δίνεται g = 10 m/s²."
+)
+
+_ENCOUNTER_SIMPLE_JSON = (
+    '{"body_timelines":['
+    '{"body":1,"phases":["drop_0","meet_1"],"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"drop_0","to_phase":"meet_1",'
+    '"tags":["free_flight","constant_acceleration"]}]},'
+    '{"body":2,"phases":["launch_0","meet_1"],"phase_events":{},'
+    '"segment_regimes":[{"from_phase":"launch_0","to_phase":"meet_1",'
+    '"tags":["free_flight","constant_acceleration"]}]}'
+    "],"
+    '"known":{"g":10,"m|b1":1,"m|b2":1,'
+    '"y|drop_0|b1":20,"vx|drop_0|b1":0,"vy|drop_0|b1":0,'
+    '"y|launch_0|b2":0,"vx|launch_0|b2":0,"vy|launch_0|b2":20},'
+    '"goals":[{"id":"alpha","label":"χρόνος μέχρι τη συνάντηση",'
+    '"quantity":"dt|drop_0|meet_1|b1","extra_known":{}}],'
+    '"interactions":[{"type":"encounter",'
+    '"body_phases":{"1":"meet_1","2":"meet_1"},"axes":["y"],'
+    '"shared_time_from":{"1":"drop_0","2":"launch_0"}}]}'
+)
+
+
+# (5) multi_goal_simple — multi-goal extraction (3 goals on shared structure).
+_MULTI_GOAL_SIMPLE_STATEMENT = (
+    "Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 30 m πάνω από το έδαφος. "
+    "Δίνεται g = 10 m/s². α) Ταχύτητα στην πρόσκρουση. "
+    "β) Χρόνος μέχρι την πρόσκρουση. γ) Κινητική ενέργεια στην πρόσκρουση."
+)
+
+_MULTI_GOAL_SIMPLE_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],'
+    '"phase_events":{"impact_1":"ground_impact"},'
+    '"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1",'
+    '"tags":["free_flight","constant_acceleration"]}]}],'
+    '"known":{"m|b1":2,"g":10,"y|drop_0|b1":30,'
+    '"vx|drop_0|b1":0,"vy|drop_0|b1":0},'
+    '"goals":['
+    '{"id":"alpha","label":"ταχύτητα τη στιγμή της πρόσκρουσης",'
+    '"quantity":"vy|impact_1|b1","extra_known":{}},'
+    '{"id":"beta","label":"χρόνος μέχρι την πρόσκρουση",'
+    '"quantity":"dt|drop_0|impact_1|b1","extra_known":{}},'
+    '{"id":"gamma","label":"κινητική ενέργεια τη στιγμή της πρόσκρουσης",'
+    '"quantity":"Ek|impact_1|b1","extra_known":{}}'
+    "]}"
+)
+
+
+# (6) energy_conservation_only — synthesized; goal = Em at impact.
+# Demonstrates that energy quantities can be the goal and Em is derived
+# from the conservative-segment chain (Em|drop = Em|impact).
+_ENERGY_CONSERVATION_ONLY_STATEMENT = (
+    "Σώμα μάζας 2 kg αφήνεται να πέσει από ύψος 20 m πάνω από το έδαφος. "
+    "Δίνεται g = 10 m/s². Η αντίσταση του αέρα είναι αμελητέα. "
+    "Να βρεθεί η μηχανική ενέργεια του σώματος τη στιγμή της πρόσκρουσης."
+)
+
+_ENERGY_CONSERVATION_ONLY_JSON = (
+    '{"body_timelines":[{"body":1,"phases":["drop_0","impact_1"],'
+    '"phase_events":{"impact_1":"ground_impact"},'
+    '"segment_regimes":[{"from_phase":"drop_0","to_phase":"impact_1",'
+    '"tags":["free_flight","constant_acceleration"]}]}],'
+    '"known":{"m|b1":2,"g":10,"y|drop_0|b1":20,'
+    '"vx|drop_0|b1":0,"vy|drop_0|b1":0},'
+    '"goals":[{"id":"alpha",'
+    '"label":"μηχανική ενέργεια τη στιγμή της πρόσκρουσης",'
+    '"quantity":"Em|impact_1|b1","extra_known":{}}]}'
+)
+
+
+# ======================================================================
 # SYSTEM_PROMPT
-# ----------------------------------------------------------------------
+# ======================================================================
 SYSTEM_PROMPT = f"""Extract the structural representation of a Greek high-school physics exercise as `ParsedExercise` JSON. You do NOT solve, pick formulas, or compute. You name bodies, phases, regime tags, known quantities, goals.
 
 # 1. Output
@@ -190,7 +329,7 @@ Each body has its own independent timeline. When bodies exert forces on each oth
 
 When bodies «κινούνται μαζί» / «κοινή επιτάχυνση» / «επαφή χωρίς ολίσθηση», emit `RelationSpec(kind="same_ax")` (flat) or `kind="same_as"` (inclined) for the shared segment. Required for the composite-system Newton rule to fire.
 
-Encounters («συναντώνται», «πότε συναντώνται;»): emit `InteractionSpec(interaction_type="encounter", body_phases={{1: <meet_1>, 2: <meet_2>}}, axes=[...])`. Set `shared_time_from={{1: <start_1>, 2: <start_2>}}` if the bodies start simultaneously.
+Encounters («συναντώνται», «πότε συναντώνται;»): emit `InteractionSpec(type="encounter", body_phases={{"1": <meet_1>, "2": <meet_2>}}, axes=[...])`. Set `shared_time_from={{"1": <start_1>, "2": <start_2>}}` if the bodies start simultaneously.
 
 # 11. Energy / work emission
 Energy and work quantities are DERIVED by the BFS — do NOT pre-emit them unless the statement explicitly gives or asks for one. W-symbol disambiguation (CoT-level reasoning):
@@ -222,47 +361,136 @@ Output:
 Statement: {_INCLINED_SMOOTH_STATEMENT}
 Output:
 {_INCLINED_SMOOTH_JSON}
+
+{EXAMPLE_BLOCK_MARKER} inclined_rough_up
+Statement: {_INCLINED_ROUGH_UP_STATEMENT}
+Output:
+{_INCLINED_ROUGH_UP_JSON}
+
+{EXAMPLE_BLOCK_MARKER} multi_segment_friction
+Statement: {_MULTI_SEGMENT_FRICTION_STATEMENT}
+Output:
+{_MULTI_SEGMENT_FRICTION_JSON}
+
+{EXAMPLE_BLOCK_MARKER} two_body_contact_flat
+Statement: {_TWO_BODY_CONTACT_FLAT_STATEMENT}
+Output:
+{_TWO_BODY_CONTACT_FLAT_JSON}
+
+{EXAMPLE_BLOCK_MARKER} encounter_simple
+Statement: {_ENCOUNTER_SIMPLE_STATEMENT}
+Output:
+{_ENCOUNTER_SIMPLE_JSON}
+
+{EXAMPLE_BLOCK_MARKER} multi_goal_simple
+Statement: {_MULTI_GOAL_SIMPLE_STATEMENT}
+Output:
+{_MULTI_GOAL_SIMPLE_JSON}
+
+{EXAMPLE_BLOCK_MARKER} energy_conservation_only
+Statement: {_ENERGY_CONSERVATION_ONLY_STATEMENT}
+Output:
+{_ENERGY_CONSERVATION_ONLY_JSON}
 """
 
 
-# ----------------------------------------------------------------------
-# Helpers — minimal feedback rendering (PR-15a: plain text;
-# PR-15b will replace these with the full RQ-15 / RQ-16 Greek templates).
-# ----------------------------------------------------------------------
-def _render_corrections(corrections: Iterable[tuple[str, str]]) -> str:
-    """PR-15a minimal corrections rendering. Replaced by PR-15b template."""
-    lines = ["Διορθώσεις από παρόμοια προβλήματα:"]
-    for i, (wrong, correct) in enumerate(corrections, start=1):
-        lines.append(f"{i}. λάθος: {wrong} ; σωστό: {correct}")
+# ======================================================================
+# Feedback rendering — RQ-15 corrections + RQ-16 retry templates (PR-15b)
+# ======================================================================
+# Header constants exposed for tests + any caller that wants exact-match
+# detection (matcher / golden-file diff) without re-deriving them.
+_CORRECTIONS_HEADER = "Διορθώσεις για παρόμοια προβλήματα:"
+_VALIDATION_HEADER = "Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:"
+_VALIDATION_FOOTER = "Διόρθωσέ τα και ξανα-εξάγαγε."
+_STRUCTURAL_HEADER = "Σε προηγούμενες προσπάθειες, η εξαγωγή απέτυχε δομικά. Σφάλματα:"
+_STRUCTURAL_FOOTER = (
+    "Επανεξέτασε τη συλλογιστική σου από την αρχή και δώσε καθαρή ανάλυση body/phase/regime/known/goals."
+)
+
+
+def _render_corrections(
+    corrections: tuple[tuple[str, str, str], ...],
+) -> str:
+    """RQ-15 corrections template (Step 1 CoT injection).
+
+    Each entry is a 3-tuple `(statement_excerpt, wrong_excerpt, correct_excerpt)`.
+    The orchestrator (PR-19) extracts these from `CorrectionExample` instances
+    returned by `correction_store.query_by_text(statement_text, top_k=3)`,
+    pre-filtered by `confidence * jaccard_similarity ≥ 0.18`.
+
+    Output format (per pr-details.md PR-15b §RQ-15 template):
+
+        Διορθώσεις για παρόμοια προβλήματα:
+        1. <statement excerpt> — λάθος: <wrong>; σωστό: <correct>
+        2. ...
+    """
+    lines = [_CORRECTIONS_HEADER]
+    for idx, (statement_excerpt, wrong, correct) in enumerate(corrections, start=1):
+        lines.append(f"{idx}. {statement_excerpt} — λάθος: {wrong}; σωστό: {correct}")
     return "\n".join(lines)
 
 
-def _render_validation_errors(errors: Iterable[ValidationError], header: str) -> str:
-    """PR-15a minimal validation/structural feedback rendering."""
-    lines = [header]
+def _render_validation_feedback(errors: tuple[ValidationError, ...]) -> str:
+    """RQ-16 attempt-2 template — Step 2 retry with surface-error feedback.
+
+    Per pr-details.md PR-15b §RQ-16 validation_feedback:
+
+        Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:
+        - [<code>] <field>: <message>
+          Suggested: <suggestion>
+        Διόρθωσέ τα και ξανα-εξάγαγε.
+
+    Suggestion line is included when the error has a non-empty `suggestion`.
+    """
+    lines = [_VALIDATION_HEADER]
     for err in errors:
-        line = f"- [{err.code}] {err.field}: {err.message}"
+        lines.append(f"- [{err.code}] {err.field}: {err.message}")
         if err.suggestion:
-            line += f"\n  Suggested: {err.suggestion}"
-        lines.append(line)
+            lines.append(f"  Suggested: {err.suggestion}")
+    lines.append(_VALIDATION_FOOTER)
     return "\n".join(lines)
 
 
-# ----------------------------------------------------------------------
+def _render_structural_feedback(errors: tuple[ValidationError, ...]) -> str:
+    """RQ-16 attempt-3 template — Step 1 re-run with structural feedback.
+
+    Per pr-details.md PR-15b §RQ-16 structural_feedback:
+
+        Σε προηγούμενες προσπάθειες, η εξαγωγή απέτυχε δομικά. Σφάλματα:
+        - [<code>] <field>: <message>
+        Επανεξέτασε τη συλλογιστική σου από την αρχή και δώσε καθαρή
+        ανάλυση body/phase/regime/known/goals.
+
+    Note: NO `Suggested:` line in structural feedback. Suggestions are
+    surface fixes; structural retry deliberately asks the model to
+    re-reason from scratch rather than patch around the previous answer.
+    """
+    lines = [_STRUCTURAL_HEADER]
+    for err in errors:
+        lines.append(f"- [{err.code}] {err.field}: {err.message}")
+    lines.append(_STRUCTURAL_FOOTER)
+    return "\n".join(lines)
+
+
+# ======================================================================
 # Builders
-# ----------------------------------------------------------------------
+# ======================================================================
 def build_cot_prompt(
     statement: str,
     *,
-    corrections: Iterable[tuple[str, str]] = (),
+    corrections: Iterable[tuple[str, str, str]] = (),
     structural_feedback: Iterable[ValidationError] | None = None,
 ) -> list[dict[str, str]]:
     """Build messages for the Step-1 chain-of-thought call.
 
-    Final shape (PR-15a renders feedback minimally; PR-15b adds full templates):
+    Final shape:
         [system, (corrections?,) (structural_feedback?,) statement]
-    `corrections` is omitted when empty. `structural_feedback` is omitted
-    when None or empty (it only fires on the attempt-3 retry per RQ-16).
+
+    `corrections` is a 3-tuple `(statement_excerpt, wrong, correct)` per RQ-15.
+    Empty iterable → corrections message omitted (per RQ-15: «if 0 matches →
+    omit the user message entirely»).
+
+    `structural_feedback` fires only on the attempt-3 retry per RQ-16.
     """
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
@@ -276,10 +504,7 @@ def build_cot_prompt(
             messages.append(
                 {
                     "role": "user",
-                    "content": _render_validation_errors(
-                        feedback_tuple,
-                        header="Δομικά σφάλματα από προηγούμενη προσπάθεια:",
-                    ),
+                    "content": _render_structural_feedback(feedback_tuple),
                 }
             )
 
@@ -297,6 +522,7 @@ def build_extraction_prompt(
 
     Final shape:
         [system, user(statement), assistant(cot_reasoning), (validation_feedback?,)]
+
     The CoT free-text is replayed in the assistant role so the model emits
     structured JSON conditioned on its own analysis. `validation_feedback`
     fires on attempt 2 per RQ-16 (Step-2-only retry).
@@ -313,10 +539,7 @@ def build_extraction_prompt(
             messages.append(
                 {
                     "role": "user",
-                    "content": _render_validation_errors(
-                        feedback_tuple,
-                        header="Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:",
-                    ),
+                    "content": _render_validation_feedback(feedback_tuple),
                 }
             )
 

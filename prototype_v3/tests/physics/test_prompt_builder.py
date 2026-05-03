@@ -1,23 +1,35 @@
-"""Tests for `prompt_builder` — system prompt + 2 builders + 3 worked examples (PR-15a).
+"""Tests for `prompt_builder` — system prompt + 2 builders + 9 worked examples (PR-15a + PR-15b).
 
-Per ARCHITECTURE.md §"prompt_builder.py" + pr-details PR-15a.
+Per ARCHITECTURE.md §"prompt_builder.py" + pr-details PR-15a + PR-15b.
 
 Coverage:
-  - SYSTEM_PROMPT structure (non-empty, token budget, canonical-symbol mentions,
-    Greek terminology, force-index/phase-naming conventions).
+  - SYSTEM_PROMPT structure (non-empty, token budget asserted via tiktoken,
+    canonical-symbol mentions, Greek terminology, force-index/phase-naming
+    conventions).
   - SYSTEM_PROMPT extraction rules (multi-goal, inclined-plane phi, body-1
     auto-injection, signed dx/vx, Newton 3rd law, same_ax/same_as).
-  - 3 worked examples present (free_fall_simple, projectile_45deg, inclined_smooth).
+  - 9 worked examples present (3 PR-15a + 6 PR-15b: inclined_rough_up,
+    multi_segment_friction, two_body_contact_flat, encounter_simple,
+    multi_goal_simple, energy_conservation_only).
+  - All embedded JSON examples parse (sanity check that the minified JSONs
+    used in PR-15b are valid round-trippable JSON).
   - build_cot_prompt: message-shape variants (no/with corrections, no/with
-    structural_feedback, both, Greek UTF-8 round-trip).
+    structural_feedback, both, Greek UTF-8 round-trip). Corrections is now a
+    3-tuple `(statement_excerpt, wrong, correct)` per PR-15b RQ-15 template.
   - build_extraction_prompt: message-shape variants (no/with validation_feedback,
     CoT replay placement).
+  - RQ-15 corrections template (Διορθώσεις για παρόμοια προβλήματα): full
+    Greek format with numbered list.
+  - RQ-16 validation_feedback template (Step 2 attempt 2): Greek header +
+    bullets + Suggested + closer.
+  - RQ-16 structural_feedback template (Step 1 attempt 3): Greek header +
+    bullets (no Suggested) + closer.
   - get_response_format: dict shape, JSON-schema type, < 30 KB R9 cap.
   - Golden file: system prompt matches exact bytes of `tests/golden/system_prompt.txt`.
 
-PR-15a renders feedback parameters minimally (plain text concatenation). The
-RQ-15 corrections template and RQ-16 retry templates land in PR-15b — those
-tests are deferred to that PR.
+Token budget cap is 6 500 tokens (re-baselined from 4 K in plan-deviations
+PR-15b — original 4 K was structurally inconsistent with 6 fixture-aligned
+worked examples; 6 215 measured at PR-15b ship time).
 """
 
 from __future__ import annotations
@@ -63,22 +75,21 @@ class TestSystemPromptStructure:
         assert isinstance(SYSTEM_PROMPT, str)
         assert len(SYSTEM_PROMPT) > 0
 
-    def test_token_budget_under_4k(self) -> None:
-        # Heuristic: cl100k_base on mixed Greek/English ≈ 3 chars / token.
-        # 4000 tokens × 3 ≈ 12000 chars. Use 14000 as a generous upper bound
-        # for char-based estimation; PR-23 will add a tokenizer-based CI guard.
-        assert len(SYSTEM_PROMPT) < 14000, (
-            f"system prompt is {len(SYSTEM_PROMPT)} chars (~{len(SYSTEM_PROMPT) // 3} tokens) — "
-            f"PR-15a budget is < 4K tokens (~14000 chars)"
-        )
+    def test_token_budget_under_6500(self) -> None:
+        # Token budget cap re-baselined from 4 K to 6 500 in PR-15b; see
+        # plan-deviations.md «PR-15b — System-prompt token cap re-baselined»
+        # for the empirical justification (6 fixture-aligned examples
+        # inherently exceed 4 K). Asserted via tiktoken cl100k_base — char-
+        # based estimation is unreliable for Greek-heavy prompts (~3 chars/
+        # token, not 4) per lessons-learned 2026-05-02.
+        import tiktoken
 
-    def test_under_3500_token_target_for_pr15a(self) -> None:
-        # PR-15a target leaves ~500 tokens of headroom for PR-15b (6 more
-        # examples). At ~3 chars/token: 3500 × 3 ≈ 10500 chars. Use 12000
-        # as a soft cap so a slight overshoot does not block the PR.
-        assert len(SYSTEM_PROMPT) < 12000, (
-            f"system prompt is {len(SYSTEM_PROMPT)} chars (~{len(SYSTEM_PROMPT) // 3} tokens) — "
-            "PR-15a target is < 3.5K tokens to leave room for PR-15b's 6 extra examples"
+        enc = tiktoken.get_encoding("cl100k_base")
+        tokens = len(enc.encode(SYSTEM_PROMPT))
+        assert tokens < 6500, (
+            f"system prompt is {tokens} tokens (chars: {len(SYSTEM_PROMPT)}) — "
+            f"PR-15b cap is < 6 500 tokens. Either compress or open a "
+            f"plan-deviations entry justifying a further re-baseline."
         )
 
     def test_mentions_canonical_kinematic_symbols(self) -> None:
@@ -152,12 +163,11 @@ class TestSystemPromptRules:
 
 
 # ----------------------------------------------------------------------
-# SYSTEM_PROMPT — 3 worked examples
+# SYSTEM_PROMPT — 9 worked examples (3 PR-15a + 6 PR-15b)
 # ----------------------------------------------------------------------
 class TestSystemPromptExamples:
+    # PR-15a baseline trio — kept verbatim across PR-15b.
     def test_free_fall_simple_example_present(self) -> None:
-        # Each example block carries a stable header marker so PR-15b can
-        # extend the set without colliding.
         assert "free_fall_simple" in SYSTEM_PROMPT
 
     def test_projectile_45deg_example_present(self) -> None:
@@ -166,12 +176,133 @@ class TestSystemPromptExamples:
     def test_inclined_smooth_example_present(self) -> None:
         assert "inclined_smooth" in SYSTEM_PROMPT
 
-    def test_exactly_three_example_blocks_in_pr15a(self) -> None:
-        # PR-15a ships exactly 3 examples. PR-15b adds 6 more (total 9).
-        # Use a stable marker token defined in prompt_builder for counting.
+    # PR-15b additions — each demonstrates an independent capability the
+    # LLM must acquire (slope-frame friction, multi-segment regime gating,
+    # composite-system Newton, encounter mapping, multi-goal extraction,
+    # energy-as-goal emission).
+    def test_inclined_rough_up_example_present(self) -> None:
+        assert "inclined_rough_up" in SYSTEM_PROMPT
+
+    def test_multi_segment_friction_example_present(self) -> None:
+        assert "multi_segment_friction" in SYSTEM_PROMPT
+
+    def test_two_body_contact_flat_example_present(self) -> None:
+        assert "two_body_contact_flat" in SYSTEM_PROMPT
+
+    def test_encounter_simple_example_present(self) -> None:
+        assert "encounter_simple" in SYSTEM_PROMPT
+
+    def test_multi_goal_simple_example_present(self) -> None:
+        assert "multi_goal_simple" in SYSTEM_PROMPT
+
+    def test_energy_conservation_only_example_present(self) -> None:
+        assert "energy_conservation_only" in SYSTEM_PROMPT
+
+    def test_exactly_nine_example_blocks_in_pr15b(self) -> None:
+        # PR-15a shipped 3 examples; PR-15b extends to 9.
         marker = getattr(prompt_builder, "EXAMPLE_BLOCK_MARKER", "### Example:")
         count = SYSTEM_PROMPT.count(marker)
-        assert count == 3, f"expected 3 worked examples in PR-15a, got {count}"
+        assert count == 9, f"expected 9 worked examples in PR-15b, got {count}"
+
+    def test_all_embedded_jsons_parse(self) -> None:
+        # PR-15b minified the JSONs in-place to fit the token budget; this
+        # test guards against malformed JSON (mismatched braces, missing
+        # commas, etc.) by parsing each example's payload constant.
+        for name in (
+            "_FREE_FALL_SIMPLE_JSON",
+            "_PROJECTILE_45DEG_JSON",
+            "_INCLINED_SMOOTH_JSON",
+            "_INCLINED_ROUGH_UP_JSON",
+            "_MULTI_SEGMENT_FRICTION_JSON",
+            "_TWO_BODY_CONTACT_FLAT_JSON",
+            "_ENCOUNTER_SIMPLE_JSON",
+            "_MULTI_GOAL_SIMPLE_JSON",
+            "_ENERGY_CONSERVATION_ONLY_JSON",
+        ):
+            payload = getattr(prompt_builder, name)
+            obj = json.loads(payload)
+            assert "body_timelines" in obj, f"{name} missing body_timelines"
+            assert "goals" in obj, f"{name} missing goals"
+            assert obj["goals"], f"{name} has empty goals"
+
+    def test_all_embedded_jsons_pass_pydantic_stage1(self) -> None:
+        # Beyond raw JSON parse, every embedded example must round-trip
+        # through ParsedExercise.model_validate_json (Stage 1 — Pydantic
+        # structural validation). This catches schema drift in worked
+        # examples (e.g. typo in a phase reference, wrong enum value,
+        # missing required field) that would teach the LLM the wrong
+        # output shape and silently break live extractions.
+        from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
+            ParsedExercise,
+        )
+
+        for name in (
+            "_FREE_FALL_SIMPLE_JSON",
+            "_PROJECTILE_45DEG_JSON",
+            "_INCLINED_SMOOTH_JSON",
+            "_INCLINED_ROUGH_UP_JSON",
+            "_MULTI_SEGMENT_FRICTION_JSON",
+            "_TWO_BODY_CONTACT_FLAT_JSON",
+            "_ENCOUNTER_SIMPLE_JSON",
+            "_MULTI_GOAL_SIMPLE_JSON",
+            "_ENERGY_CONSERVATION_ONLY_JSON",
+        ):
+            payload = getattr(prompt_builder, name)
+            # Pydantic validation must succeed; the assertion failure
+            # message includes the example id so a future regression
+            # localises immediately.
+            ex = ParsedExercise.model_validate_json(payload)
+            assert ex.body_count >= 1, f"{name} produced 0 bodies"
+            assert ex.goals, f"{name} produced empty goals after validation"
+
+    def test_all_embedded_jsons_pass_stage2_cross_reference(self) -> None:
+        # Stage 2 — cross-reference validation. Worked examples should
+        # not contain references to non-existent phases, undeclared force
+        # indices, or other consistency errors. ALL severity-"error"
+        # findings are forbidden; ALL severity-"warning" findings are
+        # forbidden EXCEPT the documented `tag_coherence_direction_requires_friction`
+        # warning on `_INCLINED_SMOOTH_JSON` (the worked example
+        # mirrors the `inclined_smooth.parsed_exercise.json` fixture
+        # which carries `sliding_down` on a `no_friction` segment for
+        # OD-2 «positive = down the incline» pedagogical convention;
+        # the warning is documented as no-op per Stage 2 policy and
+        # was intentionally downgraded — see plan-deviations PR-05).
+        from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
+            ParsedExercise,
+            validate_parsed_exercise,
+        )
+
+        ALLOWED_WARNINGS = {
+            "_INCLINED_SMOOTH_JSON": {"tag_coherence_direction_requires_friction"},
+        }
+
+        for name in (
+            "_FREE_FALL_SIMPLE_JSON",
+            "_PROJECTILE_45DEG_JSON",
+            "_INCLINED_SMOOTH_JSON",
+            "_INCLINED_ROUGH_UP_JSON",
+            "_MULTI_SEGMENT_FRICTION_JSON",
+            "_TWO_BODY_CONTACT_FLAT_JSON",
+            "_ENCOUNTER_SIMPLE_JSON",
+            "_MULTI_GOAL_SIMPLE_JSON",
+            "_ENERGY_CONSERVATION_ONLY_JSON",
+        ):
+            payload = getattr(prompt_builder, name)
+            ex = ParsedExercise.model_validate_json(payload)
+            issues = validate_parsed_exercise(ex)
+
+            errors = [e for e in issues if e.severity == "error"]
+            assert not errors, f"{name} produced Stage 2 errors: " + "; ".join(
+                f"[{e.code}] {e.field}" for e in errors
+            )
+
+            allowed = ALLOWED_WARNINGS.get(name, set())
+            unexpected_warnings = [e for e in issues if e.severity == "warning" and e.code not in allowed]
+            assert not unexpected_warnings, (
+                f"{name} produced unexpected Stage 2 warnings: "
+                + "; ".join(f"[{e.code}] {e.field}" for e in unexpected_warnings)
+                + (f" (allowed for this example: {sorted(allowed)})" if allowed else "")
+            )
 
 
 # ----------------------------------------------------------------------
@@ -198,18 +329,21 @@ class TestBuildCotPrompt:
         assert len(msgs) == 2
 
     def test_with_corrections_returns_3_messages(self) -> None:
+        # PR-15b: corrections are 3-tuples (statement_excerpt, wrong, correct)
+        # per RQ-15 template. The orchestrator (PR-19) extracts these from
+        # CorrectionExample.statement / .wrong_output / .correct_output.
         corrections = (
-            ("wrong output 1", "correct output 1"),
-            ("wrong output 2", "correct output 2"),
+            ("statement excerpt 1", "wrong output 1", "correct output 1"),
+            ("statement excerpt 2", "wrong output 2", "correct output 2"),
         )
         msgs = build_cot_prompt("test statement", corrections=corrections)
         assert len(msgs) == 3
-        # Order: system, corrections (user), statement (user).
         assert msgs[0]["role"] == "system"
         assert msgs[1]["role"] == "user"
         assert msgs[2]["role"] == "user"
-        # Both corrections must be referenced (minimal rendering — order or format
-        # is implementation choice; PR-15b adds the full RQ-15 Greek template).
+        # All three components of each correction must appear in the rendered
+        # template (full RQ-15 format is asserted in TestRQ15CorrectionsTemplate).
+        assert "statement excerpt 1" in msgs[1]["content"]
         assert "wrong output 1" in msgs[1]["content"]
         assert "correct output 1" in msgs[1]["content"]
         assert "wrong output 2" in msgs[1]["content"]
@@ -225,7 +359,7 @@ class TestBuildCotPrompt:
     def test_with_both_corrections_and_feedback_returns_4_messages(self) -> None:
         msgs = build_cot_prompt(
             "test statement",
-            corrections=(("w", "c"),),
+            corrections=(("stmt", "w", "c"),),
             structural_feedback=(_validation_error(),),
         )
         assert len(msgs) == 4
@@ -330,6 +464,186 @@ class TestGetResponseFormat:
         fmt = get_response_format()
         size = len(json.dumps(fmt, ensure_ascii=False).encode("utf-8"))
         assert size < 30 * 1024, f"response_format is {size} bytes — R9 cap is 30 KB"
+
+
+# ----------------------------------------------------------------------
+# RQ-15 corrections template (PR-15b — full Greek format)
+# ----------------------------------------------------------------------
+class TestRQ15CorrectionsTemplate:
+    """RQ-15 — corrections injected at Step 1 (CoT). Format per pr-details
+    PR-15b §2: numbered list with `<stmt> — λάθος: <wrong>; σωστό: <correct>`.
+    Empty corrections → message omitted entirely (per RQ-15: «if 0 matches →
+    omit the user message entirely»).
+    """
+
+    def test_zero_corrections_omits_message(self) -> None:
+        # Per RQ-15: «If 0 matches → omit the corrections user message entirely».
+        msgs = build_cot_prompt("test statement", corrections=())
+        assert len(msgs) == 2  # system + statement only
+
+    def test_full_greek_template_header_present(self) -> None:
+        msgs = build_cot_prompt(
+            "test statement",
+            corrections=(("stmt-A", "wrong-A", "correct-A"),),
+        )
+        corrections_msg = msgs[1]["content"]
+        assert "Διορθώσεις για παρόμοια προβλήματα:" in corrections_msg
+
+    def test_numbered_list_format(self) -> None:
+        msgs = build_cot_prompt(
+            "test statement",
+            corrections=(
+                ("stmt-A", "wrong-A", "correct-A"),
+                ("stmt-B", "wrong-B", "correct-B"),
+                ("stmt-C", "wrong-C", "correct-C"),
+            ),
+        )
+        content = msgs[1]["content"]
+        # Numbered "1. ", "2. ", "3. " — RQ-15 spec format.
+        assert "1. stmt-A" in content
+        assert "2. stmt-B" in content
+        assert "3. stmt-C" in content
+
+    def test_correction_entry_uses_lasos_sosto_separator(self) -> None:
+        # Each entry: "<stmt> — λάθος: <wrong>; σωστό: <correct>".
+        msgs = build_cot_prompt(
+            "test statement",
+            corrections=(("Σώμα μάζας 2 kg...", "wrong-X", "correct-X"),),
+        )
+        content = msgs[1]["content"]
+        assert "λάθος: wrong-X" in content
+        assert "σωστό: correct-X" in content
+        # All three components on one logical line.
+        assert "Σώμα μάζας 2 kg... — λάθος: wrong-X; σωστό: correct-X" in content
+
+    def test_all_three_corrections_components_rendered(self) -> None:
+        # Statement excerpt (component 1), wrong (component 2), correct (3) all present.
+        msgs = build_cot_prompt(
+            "test statement",
+            corrections=(("STMT_TOK", "WRONG_TOK", "CORRECT_TOK"),),
+        )
+        content = msgs[1]["content"]
+        assert "STMT_TOK" in content
+        assert "WRONG_TOK" in content
+        assert "CORRECT_TOK" in content
+
+
+# ----------------------------------------------------------------------
+# RQ-16 validation_feedback template (Step 2 attempt 2)
+# ----------------------------------------------------------------------
+class TestRQ16ValidationFeedbackTemplate:
+    """RQ-16 attempt 2 — Step 2 retry with surface-error feedback. Format:
+
+    Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:
+    - [<code>] <field>: <message>
+      Suggested: <suggestion>
+    Διόρθωσέ τα και ξανα-εξάγαγε.
+    """
+
+    def test_full_greek_template_header_present(self) -> None:
+        msgs = build_extraction_prompt(
+            "test statement",
+            "cot reasoning",
+            validation_feedback=(_validation_error(),),
+        )
+        feedback = msgs[3]["content"]
+        assert "Στην προηγούμενη εξαγωγή σου εντοπίστηκαν τα ακόλουθα σφάλματα:" in feedback
+
+    def test_full_greek_template_footer_present(self) -> None:
+        msgs = build_extraction_prompt(
+            "test statement",
+            "cot reasoning",
+            validation_feedback=(_validation_error(),),
+        )
+        feedback = msgs[3]["content"]
+        assert "Διόρθωσέ τα και ξανα-εξάγαγε." in feedback
+
+    def test_each_error_renders_code_field_message(self) -> None:
+        msgs = build_extraction_prompt(
+            "test statement",
+            "cot reasoning",
+            validation_feedback=(_validation_error(code="UNIQUE_CODE_TOK", field="UNIQUE_FIELD_TOK"),),
+        )
+        feedback = msgs[3]["content"]
+        # Bullet format: "- [<code>] <field>: <message>"
+        assert "- [UNIQUE_CODE_TOK] UNIQUE_FIELD_TOK: phase 'foo' is not declared" in feedback
+
+    def test_suggestion_line_indented_and_present(self) -> None:
+        msgs = build_extraction_prompt(
+            "test statement",
+            "cot reasoning",
+            validation_feedback=(_validation_error(),),
+        )
+        feedback = msgs[3]["content"]
+        # Suggestion line: "  Suggested: <suggestion>" (2-space indent).
+        assert "  Suggested: use a phase id that exists in body 1's timeline" in feedback
+
+    def test_multiple_errors_all_rendered(self) -> None:
+        msgs = build_extraction_prompt(
+            "test statement",
+            "cot reasoning",
+            validation_feedback=(
+                _validation_error(code="CODE1", field="field1"),
+                _validation_error(code="CODE2", field="field2"),
+                _validation_error(code="CODE3", field="field3"),
+            ),
+        )
+        feedback = msgs[3]["content"]
+        assert "[CODE1]" in feedback
+        assert "[CODE2]" in feedback
+        assert "[CODE3]" in feedback
+
+
+# ----------------------------------------------------------------------
+# RQ-16 structural_feedback template (Step 1 attempt 3)
+# ----------------------------------------------------------------------
+class TestRQ16StructuralFeedbackTemplate:
+    """RQ-16 attempt 3 — Step 1 re-run with structural feedback. Format:
+
+        Σε προηγούμενες προσπάθειες, η εξαγωγή απέτυχε δομικά. Σφάλματα:
+        - [<code>] <field>: <message>
+        Επανεξέτασε τη συλλογιστική σου από την αρχή και δώσε καθαρή
+        ανάλυση body/phase/regime/known/goals.
+
+    NO `Suggested:` lines — structural retry asks the LLM to re-reason
+    from scratch rather than patch the previous answer.
+    """
+
+    def test_full_greek_template_header_present(self) -> None:
+        msgs = build_cot_prompt(
+            "test statement",
+            structural_feedback=(_validation_error(),),
+        )
+        feedback = msgs[1]["content"]
+        assert "Σε προηγούμενες προσπάθειες, η εξαγωγή απέτυχε δομικά. Σφάλματα:" in feedback
+
+    def test_full_greek_template_footer_present(self) -> None:
+        msgs = build_cot_prompt(
+            "test statement",
+            structural_feedback=(_validation_error(),),
+        )
+        feedback = msgs[1]["content"]
+        assert "Επανεξέτασε τη συλλογιστική σου από την αρχή" in feedback
+        assert "ανάλυση body/phase/regime/known/goals" in feedback
+
+    def test_no_suggested_line_in_structural(self) -> None:
+        # Spec contract: structural_feedback omits Suggested lines.
+        msgs = build_cot_prompt(
+            "test statement",
+            structural_feedback=(_validation_error(),),
+        )
+        feedback = msgs[1]["content"]
+        assert "Suggested:" not in feedback, (
+            "structural_feedback should NOT include 'Suggested:' lines per RQ-16"
+        )
+
+    def test_each_error_renders_code_field_message(self) -> None:
+        msgs = build_cot_prompt(
+            "test statement",
+            structural_feedback=(_validation_error(code="STRUCT_CODE", field="STRUCT_FIELD"),),
+        )
+        feedback = msgs[1]["content"]
+        assert "- [STRUCT_CODE] STRUCT_FIELD: phase 'foo' is not declared" in feedback
 
 
 # ----------------------------------------------------------------------

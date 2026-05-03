@@ -108,19 +108,23 @@ def test_acceptance_fixture_bfs_finds_path(fixture_id: str, goal_id: str) -> Non
     if (fixture_id, goal_id) in _KNOWN_M2_GAPS:
         pytest.xfail(f"Known M2 gap: {fixture_id}/{goal_id} — see _KNOWN_M2_GAPS comment.")
 
+    # PR-18: route the M2 acceptance gate through the production
+    # `generate_path_trees` use case. The pre-PR-18 inline orchestration
+    # (manual `_build_initial_state` + `discover_paths` per goal) was
+    # the de-facto reference impl; PR-18 productized it. Routing the
+    # gate through production code prevents drift between the two.
+    from prototype_v3.path_discovery.application.use_cases.generate_path_trees import (
+        generate_path_trees,
+    )
+
     exercise = _load_exercise(fixture_id)
-    rules = all_rules_for_exercise_resolved(exercise)
-
-    base_state = _build_initial_state(exercise)
-    goal = next(g for g in exercise.goals if g.id == goal_id)
-    goal_state = base_state.merge(goal.extra_known)
-    goal_ref = QuantityRef.from_render(goal.quantity)
-
     # max_paths=400 + max_depth=15 give complex fixtures BFS headroom.
     # PR-13c eager dedup bounds the queue to one entry per unique rule
     # subset, so `max_queue_size` is no longer a parameter.
     cfg = DiscoveryConfig(max_paths=400, max_depth=15)
-    tree = discover_paths(goal_state, goal_ref, rules, cfg)
+    trees = generate_path_trees(exercise, cfg)
+    tree = trees[goal_id]
+    goal = next(g for g in exercise.goals if g.id == goal_id)
 
     assert len(tree.paths) >= 1, (
         f"Fixture {fixture_id!r} goal {goal_id!r} ({goal.quantity}): BFS produced 0 paths."

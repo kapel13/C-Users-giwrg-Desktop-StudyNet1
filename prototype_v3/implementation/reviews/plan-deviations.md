@@ -386,3 +386,193 @@ Categories:
 **Why**: The function is conceptually part of the BFS engine's stable contract — future tests (e.g. PR-04b architecture guard, future matcher) may want to assert fingerprint equivalence directly. Making it public via the package signals intentional reuse; keeping the leading underscore would force callers to import from the deep module path. v2's `_` was a habit, not a contract.
 **Spec sanction**: implicit (spec is silent on naming convention)
 **Implications / follow-up**: None expected. If a future PR finds it needs a private variant for some optimization, that's a local change.
+
+## PR-21-prep — Refresh stale stub docstrings in `bootstrap/` (Anthropic-first + PR-13b/c defaults)
+
+**Spec source**: `pr-details.md` PR-21 §"Files" + `ARCHITECTURE.md` §RQ-8; plan-deviations PR-04 (Anthropic-first switch); PR-13b/c (`DiscoveryConfig` defaults change).
+**What the spec says**: PR-21 ships `bootstrap/{settings,container}.py` with `BootstrapSettings(llm_provider="anthropic", llm_model="claude-opus-4-7")` and `DiscoveryConfig(max_depth=10, max_paths=400, max_total_states=1_000_000)`. The two stub files have lived since the project's skeleton import with **stale docstrings** that still describe `llm_provider="openai"`, `llm_model="gpt-4o"`, and `DiscoveryConfig(max_depth=20, max_paths=50, max_queue_size=10_000)` — none of which are the current architectural defaults.
+**What we did** (2026-05-02, ahead of PR-21): rewrote the docstrings in `bootstrap/settings.py` and `bootstrap/container.py` so they reflect the current architecture verbatim — `llm_provider="anthropic"`, `llm_model="claude-opus-4-7"`, `ANTHROPIC_API_KEY` env var, OpenAI/Gemini explicitly DEFERRED to v3.x with cross-references to PR-04 plan-deviations; `DiscoveryConfig` defaults updated to `max_depth=10, max_paths=400, max_total_states=1_000_000` with `max_queue_size` explicitly noted as DROPPED in PR-13c. Also fixed one `max_queue_size` reference in the docstring of `subject_modules/physics/ingestion/application/use_cases/generate_paths_from_statement.py` to clarify it was dropped in PR-13c. **No production code changed** — these are docstring-only stubs, the logic ships in PR-21.
+**Why**: the stale docstrings were active misdirection for the PR-21 implementer — anyone reading them as spec would build the wrong thing. The travel-analysis review (`travel-analysis.md`, 2026-05-02) flagged the drift with concrete impact: «An implementer of PR-21 will work from systematically wrong docstring as spec». 5-minute fix vs N hours of debugging downstream.
+**Spec sanction**: approved-by-user (chat-level review).
+**Implications / follow-up**: PR-21 implementation should treat the refreshed docstrings as the source of truth. The runtime adapters (`AnthropicAdapter`) are already shipped per PR-04; PR-21's job is now narrowly the `BootstrapSettings` dataclass + the `build_container` provider-selection function + the `Container` `TypedDict`.
+
+## Process drift — M2 / M3 / Phase-2 retrospective never filled at cutover
+
+**Spec source**: `implementation-instructions.md §5.2` (milestone gates are mandatory), `reviews/README.md` («`status: pending` files in git history are the audit trail of what got skipped»).
+**What the spec says**: every milestone gate (M1–M7) and the 3 designated phase retros (Phase 1, 2, 6) are filled at cutover, status flipped `pending → in_progress → complete`. A missing milestone is a process violation surfaced via `grep -L "status: complete" reviews/milestones/*.md`.
+**What we did**: Phase 2 closed functionally (12/13 acceptance fixtures pass + documented xfail) and Phase 3 is mid-flight, but `M2-single-body-acceptance.md`, `M3-inclined-energy.md`, and `phase-2-physics-domain.md` were **never walked formally** at the actual cutovers. They remain `status: pending` as of 2026-05-02. A first attempt earlier today flipped them to `status: complete` retroactively with a "retroactive close note" — that attempt was **reverted** in the same session because retroactive closures erase the very pending-as-audit-trail signal that the reviews system is designed to preserve (per `reviews/README.md:66`).
+**Why the gates were skipped originally**: single-engineer + AI assistant pace is much faster than the plan estimates (M1 closed in ~3 hours vs the plan's "1 week" — see M1 retrospective notes line 53). The PR cadence ran ahead of the formal review cadence, and the milestone files were not flipped in the moment. Substantive content for those gates already lives in `lessons-learned.md` (23 entries, actively maintained), `plan-deviations.md` (24+ entries, every deviation logged), and the per-PR review records in GitHub.
+**Spec sanction**: approved-by-user (chat-level review explicitly chose the revert path over the retroactive-close path).
+**Implications / follow-up**:
+  - The 3 files stay `status: pending` until either (a) a deliberate post-hoc walk happens with real calibration data extracted from `git log --stat` per PR scope, OR (b) the review cadence is formally amended to permit "implicit closure via lessons-learned + plan-deviations" for solo+AI runs.
+  - Future milestone gates (M4 onward) MUST be walked at cutover — this drift cannot be allowed to compound.
+  - The travel-analysis review (`travel-analysis.md`, 2026-05-02) and the M1 retro both flag this as a real risk worth closing before Phase 3 ships.
+
+## PR-15b — Live regression set deferred to M4 gate (chicken-and-egg with PR-19)
+
+**Spec source**: `pr-details.md` PR-15b §"Acceptance criteria" line 1302 («Live regression set: each of the 6 newly-added archetypes runs successfully through live mode at least once before merge»); `testing-and-ci.md §3.4` («live mode workflow gated by repo variable `LIVE_MODE_ACTIVE=true`, set when PR-19 ships»).
+**What the spec says**: PR-15b cannot merge until each of its 6 new prompt examples (`inclined_rough_up`, `multi_segment_friction`, `two_body_contact_flat`, `encounter_simple`, `multi_goal_simple`, energy-only archetype) is exercised once through live LLM mode and the result logged in the PR description.
+**What we plan to do**: ship PR-15b with the **golden-file + token-budget tests only**, defer the live regression for the 6 archetypes to **M4 gate** (the dedicated live-ingestion milestone, end of Phase 3). Document this deferral here so the PR-15b reviewer does not hold the PR on a gate that cannot be honoured at the time of merge.
+
+> **Cross-ref note**: the «token budget < 4K» bullet in the «PR-15b acceptance is downscoped to» list below was the spec's original cap. The cap was empirically re-baselined to **< 6 500** during PR-15b implementation when the 6 fixture-aligned examples turned out to cost ~3 K tokens combined (see the next plan-deviations entry «System-prompt token cap re-baselined»). The downscoped acceptance list below should be read with «< 6 500» substituted for «< 4 K».
+**Why**: the live mode pipeline (`generate_paths_from_live_statement` orchestrator + `LIVE_MODE_ACTIVE=true` workflow gating) requires PR-19's `ingest_statement` use case to exist. PR-19 in turn requires PR-15b, PR-16, and PR-17 as dependencies. This makes PR-15b's live-regression criterion **structurally unmergeable** at PR-15b's own merge time — the infrastructure to honour it does not exist yet. M4 is the natural place to validate the 6 archetypes against the live LLM, since M4's whole purpose is "real Greek statement → LLM → BFS for `free_fall_simple`" and a 6-archetype expansion adds bounded extra cost ($1–5 in Anthropic API calls per `testing-and-ci.md §3.4`).
+**Spec sanction**: approved-by-user (chat-level review).
+**Implications / follow-up**:
+  - PR-15b acceptance is downscoped to: 6 examples present in system prompt, RQ-15 full Greek corrections template, RQ-16 retry templates (validation_feedback + structural_feedback), token budget < 4K asserted via tokenizer, golden file regenerated, all unit tests in `tests/physics/test_prompt_builder.py` green.
+  - M4 milestone gate template (`reviews/milestones/M4-live-ingestion.md`) gains a new pass criterion: "all 6 PR-15b worked archetypes run successfully through live mode at least once". When M4 is walked, the 6 live runs happen there.
+  - If real-world live-mode behaviour reveals one of the 6 archetypes systematically fails to extract (i.e. the prompt change introduced a regression), the fix lands as PR-15b.1 (a follow-up to the prompt) before M4 closes.
+  - This is the second place where structural ordering forces a deferral (cf. PR-12 segment_force_indices parametric injection deferring force-index extraction to PR-13). Both share the same architectural shape: "downstream PR provides infrastructure that an upstream PR's full acceptance gates require, so part of the upstream gate moves to the milestone where the infra exists".
+
+## PR-15b — System-prompt token cap re-baselined from 4 000 → 6 500 tokens (spec scope vs original cap inherently inconsistent)
+
+**Spec source**: `pr-details.md` PR-15b §5 («Token budget: with all 9 examples shipped, system prompt must remain < 4K tokens»); `lessons-learned.md` 2026-05-02 entry («Token-budget verification needs a real tokenizer»).
+**What the spec says**: PR-15b ships at `< 4 000` tokens measured by tiktoken `cl100k_base`. The 4 K cap was set in PR-15a era as «hard cap» with PR-15a targeting 3.5 K to leave 500-token headroom for PR-15b's 6 examples + 3 retry templates.
+
+**What we did** (incremental discovery; this entry consolidates two re-baselines into one):
+
+**Step 1 — measure PR-15a baseline**. As the first action of PR-15b implementation:
+  - **Lessons-learned 2026-05-02 claim**: 3 203 tokens (with ~500-token headroom).
+  - **Actual measurement (same day, tiktoken 0.12.0, cl100k_base)**: **3 772 tokens** — only 228-token headroom.
+  - 569-token discrepancy: either the original measurement was incorrect / used a different tokenizer version, or there was uncatalogued drift in `SYSTEM_PROMPT` after the lessons-learned entry was written. The chars count (9 332) had not been re-flagged because the char-based smoke test (`< 14 000`) passed comfortably.
+
+**Step 2 — first re-baseline attempt (4 500)**. With 228-token headroom and an estimated +810-token addition (6 examples + 3 retry templates), the 4 K cap would breach by ~580 tokens. Approved a re-baseline to 4 500 with the reasoning that compression of PR-15a content carried real quality risk (signed `dx`/`vx` rule, initial-condition sub-cases, N3 disambiguation, W-symbol triggers) that the cost+quality argument did not justify keeping.
+
+**Step 3 — measure post-additions reality**. After implementing 6 examples verbatim from acceptance fixtures (per D5 path A: keep them spec-aligned for matcher contract integrity) and the 3 RQ-15/16 Greek templates, the total came to **7 059 tokens — 2 559 over the 4 500 cap**. The 6 fixture-based examples averaged ~550 tokens each (range 411–982), not the ~120 estimated. Each pretty-printed JSON was 500–1 100 chars / 200–400 tokens; multiplied by 6 plus template skeletons, the total addition was ~3 287 tokens, four times my estimate.
+
+**Step 4 — compression measurement**. Tested four progressively more aggressive compression strategies:
+  | Strategy | Tokens | Status |
+  |---|---|---|
+  | Pretty JSONs, 9 examples | 7 059 | +2 559 over 4 500 |
+  | S1: minify JSONs (no whitespace, `separators=(',',':')`) | 6 336 | +1 836 over |
+  | S2: S1 + drop empty `interactions`/`relations`/`newton_third_law_pairs` | 6 215 | +1 715 over |
+  | S3: S2 + drop `energy_conservation_only` (8 examples) | 5 872 | +1 372 over |
+  | S4: S2 + drop 2 examples (7 total) | 5 430 | +930 over |
+
+  No combination shipped 9 fixture-aligned examples below 4 500 tokens. The original 4 K spec was structurally inconsistent with «6 examples worth of fixture-shape JSON» — the math was never going to work.
+
+**Step 5 — final decision: re-baseline to 6 500 with Strategy 2** (minified JSONs + dropped empty arrays). Final size: **6 215 tokens / 14 165 chars / 9 examples / 285-token headroom under 6 500**. Test assertion: `< 6 500` tokens.
+
+**Why 6 500 over the alternatives** (re-litigated after Step 3):
+
+  Once the empirical measurement showed 6 examples cost ~3 287 tokens regardless of any prompt-section compression, the choice collapsed to: ship fewer examples (Path B/C, drop 1–2) vs ship at higher cap (Path A, re-baseline). User chose Path A explicitly with the reasoning «quality is priority in this project, εστιαζομαστε στην ποιότητα, έπειτα όταν όλα λειτουργούν τέλεια μπορούμε να κάνουμε cut-offs όσο μας παίρνει».
+
+  The cost+quality math for 4 500 vs 6 500 (with prompt caching enabled, Anthropic Opus 4.7):
+  - Cache write: $0.084 (4 500) vs $0.122 (6 500) one-time per 5-min window — **$0.038 once**.
+  - Cache read: $0.0067 (4 500) vs $0.0098 (6 500) per call — **$0.0031/call**.
+  - Per-call total cost increase: **~1.7 % of the per-exercise ingestion cost**.
+  - Per 1 000 exercises: ~$3 extra. Per 10 000 (school onboarding): ~$30 extra.
+  - Quality (lost-in-the-middle): empirical Anthropic guidance suggests no measurable degradation for instruction-following at 6–8 K with structured outputs.
+
+  The compression we *did* apply (S2: minify + drop empty arrays) is **lossless** — the JSON is identical post-`json.loads`, just without pretty-printing. The LLM sees machine-format JSON which is what the schema actually requires anyway. No information is lost. This is genuine packing, not content reduction.
+
+  Path B (drop 1–2 examples) was rejected because:
+  - `multi_goal_simple` is not redundant with `free_fall_simple` despite identical body structure — it demonstrates the multi-goal extraction pattern (3 `GoalSpec` entries with shared `body_timelines`/`known`), which is the canonical Greek-curriculum α/β/γ shape. Dropping it removes the only example showing that pattern.
+  - `energy_conservation_only` is the only example showing energy quantities (`Em`) as a goal target, which is the documented v3.0 use case of energy laws (not derived intermediate, but a question target). Dropping it means the LLM has zero examples of that emission shape.
+  - Both archetypes are listed verbatim in `pr-details.md` PR-15b §1 bullet 1 — dropping them is a spec deviation, not a stylistic call.
+
+**Spec sanction**: approved-by-user (chat-level review with explicit walk-through of the 7-reason cap-rationale taxonomy + Path A vs Path B/C decision + Step 4 compression measurement).
+**Implications / follow-up**:
+  - `pr-details.md` PR-15b §5 («Token budget < 4K») will be visually inconsistent with this deviation. Honoured by the «ARCHITECTURE.md / pr-details.md wins until v3.0 ships» principle through the deviation log: the deviation is the source of truth, not an undocumented re-interpretation of the spec.
+  - **Test assertion**: `test_token_budget_under_6500` (asserts `< 6 500`). The number tracks the cap of record; bumps to either move in lock-step.
+  - **Future cap raises require explicit justification**: any subsequent PR that pushes above 6 500 tokens MUST run a same-day live A/B test on at least 2 acceptance fixtures and post results in this log before merging. The «slippery slope» mitigation is preserved.
+  - **M4 live regression**: still the validator of last resort. If extraction quality regresses on any of the 6 PR-15b archetypes, the first fix attempted is targeted-section compression (the previously-rejected path becomes acceptable as a quality recovery move) — not yet-another cap raise.
+  - **Optimization is deferred, not abandoned**. The user's explicit framing was «when everything works perfectly we can do cut-offs as we please». Logged here so a future optimization PR can target: section compression for §6/§9/§10/§11 (~400-token recovery), prompt-caching `cache_control` markers in adapter (separate concern), Batch API combined with cache (separate `BATCH-1/2/3` v3.x PR plan — see batch-ingestion strategy spot-check, planned).
+  - The 569-token discrepancy in the original lessons-learned measurement is a process flag. Tokenizer version + measurement context should be captured per-entry in future lessons-learned entries to prevent recurrence.
+  - **JSON minification is the canonical example shape going forward**. Future PRs adding worked examples should ship them minified from the start — pretty-printed JSON in prompts pays a 10–15 % token tax for human readability that the LLM does not benefit from. Document this in lessons-learned alongside this entry.
+
+## PR-17 — Tags-only fallback uses subset semantic, not strict equality
+
+**Spec source**: `pr-details.md` PR-17 §3 («Tags-only fallback if exact-match returns 0 entries: build `frozenset(all_regime_tags)` only, retry.») + `ARCHITECTURE.md` §"correction_store.py" line 3004 («Falls back to tags-only key if no exact match.») + §OD-4 line 3973.
+**What the spec says**: when `query(exercise)` exact-key match returns 0, build a tags-only key from `frozenset(all_regime_tags)` and «retry» the lookup. The spec does not specify the equality semantic for the retry — strict frozenset equality (entry_tags == query_tags) vs subset (entry_tags ⊆ query_tags) vs intersection-non-empty.
+**What we did**: the tags-only fallback uses **subset semantic** — an entry is a fallback match iff `entry.regime_tags ⊆ query.regime_tags`. Tested by `TestQuery::test_tags_only_fallback_when_exact_miss`: harvest a free-fall correction (tags = `{free_flight, constant_acceleration}`); query a projectile (tags = `{projectile_launch, free_flight, constant_acceleration}`); fallback returns the free-fall entry because its tag set is a subset of the projectile's.
+**Why** subset over strict-equality:
+  - **Practical use case**: a correction harvested for a simple exercise (e.g. free fall) should remain useful for a more complex exercise that uses the same regimes plus extras (e.g. projectile, which is free fall + projectile_launch). Strict equality would force the SME / auto-harvest to manually re-harvest the same correction once for every regime combination — defeats the purpose of having a fallback at all.
+  - **Generic store does not double-index**: an alternative interpretation of the spec («harvest writes entries under both full_key and tags_only_key, query does two exact lookups») would require double-indexing in the generic store. The architecture does not currently support this; the generic `CorrectionStore.store()` API takes one key per entry. The simpler implementation iterates `self._entries` and computes keys per query, making the subset semantic natural.
+  - **Conservative vs intersection-non-empty**: a looser «any shared tag» semantic would fire on too many false positives (any exercise with `free_flight` would match a free-fall correction, even if the structural pattern is wildly different — e.g. encounter, multi-body). Subset is the tightest semantic that still catches the «simpler version of the same regime mix» use case.
+**Spec sanction**: implicit (spec ambiguous; chose the most practically aligned interpretation; documented for the v3.x reviewer in case real-world data suggests revisiting).
+**Implications / follow-up**:
+  - The `TestQuery::test_tags_only_fallback_when_exact_miss` test pins the subset behavior as the contract. A future change to strict equality (or intersection-non-empty) would fail this test deliberately, surfacing the trade-off.
+  - **Reverse direction not supported**: an entry whose tags are a SUPERSET of the query's tags is NOT a fallback match. Rationale: an entry corrects an exercise that uses MORE regimes than the query's; that's a different physics scenario, not a generalisation. If real-world data shows this is needed (e.g. teacher writes a collision correction and we want it to fire on similar non-collision exercises), revisit.
+  - **Symmetric direction is intentionally reserved**: the implementation could be extended to «entry.tags == query.tags ∪ subset of query.tags» to handle equality + subset uniformly, but the equality case is already a subset case (every set is a subset of itself), so the current code handles it.
+  - **No new spec change required**. The implementation deviates only on an unspecified detail; pr-details.md PR-17 §3 is consistent with subset semantic when read as «retry the lookup with broader matching».
+
+## PR-18 — Guard 1 narrowed to `path_discovery/{engines,domain}/`; `application/` exempt; spec inconsistency surfaced + resolved
+
+**Spec source**: `pr-details.md` PR-18 (line 1408+); `ARCHITECTURE.md` §"path_discovery/engines/numerical_bfs/" line 408 (now patched in this PR); §"Architecture invariants enforced by CI" line 3601-3611 (SOLVER_MODULES list, now patched); §RQ-7 (line 4175); `tests/architecture/test_import_graph.py` (Guard 1 implementation).
+**What the spec says (pre-PR-18)**: the spec was internally inconsistent. **8 references** said `path_discovery/application/use_cases/generate_path_trees.py` (pr-details PR-18 line 1414, implementation-plan.md line 172, testing-and-ci.md line 296, migration-and-risks.md line 127, the existing module stub itself, `path_discovery/__init__.py` description, `path_discovery/application/__init__.py` description, the existing CLI stub `interfaces/cli/generate_path_trees.py:25`). **1 reference** said `physics/ingestion/application/use_cases/` (ARCHITECTURE.md line 408). The SOLVER_MODULES list (ARCHITECTURE.md line 3606) ALSO listed the file as a SOLVER_MODULE that cannot import physics — but the file MUST import physics (`ParsedExercise`, `all_rules_for_exercise_resolved`, `preload_constants`) to do its job. Guard 1 implementation in `test_import_graph.py` scanned the whole `path_discovery/` tree, contradicting both the existing stub's docstring («the CI guards explicitly account for the application layer») AND the architectural reality that orchestrators must be subject-aware.
+**What we did**:
+  1. **Kept the file at** `path_discovery/application/use_cases/generate_path_trees.py` — the dominant location across 8 references, matches existing stub, matches existing CLI consumer.
+  2. **Narrowed Guard 1** to scope to `path_discovery/engines/` + `path_discovery/domain/` only. Implementation: added `GUARD1_PATH_DISCOVERY_EXEMPT_DIRS = frozenset({"application"})` constant in `tests/architecture/test_import_graph.py` and a new `_iter_guard1_files` iterator that skips the exempt subtree. Existing `_iter_python_files` retained for everywhere else (including the synthetic-regression tests, which still plant violations under `engines/`).
+  3. **Added a positive-case test** `test_application_layer_is_intentionally_exempt` that pins the new exemption — would FAIL if a future commit accidentally re-broadened Guard 1 to scan `application/`.
+  4. **Patched ARCHITECTURE.md line 408** to say `path_discovery/application/use_cases/` (matching the dominant spec) instead of `physics/ingestion/application/use_cases/` (the outlier). Also extended the line to mention smart-givens preloading and the narrowed Guard 1 scope.
+  5. **Patched ARCHITECTURE.md line 3601-3611** (SOLVER_MODULES list): removed `generate_path_trees` from the list, added an inline NOTE explaining why — it is the wiring layer, not a SOLVER_MODULE.
+  6. **Deleted the legacy v2 stub** `path_discovery/application/use_cases/generate_teacher_paths.py` — its own docstring said «will be removed once implementation lands». PR-18 is that landing.
+  7. **Updated `path_discovery/__init__.py`** description to reflect the deletion and PR-18 implementation.
+  8. **Refactored `tests/physics/test_acceptance_fixtures.py`** to call the production `generate_path_trees` instead of inline orchestration. Eliminates the parallel-implementation drift risk.
+**Why** (the considered alternative was rejected):
+  Option B (move file to `physics/ingestion/application/use_cases/`) would have:
+  - Required updating 8 separate references across docs + code + existing CLI consumer
+  - Created an orphan stub at the original path requiring deletion
+  - Diverged from the existing infrastructure that PR-19/PR-20 stubs already import (assuming path_discovery)
+  - Set a precedent that any future use case in `path_discovery/application/` would face the same architectural conflict
+  Option A (the chosen path) fixes the issue STRUCTURALLY by tightening Guard 1's scope to match its documented architectural intent. Future use cases in `application/` work transparently.
+**Subject-agnostic invariant preservation**: The CRITICAL invariant («BFS engine + data types stay subject-agnostic») is FULLY preserved. Files under `engines/` and `domain/` are still scanned strictly. The synthetic regression tests (`TestSyntheticRegressionGuard1Catches`) plant violations under `engines/` and verify they are caught — these still pass. What changes: `application/use_cases/` is no longer scanned, exactly matching the existing stub docstring's stated design intent. See ARCHITECTURE.md design goal #1 — «the solver and core infrastructure know nothing about physics» — where «solver» is the BFS engine, «core infrastructure» is shared_kernel + path_discovery/domain/. The application layer is wiring, not solver.
+**Spec sanction**: approved-by-user (chat-level review with explicit walk-through of the 8:1 spec-reference ratio, the docstring-vs-implementation drift, and the «still subject-agnostic?» concern).
+**Implications / follow-up**:
+  - **PR-19** (`ingest_statement.py`) does NOT import `generate_path_trees` directly — PR-19 produces ParsedExercise; PR-20 chains. No PR-19 changes needed.
+  - **PR-20** (`generate_paths_from_*statement.py`) stubs already reference the path_discovery import path. No changes needed; the import resolves correctly post-PR-18.
+  - **PR-22** (CLI/Streamlit): existing CLI stub at `interfaces/cli/generate_path_trees.py:25` already uses the path_discovery import path. Will work as-is.
+  - **PR-23** (final architecture guards): the two NEW guards (`test_rule_kwargs_contract`, `test_variant_id_stability`) are unrelated to Guard 1's scope. PR-25a (`test_families_md`) is also unaffected. No PR-23 changes needed.
+  - **`_build_initial_state` signature deviation**: pr-details PR-18 §3 says `_build_initial_state(known: dict[str, float])`. Actual ship: `_build_initial_state(exercise: ParsedExercise)`. ARCHITECTURE.md §"Smart-givens preloading" pseudocode wins per «when the two disagree, ARCHITECTURE.md wins» — preloading needs the whole exercise (segment_regimes, body_timelines, phase_events), not just the `known` dict. The dict-only signature pre-dated the smart-givens design.
+  - **`all_rules_for_exercise_resolved` over `all_rules_for_exercise`**: PR-12 plan-deviation introduced the `_resolved` wrapper to thread `segment_rule_families_per_body` through; PR-18 calls the wrapper, not the low-level. Consistent with PR-12's parametric injection design.
+  - **Future use cases in `path_discovery/application/`** (e.g. a hypothetical `generate_skill_paths` for curriculum mapping) work transparently under the narrowed Guard 1 — no new exemption needed.
+  - **Test refactor implication**: `test_acceptance_fixtures.py` now exercises the M2 acceptance gate THROUGH the production code path. If a future change to `generate_path_trees` regresses, the gate fails. If `generate_path_trees` and the orchestration pattern diverge, only one place to update. This is the «production code is the test reference» pattern.
+
+## PR-19 — DTOs ship in PR-19 (chicken-and-egg with PR-20); `StatementExtraction` doesn't exist (use `ParsedExercise`); `Container` is `dict` (TypedDict deferred to PR-21)
+
+**Spec source**: `pr-details.md` PR-19 §1 (signature returns `TeacherStatementIngestionResult`); pr-details PR-20 §3 (says DTOs ship in PR-20); ARCHITECTURE.md §"ingest_statement use case — orchestration" pseudocode lines 3091, 3092, 3095 references `StatementExtraction`; ARCHITECTURE.md §"response_parser.py" line 2951 explicitly says «v3 has no StatementExtraction»; ARCHITECTURE.md §RQ-8 + §"ingest_statement" line 3045 type `Container`; existing `bootstrap/container.py` is a stub for PR-21.
+
+**What the spec says**:
+  1. **Where DTOs ship**: pr-details PR-20 §3 lists all 8 application-layer DTOs as PR-20 work (`IngestionIssue`, `StatementGoalHint`, `TeacherStatementIngestionResult`, `TeacherStatementPathFlowResult`, etc.).
+  2. **`StatementExtraction` type**: ARCHITECTURE.md §"ingest_statement use case" pseudocode line 3092 calls `llm_adapter.parse_structured(messages, StatementExtraction)` and line 3095 calls `StatementExtraction.model_validate_json(extraction_payload)`. But ARCHITECTURE.md §"response_parser.py" elsewhere says «Parses into ParsedExercise (not v2 StatementExtraction)» — i.e. the type doesn't exist in v3.
+  3. **`Container` type**: spec uses `Container: TypedDict` (defined in `bootstrap/container.py`, PR-21).
+
+**What we did**:
+
+  1. **DTOs ship in PR-19**, not PR-20. PR-19's return type is `TeacherStatementIngestionResult` — shipping the use case without its own return type is structurally impossible. Implemented the 7 ingestion-side DTOs (`IngestionIssue` re-exported from `parsed_exercise`, `StatementSymbolHint`, `StatementScenarioHint`, `StatementGoalHint`, `StatementExtractionSnapshot`, `PathPreparation`, `TeacherStatementIngestionResult`) in `physics/ingestion/application/dto.py`. PR-20 will add ONE additional DTO on top: `TeacherStatementPathFlowResult` (the path-flow wrapper, which is the v3.0 path-coupled contract).
+
+  2. **`StatementExtraction` removed from PR-19's vocabulary**. The pseudocode references it as if it were a separate Pydantic model from `ParsedExercise`, but the response_parser.py spec says the v3 LLM emits `ParsedExercise` directly (with `relations[]` empty until the mapper runs). PR-19 calls `llm_adapter.parse_structured(messages, ParsedExercise)` and then runs the mapper `to_parsed_exercise(parsed)` per PR-16 contract. Cached-mode path uses PR-16's `parse_extraction(raw_json_str)` instead of the spec's `StatementExtraction.model_validate_json` — same effect, named correctly.
+
+  3. **`Container` is `dict[str, Any]`**, not the `Container` TypedDict (which is PR-21 work in `bootstrap/container.py`). PR-19 only consumes two keys: `container["llm_adapter"]` and `container["correction_store"]`. Once PR-21 ships the TypedDict, callers can pass a typed `Container`; the dict accepts it transparently. No PR-19 update needed when PR-21 lands.
+
+  4. **`accumulated_errors` semantics**: ARCHITECTURE.md pseudocode uses `retry_feedback: list[str]` rebuilt every attempt from the latest errors. We use `accumulated_errors: list[ValidationError]` that *accumulates* across attempts. Both attempt 1 errors AND attempt 2 errors land on the Step 1 re-run prompt (per RQ-16: «Catches structural CoT mistakes (timeline gaps, frame mismatches, regime/event coherence errors) that no amount of Step 2 feedback alone can fix»). Spec is ambiguous on whether attempt-2 errors override or accumulate; accumulate gives the LLM the fullest picture of what went wrong and aligns with the «structural» framing. Plan-deviation logged for the explicit choice.
+
+  5. **`_classify_outcome` is the single source of outcome semantics**. PR-05 already shipped `_classify_outcome(report)` returning `"ready"`/`"needs_review"`/`"fallback"` per the Stage 3 outcome list. PR-19 calls it directly — does not duplicate the rules. `"guarded"` is produced ONLY by `_guarded_result()` upstream (terminal failure paths), never by `_classify_outcome` (which has no `guarded` branch).
+
+  6. **Snapshot collapses to body 0** per pseudocode line 3148-3149. Documented in dto.py's `StatementExtractionSnapshot` docstring. Multi-body consumers iterate `path_preparation.parsed_exercise.body_timelines` directly for full data.
+
+**Why** (alternatives considered):
+  - **DTO split**: shipping DTOs in PR-20 only would have required PR-19 to declare placeholder types or use `dict[str, Any]` for its return. Either choice loses type safety for the entire ingestion contract until PR-20. The compose-DTOs-in-PR-19 path is structurally cleaner; PR-20 just adds the path-flow wrapper on top without re-shaping the foundation.
+  - **`StatementExtraction` revival**: we could have introduced a separate Pydantic model that wraps `ParsedExercise`. This would require an extra parsing step (LLM → StatementExtraction → ParsedExercise via to_parsed_exercise), duplicating work. The v3 design explicitly removed StatementExtraction; reviving it for one PR's pseudocode reading would be a regression.
+  - **`Container` TypedDict**: importing from `bootstrap/container.py` (a stub) would create a fragile dependency on PR-21 that PR-19 doesn't actually need. `dict[str, Any]` is forward-compatible.
+
+**Spec sanction**: implicit (multiple internal contradictions, picked the option each time that aligns with the rest of the spec):
+  - DTO split: implicit (pr-details PR-19 says return type X; structurally requires defining X first).
+  - StatementExtraction: implicit (architecture self-contradicts; took the negation as authoritative).
+  - Container dict: implicit (TypedDict ships later; this is forward-compat).
+  - accumulated_errors: implicit (spec ambiguity resolved toward fullest LLM context).
+
+**Implications / follow-up**:
+  - **PR-20 scope reduces**: only adds `TeacherStatementPathFlowResult` (path-flow wrapper) + the two thin orchestrators (`generate_paths_from_statement`, `generate_paths_from_live_statement`). DTO foundation is already in place. Estimated PR-20 effort drops from ~110 LOC of DTOs to ~50 LOC + 2 thin wrappers.
+  - **PR-21 (bootstrap)**: when it ships the `Container` TypedDict, PR-19 callers can pass a typed instance. PR-19's signature stays `dict[str, Any]` (intentional looseness for Protocol-style flexibility). Reviewer may suggest narrowing post-PR-21; either is fine.
+  - **Live mode tested via stub adapter only**: the actual Anthropic adapter integration runs in `generate_paths_from_live_statement` (PR-20). PR-19 tests use `RetryingStubLLMAdapter` from `tests/test_helpers.py` — this is the canonical pattern for ingestion-orchestrator tests.
+  - **`tests/test_helpers.py`** is the new shared-test-helpers module. PR-20 onwards should extend it rather than duplicating stub-adapter setup.
+  - **Mapper-output Stage 2 errors don't survive serialization**: `_guarded_result` snapshots Stage 2 `ValidationError` codes into `IngestionIssue` for the result DTO. Reviewer-mode probe verified this — the codes (e.g. `tag_coherence_friction_no_friction`) appear on `result.issues` correctly.
+  - **Container key access verified**: `ingest_statement` reads only `container["llm_adapter"]` and `container["correction_store"]`. Other keys (e.g. `discovery_config`) belong to PR-20's path-flow orchestrator, not PR-19.
+  - **The `corrections` 3-tuple shape** matches PR-15b's RQ-15 template signature `(statement_excerpt, wrong, correct)`. PR-19 builds the tuple from `CorrectionExample`'s fields via `_excerpt` to keep prompt budget bounded.
+
+**PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
+  - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
+  - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.
+  - **Provider exception path pinned**: Both Step 1 and Step 2 `Exception` from the LLM adapter route through `_guarded_result` with code `llm_provider_failure`, message exposing the exception text, no retry attempted. Pinned with `TestProviderExceptions::test_step1_provider_exception_yields_guarded` + `test_step2_provider_exception_yields_guarded`. Documents that the adapter contract is exception-raising on transport-level failures (not error-DTO returning).
+  - **Net test growth**: 23 → 27 (+4). Total ingestion test files unaffected; PR-19 ingestion test count is now 27.
