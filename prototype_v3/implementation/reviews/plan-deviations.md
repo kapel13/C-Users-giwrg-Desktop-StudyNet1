@@ -608,6 +608,75 @@ Categories:
   - **`encounter_simple` fixture fallback outcome**: this fixture is marked DRAFT in `tests/fixtures/acceptance/NOTES.md` — fallback outcome (BFS finds no path) is expected, not a bug. Reviewer-mode probe surfaced it as informational.
   - **Spec sanction**: implicit (multiple internal contradictions; picked the option each time that aligns with ARCH:3201 — the "narrow catch" canonical anchor — and stub doc clarity).
 
+## PR-21 — Bootstrap (settings + container) + retroactive PR-04 caching/observability extension
+
+**Spec source**: `pr-details.md` PR-21; `ARCHITECTURE.md` §RQ-8 lines 4214-4316; existing stubs at `bootstrap/settings.py` + `bootstrap/container.py`; approved spot-check `2026-05-02-batch-ingestion-strategy.md` §"PR-BATCH-MVP".
+
+**3 spec contradictions resolved**:
+
+  1. **API key field name.** ARCH:4223 says `llm_api_key: str` (generic). Stub said `anthropic_api_key`.
+     **Resolution**: `llm_api_key` per ARCH (canonical anchor; forward-compat με future providers — provider name lives σε `llm_provider`, not the key field).
+
+  2. **Container shape.** ARCH:4262-4266 says 3 keys (`llm_adapter`, `discovery_config`, `correction_store`). Stub said 4 keys (added `"settings"`).
+     **Resolution**: 3 keys per ARCH. Callers που χρειάζονται settings τα κρατάνε ξεχωριστά (BootstrapSettings is constructed once at startup, doesn't need to live in the container).
+
+  3. **Deferred provider error type.** ARCH:4279 says `NotImplementedError` for `openai`. Stub said `ValueError`.
+     **Resolution**: Layered approach — `NotImplementedError` for **deferred** providers (`openai`, `gemini` — known-but-not-shipped), `ValueError` for **unknown** providers (typo / nonsense input). Both make sense in their respective contexts. ARCH:4279 covers the deferred case correctly.
+
+**Caching + observability extensions** (per approved spot-check 2026-05-02):
+
+  PR-04's `AnthropicAdapter` retroactively extended με:
+  - **`enable_cache: bool = False`** constructor kwarg + `_mark_system_for_caching` static helper. When True, wraps the system message text in `[{"type":"text","text":...,"cache_control":{"type":"ephemeral"}}]`. User/assistant messages stay strings. Default False = PR-04 backwards-compat.
+  - **`UsageStats` dataclass** + `last_call_usage`/`cumulative_usage` instance attributes + `reset_usage()` method. Captures `response.usage.input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` from every call. `cache_hit_rate` property computes reads/(reads+writes), 0.0 when no cache activity.
+
+  PR-21 wiring:
+  - **`BootstrapSettings.enable_prompt_cache: bool = True`** — defaults ON for prod cost savings.
+  - **`BootstrapSettings.from_env()`** — reads `ENABLE_PROMPT_CACHE` env var (`true/false/1/0/yes/no/on`).
+  - **`build_container`** threads `settings.enable_prompt_cache` → `AnthropicAdapter(enable_cache=...)`.
+
+  **Layered defaults rationale**: adapter-level default `False` keeps unit tests deterministic (existing PR-04 tests don't activate caching by accident). Settings-level default `True` ensures prod gets savings on by default. The `build_container` seam is where the layered defaults converge.
+
+**Observability design — no DTO contract change**:
+
+  Per ARCH:3226 "DTOs surface application-level outcomes — no provider internals", caching telemetry does NOT pollute `TeacherStatementPathFlowResult`. Instead, exposed as adapter instance attributes for Streamlit (PR-22) sidebar widgets:
+
+  ```python
+  adapter = container["llm_adapter"]
+  st.metric("Cache reads", adapter.last_call_usage.cache_read_tokens)
+  st.metric("Session cost", adapter.cumulative_usage.input_tokens)
+  st.metric("Hit rate", f"{adapter.cumulative_usage.cache_hit_rate:.0%}")
+  ```
+
+  Tests can assert `adapter.last_call_usage.cache_read_tokens > 0` after a cached call. CLI can dump cumulative_usage as a final summary.
+
+**python-dotenv as soft dependency**:
+
+  `from_env()` tries `from dotenv import load_dotenv` and falls back silently to plain `os.getenv` if not installed. python-dotenv is recommended but not required — env vars set directly (CI, shell, Docker) work identically.
+
+**API key deferred-error pattern**:
+
+  Per ARCH:4250: missing API key produces `BootstrapSettings(llm_api_key="")` at construction time. The error materializes only when AnthropicAdapter actually calls the API (the lazy `anthropic.Anthropic(api_key="")` constructor accepts the empty string; the first `messages.create` call fails with auth error). This matches v2 ergonomics and lets test paths construct settings without env. The container build path passes `api_key=settings.llm_api_key or "deferred"` to keep AnthropicAdapter's constructor `if not api_key: raise` validator happy when an empty key reaches it via env (the actual API call still fails downstream).
+
+**Architecture guard impact**:
+  - `bootstrap/` is NOT scanned by Guards 1/2 (per existing test_import_graph.py docstring lines 22-23). The §RQ-8 layering exemption is already in place — no new guard changes needed.
+  - 6 architecture guards remain (test_import_graph 3 + test_trig_imports + test_dto_serializable + Guard 1 positive-case pin) — all green.
+
+**Reviewer-mode probes (8/8 passed, 0 bugs)**:
+  1. ✅ Architecture guards still pass post-PR-21
+  2. ✅ build_container idempotent (same shape on rebuild, separate adapter instances per call)
+  3. ✅ AnthropicAdapter default safety: `enable_cache=False`, `last_call_usage=None`, `cumulative_usage=zeros`
+  4. ✅ Layered defaults: `settings=True`, `adapter=False` standalone, build_container threads correctly
+  5. ✅ `ENABLE_PROMPT_CACHE=false` env override flips through to adapter
+  6. ✅ `reset_usage()` clears, then fresh accumulation works
+  7. ✅ Cache marker preserves multi-message order (system / user / assistant / user)
+  8. ✅ `cache_hit_rate` correct in cold-start (0.0) / fully-warm (1.0) / no-activity (0.0) edge cases
+
+**Implications / follow-up**:
+  - **PR-22 (CLI/Streamlit)**: Streamlit sidebar widget να εμφανίζει `cumulative_usage`. CLI `--report-usage` flag να εκτυπώνει final stats. PR-22 plan-deviations entry: «extended με usage observability widget per PR-21 architecture decision».
+  - **PR-19/PR-20**: signatures unchanged. Container is `dict[str, Any]` σε call sites; θα μπορούσαν να γίνουν `Container` typed σε future cleanup, αλλά είναι forward-compatible.
+  - **anthropic ≥0.40 already pinned**: pyproject.toml `anthropic>=0.40,<1` satisfies the cache_control min-version requirement (≥0.34).
+  - **Spec sanction**: implicit (3 contradictions resolved toward ARCH canonical) + approved (caching/observability per spot-check 2026-05-02).
+
 **PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
   - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.

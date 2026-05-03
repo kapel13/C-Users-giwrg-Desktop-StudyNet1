@@ -1,38 +1,73 @@
+"""bootstrap/container.py — minimal TypedDict DI container (PR-21).
+
+Per ARCHITECTURE.md §RQ-8 lines 4252-4293 + pr-details PR-21.
+
+`Container` is a `TypedDict` with three required keys:
+  - `llm_adapter`: provider-agnostic `LLMAdapter` (Anthropic in v3.0)
+  - `discovery_config`: BFS algorithmic params (default DiscoveryConfig())
+  - `correction_store`: physics-specific `PhysicsCorrectionStore`
+
+`build_container(settings)` selects the adapter via match-statement on
+`settings.llm_provider`. v3.0 ships only AnthropicAdapter:
+  "anthropic"      → AnthropicAdapter(enable_cache=settings.enable_prompt_cache)
+  "openai"|"gemini"→ NotImplementedError (deferred to v3.x)
+  any other        → ValueError
+
+Layering exemption (per ARCH:4293): this file deliberately imports from
+`subject_modules/physics/` for `PhysicsCorrectionStore`. The architecture
+guard `tests/architecture/test_import_graph.py` exempts `bootstrap/` from
+the rule that applies to `path_discovery/`, `llm_core/`, `shared_kernel/`.
 """
-bootstrap/container.py
 
-Minimal dict-based DI container for v3.
+from __future__ import annotations
 
-MOVED FROM: prototype_v2/bootstrap/container.py
-CHANGES (v2 → v3):
-  - Anthropic-first adapter selection per plan-deviations PR-04 (OpenAI/Gemini
-    deferred to v3.x). v3.0 ships only AnthropicAdapter; any other
-    `settings.llm_provider` value raises ValueError.
-  - DiscoveryConfig constructed with v3.0 defaults from path_discovery
-    (max_depth=10, max_paths=400, max_total_states=1_000_000). The legacy
-    `max_queue_size` was dropped in PR-13c (eager BFS dedup made the bound
-    redundant). `max_paths` was raised from the v2 default of 200 to 400 in
-    PR-13b after multi-body-contact saturation surfaced.
+from pathlib import Path
+from typing import TypedDict
 
-build_container(settings: BootstrapSettings) -> dict:
-  Selects and instantiates the LLMAdapter based on settings.llm_provider:
-    "anthropic" → AnthropicAdapter(api_key=..., model=...)   [v3.0 default]
-    "openai"    → raises ValueError (DEFERRED to v3.x)
-    "gemini"    → raises ValueError (DEFERRED to v3.x)
-    other       → raises ValueError
+from prototype_v3.bootstrap.settings import BootstrapSettings
+from prototype_v3.llm_core.anthropic_adapter import AnthropicAdapter
+from prototype_v3.llm_core.llm_adapter import LLMAdapter
+from prototype_v3.path_discovery.engines.numerical_bfs.discovery_engine import (
+    DiscoveryConfig,
+)
+from prototype_v3.subject_modules.physics.ingestion.correction_store import (
+    PhysicsCorrectionStore,
+)
 
-  Returns:
-    {
-      "llm_adapter":      LLMAdapter instance (AnthropicAdapter in v3.0),
-      "discovery_config": DiscoveryConfig(),   # max_depth=10, max_paths=400,
-                                               # max_total_states=1_000_000
-      "settings":         BootstrapSettings instance,
+_DEFAULT_CORRECTIONS_PATH = (
+    Path(__file__).resolve().parent.parent / "subject_modules" / "physics" / "ingestion" / "corrections.json"
+)
+
+
+class Container(TypedDict):
+    """Static DI schema. Three required keys; mypy strict catches drops."""
+
+    llm_adapter: LLMAdapter
+    discovery_config: DiscoveryConfig
+    correction_store: PhysicsCorrectionStore
+
+
+def build_container(settings: BootstrapSettings) -> Container:
+    """Select adapter by `settings.llm_provider` and wire the container."""
+    match settings.llm_provider:
+        case "anthropic":
+            adapter: LLMAdapter = AnthropicAdapter(
+                api_key=settings.llm_api_key or "deferred",
+                model=settings.llm_model,
+                enable_cache=settings.enable_prompt_cache,
+            )
+        case "openai":
+            raise NotImplementedError("openai adapter deferred to v3.x — only anthropic ships in v3.0")
+        case "gemini":
+            raise NotImplementedError("gemini adapter deferred to v3.x — only anthropic ships in v3.0")
+        case _:
+            raise ValueError(f"Unknown llm_provider: {settings.llm_provider!r}")
+
+    return {
+        "llm_adapter": adapter,
+        "discovery_config": DiscoveryConfig(),
+        "correction_store": PhysicsCorrectionStore(_DEFAULT_CORRECTIONS_PATH),
     }
 
-The physics ingestion layer and solver use the returned dict to access
-shared resources. They never import concrete adapter classes directly.
 
-See ARCHITECTURE.md §RQ-8 for the container spec, plan-deviations.md PR-04
-for the Anthropic-first rationale, and PR-13b/13c for the DiscoveryConfig
-defaults change.
-"""
+__all__ = ["Container", "build_container"]

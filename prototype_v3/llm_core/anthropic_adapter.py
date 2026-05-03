@@ -31,9 +31,41 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
+
+
+@dataclass
+class UsageStats:
+    """Per-call or cumulative usage stats — observability side-channel.
+
+    Per PR-21 + approved spot-check 2026-05-02: exposed as adapter instance
+    attributes (`last_call_usage`, `cumulative_usage`) so Streamlit/CLI can
+    show cache hit rate + cost without polluting the application DTO
+    contract (ARCH:3226 — no provider internals in DTOs).
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_create_tokens: int = 0
+
+    def add(self, other: UsageStats) -> None:
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cache_create_tokens += other.cache_create_tokens
+
+    @property
+    def cache_hit_rate(self) -> float:
+        """Cache reads / (reads + writes). 0.0 when no cache activity."""
+        total = self.cache_read_tokens + self.cache_create_tokens
+        if total == 0:
+            return 0.0
+        return self.cache_read_tokens / total
+
 
 # Default model per plan-deviations PR-04 (Anthropic-first).
 _DEFAULT_MODEL = "claude-opus-4-7"
@@ -63,12 +95,16 @@ class AnthropicAdapter:
         client: Any = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         max_tokens: int = _DEFAULT_MAX_TOKENS,
+        enable_cache: bool = False,
     ) -> None:
         if not api_key:
             raise ValueError("AnthropicAdapter requires a non-empty api_key")
         self._model = model
         self._sleep = sleep_fn
         self._max_tokens = max_tokens
+        self.enable_cache = enable_cache
+        self.last_call_usage: UsageStats | None = None
+        self.cumulative_usage: UsageStats = UsageStats()
         if client is None:
             # Lazy import so the test path with `client=` injection doesn't
             # require `anthropic` to be installed at test time.
@@ -76,6 +112,11 @@ class AnthropicAdapter:
 
             client = anthropic.Anthropic(api_key=api_key)
         self._client = client
+
+    def reset_usage(self) -> None:
+        """Zero both `last_call_usage` and `cumulative_usage` (e.g., new session)."""
+        self.last_call_usage = None
+        self.cumulative_usage = UsageStats()
 
     # ------------------------------------------------------------------
     # Public API — LLMAdapter Protocol
@@ -87,8 +128,52 @@ class AnthropicAdapter:
     ) -> BaseModel:
         """Send messages and return a parsed `response_format` instance."""
         tool = self._build_tool(response_format)
-        response = self._call_with_retry(messages=messages, tool=tool)
+        outgoing = self._mark_system_for_caching(messages) if self.enable_cache else messages
+        response = self._call_with_retry(messages=outgoing, tool=tool)
+        self._record_usage(response)
         return self._extract_pydantic(response, response_format)
+
+    @staticmethod
+    def _mark_system_for_caching(messages: list[dict]) -> list[dict]:
+        """Wrap the system message text in a `cache_control={"type":"ephemeral"}` block.
+
+        Anthropic prompt caching: 5-min TTL ephemeral cache on the first
+        cache_control marker in a message list. Only the system message is
+        wrapped — user/assistant messages stay strings (their content varies
+        per call, no cache benefit).
+        """
+        new_messages: list[dict] = []
+        for msg in messages:
+            if msg.get("role") == "system" and isinstance(msg.get("content"), str):
+                new_messages.append(
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": msg["content"],
+                                "cache_control": {"type": "ephemeral"},
+                            }
+                        ],
+                    }
+                )
+            else:
+                new_messages.append(msg)
+        return new_messages
+
+    def _record_usage(self, response: Any) -> None:
+        """Capture `response.usage` into `last_call_usage` + `cumulative_usage`."""
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return
+        stats = UsageStats(
+            input_tokens=getattr(usage, "input_tokens", 0) or 0,
+            output_tokens=getattr(usage, "output_tokens", 0) or 0,
+            cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            cache_create_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        )
+        self.last_call_usage = stats
+        self.cumulative_usage.add(stats)
 
     # ------------------------------------------------------------------
     # Tool construction

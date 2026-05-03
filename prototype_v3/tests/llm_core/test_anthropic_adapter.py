@@ -53,11 +53,22 @@ class _MockTextBlock:
 
 
 @dataclass
+class _MockUsage:
+    """Mimics anthropic.types.Usage (the response.usage block)."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+
+
+@dataclass
 class _MockMessage:
     """Mimics anthropic.types.Message."""
 
     content: list[Any] = field(default_factory=list)
     stop_reason: str = "tool_use"
+    usage: _MockUsage = field(default_factory=_MockUsage)
 
 
 class _MockAPIStatusError(Exception):
@@ -385,3 +396,156 @@ class TestApiKey:
         monkeypatch.setattr("anthropic.Anthropic", _FakeAnthropic)
         AnthropicAdapter(api_key="real-key", sleep_fn=lambda _: None)
         assert captured["api_key"] == "real-key"
+
+
+# ----------------------------------------------------------------------
+# Prompt caching (PR-21 — cache_control marker on system block)
+# ----------------------------------------------------------------------
+def _ok_response(
+    input_tokens: int = 100, output_tokens: int = 50, cache_read: int = 0, cache_create: int = 0
+) -> _MockMessage:
+    return _MockMessage(
+        content=[_MockToolUseBlock(name="extract", input={"body_count": 1, "summary": "ok"})],
+        stop_reason="tool_use",
+        usage=_MockUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_creation_input_tokens=cache_create,
+            cache_read_input_tokens=cache_read,
+        ),
+    )
+
+
+class TestPromptCachingMarker:
+    """PR-21: AnthropicAdapter optionally marks the system block with
+    cache_control={"type": "ephemeral"} for Anthropic prompt caching.
+
+    Per approved spot-check 2026-05-02-batch-ingestion-strategy.md:
+    when `enable_cache=True` (instance-level), the system message is
+    wrapped as a content list with cache_control. Default is False
+    (PR-04 backwards-compat). User messages are never wrapped.
+    """
+
+    def test_default_disabled_no_cache_marker(self) -> None:
+        client = _MockClient(responses=[_ok_response()])
+        adapter = _make_adapter(client)
+        adapter.parse_structured(
+            messages=[
+                {"role": "system", "content": "you are a physics tutor"},
+                {"role": "user", "content": "test"},
+            ],
+            response_format=_Answer,
+        )
+        sent_messages = client.call_log[0]["messages"]
+        # System message must remain string content (no list wrapping, no cache_control)
+        sys_msg = sent_messages[0]
+        assert sys_msg["role"] == "system"
+        assert sys_msg["content"] == "you are a physics tutor"
+
+    def test_enabled_wraps_system_message_with_cache_control(self) -> None:
+        client = _MockClient(responses=[_ok_response()])
+        adapter = AnthropicAdapter(api_key="k", client=client, sleep_fn=lambda _: None, enable_cache=True)
+        adapter.parse_structured(
+            messages=[
+                {"role": "system", "content": "long static system prompt"},
+                {"role": "user", "content": "stmt"},
+            ],
+            response_format=_Answer,
+        )
+        sent_messages = client.call_log[0]["messages"]
+        sys_msg = sent_messages[0]
+        assert sys_msg["role"] == "system"
+        # Wrapped as a list with one text block carrying cache_control
+        assert isinstance(sys_msg["content"], list)
+        assert sys_msg["content"][0]["type"] == "text"
+        assert sys_msg["content"][0]["text"] == "long static system prompt"
+        assert sys_msg["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+    def test_enabled_does_not_wrap_user_messages(self) -> None:
+        client = _MockClient(responses=[_ok_response()])
+        adapter = AnthropicAdapter(api_key="k", client=client, sleep_fn=lambda _: None, enable_cache=True)
+        adapter.parse_structured(
+            messages=[
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "user"},
+            ],
+            response_format=_Answer,
+        )
+        sent_messages = client.call_log[0]["messages"]
+        user_msg = sent_messages[1]
+        assert user_msg["role"] == "user"
+        assert user_msg["content"] == "user"  # untouched
+
+    def test_enabled_no_system_message_is_safe(self) -> None:
+        """If caller passes only user messages (no system), enable_cache is a no-op."""
+        client = _MockClient(responses=[_ok_response()])
+        adapter = AnthropicAdapter(api_key="k", client=client, sleep_fn=lambda _: None, enable_cache=True)
+        adapter.parse_structured(
+            messages=[{"role": "user", "content": "test"}],
+            response_format=_Answer,
+        )
+        sent_messages = client.call_log[0]["messages"]
+        assert sent_messages[0] == {"role": "user", "content": "test"}
+
+
+# ----------------------------------------------------------------------
+# Usage tracking (PR-21 — last_call_usage / cumulative_usage observability)
+# ----------------------------------------------------------------------
+class TestUsageTracking:
+    """PR-21: AnthropicAdapter exposes per-call and cumulative usage stats
+    so Streamlit/CLI can show "cost so far this session" without polluting
+    the application DTO contract (per ARCH:3226 "no solver internals").
+    """
+
+    def test_last_call_usage_populated_after_parse(self) -> None:
+        client = _MockClient(responses=[_ok_response(input_tokens=200, output_tokens=80, cache_read=4150)])
+        adapter = _make_adapter(client)
+        assert adapter.last_call_usage is None
+        adapter.parse_structured(messages=[{"role": "user", "content": "x"}], response_format=_Answer)
+        assert adapter.last_call_usage is not None
+        assert adapter.last_call_usage.input_tokens == 200
+        assert adapter.last_call_usage.output_tokens == 80
+        assert adapter.last_call_usage.cache_read_tokens == 4150
+        assert adapter.last_call_usage.cache_create_tokens == 0
+
+    def test_cumulative_usage_accumulates_across_calls(self) -> None:
+        client = _MockClient(
+            responses=[
+                _ok_response(input_tokens=100, output_tokens=50, cache_create=4000),
+                _ok_response(input_tokens=120, output_tokens=60, cache_read=4000),
+                _ok_response(input_tokens=110, output_tokens=55, cache_read=4000),
+            ]
+        )
+        adapter = _make_adapter(client)
+        for _ in range(3):
+            adapter.parse_structured(messages=[{"role": "user", "content": "x"}], response_format=_Answer)
+        cum = adapter.cumulative_usage
+        assert cum.input_tokens == 100 + 120 + 110
+        assert cum.output_tokens == 50 + 60 + 55
+        assert cum.cache_create_tokens == 4000
+        assert cum.cache_read_tokens == 4000 + 4000
+
+    def test_reset_usage_zeroes_both_counters(self) -> None:
+        client = _MockClient(responses=[_ok_response(input_tokens=100, output_tokens=50, cache_read=4000)])
+        adapter = _make_adapter(client)
+        adapter.parse_structured(messages=[{"role": "user", "content": "x"}], response_format=_Answer)
+        assert adapter.cumulative_usage.input_tokens > 0
+        adapter.reset_usage()
+        assert adapter.last_call_usage is None
+        assert adapter.cumulative_usage.input_tokens == 0
+        assert adapter.cumulative_usage.output_tokens == 0
+        assert adapter.cumulative_usage.cache_read_tokens == 0
+        assert adapter.cumulative_usage.cache_create_tokens == 0
+
+    def test_cache_hit_rate_computation(self) -> None:
+        from prototype_v3.llm_core.anthropic_adapter import UsageStats
+
+        # 3 cache reads vs 1 cache write → 75% hit rate
+        u = UsageStats(input_tokens=400, output_tokens=200, cache_read_tokens=12000, cache_create_tokens=4000)
+        assert u.cache_hit_rate == pytest.approx(0.75, rel=1e-3)
+
+    def test_cache_hit_rate_zero_when_no_cache_activity(self) -> None:
+        from prototype_v3.llm_core.anthropic_adapter import UsageStats
+
+        u = UsageStats(input_tokens=400, output_tokens=200)
+        assert u.cache_hit_rate == 0.0
