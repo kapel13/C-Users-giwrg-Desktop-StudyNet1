@@ -2,8 +2,60 @@
 
 **Date**: 2026-05-04
 **Author**: Live-testing session post-PR-26
-**Status**: DESIGN — no implementation yet
+**Status**: **SUPERSEDED 2026-05-05** — see Addendum §0 below.
 **Trigger**: 4 of 8 acceptance fixtures saturate at `max_paths=2000` (PR-24 acceptance suite). User-surfaced concern during Streamlit live testing.
+
+---
+
+## §0. Addendum 2026-05-05 — design SUPERSEDED: A′+B → A′-alone
+
+> **READ THIS FIRST.** The original recommendation below (Option A′+B layered fallback,
+> §4–§8) was **superseded** during planning of the unified implementation plan
+> (`findings/2026-05-04-findings-plus-bfs-implementation-plan.md`). The new ship target is
+> **Option A′-alone + Rich DAG model**.
+
+**Why superseded**: A critical review revealed that Stage 2 (B fallback) does NOT add
+coverage when Stage 1 already deduplicates at finalization on
+`frozenset(contributing_rules)`. The set of fingerprints discoverable in Stage 1 equals the
+set discoverable in Stage 2 — banning orphan rules in Stage 2 only makes the search tree
+smaller (runtime savings), it does not surface contributing cores that Stage 1 missed.
+
+The spot-check's claim *"Stage 2 reaches cores that Stage 1 saturation hid"* (line 497)
+held only under the implicit assumption that Stage 1 dedup operates on `frozenset(variant_id)`
+(partial-path level). With proper A′ at-finalization dedup on `contributing_rules`, that
+assumption fails. **Stage 2 contributes runtime savings only.**
+
+Since this project executes BFS offline (cloud, cache-once), runtime savings have zero value.
+Therefore Stage 2 is dropped.
+
+**What actually ships in v3.0** (binding spec is the unified plan §14, not §4–§8 below):
+
+- **Option A′-alone**: at-finalization dedup with `frozenset(contributing_rules)` fingerprint;
+  orphan-union merge across duplicate fingerprints (preserves enriched DAGs).
+- **Cap**: `max_paths=20_000` (cloud-first single value; no local/cloud split).
+- **Rich DAG model**: `RuleNode` + `ActivationContext` + `consumes_from` quantity-level
+  edges + disjunction-aware `alternative_activations`. Replaces the dropped Stage 2
+  work-allowance with addressing the real deficiency in `PathDAG`/Streamlit DAG expressiveness.
+
+**What this means for §4–§8 below**:
+- §4 Option A′ — **still relevant**, this is the shipped Stage 1 mechanism
+- §4 Option A′+B (RECOMMENDED) — **dropped**; ignore the "+B" part
+- §4 Option B — **dropped**; deferred to v3.x ONLY if A′-alone proves insufficient empirically
+- §4 Option F — **deferred to v3.x** per Decision 0.C of unified plan
+- §4 Options C, D, E — unchanged status (D acceptable as scaling response if `unique_cores_count`
+  exceeds cap; C/E architecturally unsuitable per project's completeness philosophy)
+- §6 Phase 0 spike — **methodology revised**: measure `unique_cores_count` and collapse-factor,
+  not orphan_ratio. See unified plan §3 Decision 0.B.
+- §7 Open questions — Q3 (`paths_saturated_after_layered`), Q5 (persisted bans), Q7 (recursive
+  Stage 2), Q8 (matcher tie-breaker), Q9-Q11 (Option F) — **moot** under A′-alone.
+
+**Authoritative sources for the binding design**:
+- `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §1.A (rationale for the shift)
+- `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §6 (PR-BFS-1 + PR-DAG-1 specs)
+- `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §14 (Rich DAG binding spec)
+
+The remainder of this spot-check (§1–§8) is preserved as historical design record. Do not
+implement against it directly — implement against the unified plan.
 
 ---
 

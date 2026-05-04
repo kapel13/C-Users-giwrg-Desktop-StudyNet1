@@ -4,6 +4,10 @@ date: 2026-05-02
 reviewers: [user, claude-opus-4-7]
 trigger: cost-optimization question surfaced during PR-15b implementation
 outcome: architectural decision recorded, full batch path deferred to v3.x; cache-only MVP also deferred to v3.x but flagged as cheap immediate win
+addenda:
+  - 2026-05-05 — Addendum §A1: Model selection ablation (Opus 4.7 vs Sonnet 4.6) via Batch API.
+                 Orthogonal one-shot research; reuses the Batch API analysis above.
+                 See §A1 below.
 ---
 
 # Batch ingestion strategy for school-onboarding workflow
@@ -281,3 +285,203 @@ These do not block any v3.0 work but should be answered before PR-BATCH-2 ships:
 - plan-deviations.md «PR-15b — System-prompt token cap re-baselined» — Step 4 shows JSON minification savings; relevant because batch + cache savings stack on top of prompt-size optimizations.
 - pr-details.md PR-19 — `ingest_statement` use case (the sync sibling that batch parallels in shape).
 - pr-details.md PR-20 — `generate_paths_from_live_statement` (the orchestrator that batch parallels in shape).
+- (2026-05-05) `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` — unified implementation
+  plan that this addendum's ablation feeds (model-selection decision affects the eventual default
+  in `bootstrap/settings.py:44`).
+
+---
+
+# Addendum §A1 — Model selection ablation via Batch API (2026-05-05)
+
+> **Status**: design recorded; execution pending.
+> **Trigger**: cost-optimization question — should the teacher-side extraction default switch
+> from Opus 4.7 to Sonnet 4.6? Decision should be empirical, not theoretical.
+> **Scope**: one-shot research experiment. NOT production code. Uses the Batch API mechanics
+> documented above but bypasses the `LLMAdapter` Protocol — standalone script in `scripts/ablation/`.
+> **Orthogonality**: independent of PR-BATCH-MVP/1/2/3 (production batch roadmap). Can run
+> any time after PR-A6 of the unified plan ships (need correct physics in the BFS chain to
+> validate downstream effects).
+
+## §A1.1 — Why this is the right experiment
+
+The main spot-check above answers «how do we run bulk ingestion at minimum cost?». This addendum
+answers a different question: «which model should bulk ingestion call in the first place?».
+The two are independent — model choice affects both the live-mode and batch paths uniformly.
+
+Today the project hard-codes `claude-opus-4-7` (settings.py:44, plan-deviations.md PR-04 entry).
+Sonnet 4.6 is ~5× cheaper input, ~5× cheaper output, ~2-3× faster, AND is optimized specifically
+for tool-use + structured extraction — which is exactly what `prompt_builder.py` does. The
+quality delta on Greek physics extraction is unknown without empirical measurement.
+
+The experiment converts «Sonnet seems cheaper, ship it?» into a defensible answer with
+per-category accuracy data.
+
+## §A1.2 — Methodology
+
+**Sample**: 50 statements drawn from real curriculum, stratified across 8 categories to give
+per-category accuracy comparison rather than a single aggregate number.
+
+| Category | # statements | Diagnostic value |
+|---|---:|---|
+| Single body, single phase, free fall | 5 | Baseline — must agree at 100% |
+| Single body, multi-phase (projectile) | 8 | Phase decomposition |
+| Single body με τριβή | 8 | Regime tag inference (subtle) |
+| Single body inclined plane | 8 | Inclined-plane geometry |
+| Multi-body με contact/separation | 8 | Multi-body interaction detection |
+| Multi-goal exercises | 5 | Goal disambiguation |
+| Edge cases — non-standard wording | 5 | Greek language nuance |
+| Edge cases — implicit givens | 3 | Inference quality |
+| **TOTAL** | **50** | |
+
+**Cardinality**: 50 statements × 2 models = **100 batch requests**, well within the 100 000 / 256 MB
+limits documented in §"Anthropic Batch API summary" above.
+
+**Per-statement metrics** (computed by post-processing the batch results):
+
+1. Schema validity (Pydantic `ParsedExercise` parses cleanly)
+2. Body count match between Opus and Sonnet outputs
+3. Phase count match per body
+4. Regime tag agreement per segment
+5. Known quantities exact match
+6. Goal set match
+7. Interaction detection match
+8. Field-level diff (count of fields where outputs differ)
+9. Token usage (input + output) — for cost reality check vs §"Cost math" estimates
+10. Downstream BFS reachability: feed each extraction into `_build_initial_state` and Stage 3
+    reachability check (post PR-B1); record whether outcome_code matches between the two
+
+For disagreements between Opus and Sonnet:
+- **Automatic ground truth via downstream**: whichever extraction produces a valid PathTree
+  (outcome_code != "fallback") is provisionally correct
+- **Manual review for chaotic disagreements**: ~2-3 hrs to read the 50 statements + both
+  extractions and adjudicate. Recorded in the report as `human_winner: "opus" | "sonnet" | "tie"`
+
+## §A1.3 — Cost analysis (this experiment specifically)
+
+Using the per-call token estimates from §"Cost math" of the parent spot-check (~4K input + ~1K
+output per ParsedExercise extraction):
+
+**Standard rate (no batch, no cache)**:
+| Model | Per call | × 50 statements |
+|---|---|---|
+| Opus 4.7 | $0.135 | $6.75 |
+| Sonnet 4.6 | $0.027 | $1.35 |
+| **Combined** | | **~$8.10** |
+
+**Batch API (50% off, no cache — Anthropic's batch endpoint does NOT honor `cache_control` markers
+the same way as live; treat batch + cache as additive on Anthropic's spec but verify before relying
+on it in production)**:
+| Strategy | Combined cost |
+|---|---|
+| Standard (no batch, no cache) | ~$8.10 |
+| Batch (50% off) | **~$4.05** |
+| Standard + cache (cache hit on system prompt across 50 calls) | ~$3-4 |
+| Batch + cache (if confirmed compatible) | ~$1.50-2.50 |
+
+**Recommendation for THIS experiment**: use **Batch API without cache**. Reasoning:
+- One-shot research, not production — operational simplicity matters
+- Batch endpoint is the right tool semantically (50 statements, async OK, no real-time pressure)
+- Cache savings of ~$2 are dwarfed by the value of clean methodology
+- Cache + batch compatibility is documented as «native» in §"Anthropic Batch API summary" but
+  has not been verified for THIS project's prompt shape — adding cache to the experiment
+  introduces a confounder
+
+**Total estimated cost**: ~$4. **Effort to set up**: 2-3 hours.
+
+## §A1.4 — Implementation plan — standalone script
+
+> **Critical decision**: this is a one-off research script, NOT a step toward production batch.
+> It lives in `scripts/ablation/`, not in `physics/ingestion/`. It bypasses `LLMAdapter` entirely
+> and calls `client.messages.batches.*` directly. This avoids polluting the production adapter
+> with one-off experimental code AND avoids tempting the implementer to extract a "reusable"
+> abstraction prematurely (PR-BATCH-1 of the production roadmap will do that properly when the
+> use case justifies it).
+
+**Files** (all new, all in `scripts/ablation/`):
+
+- `scripts/ablation/run_batch_ablation.py` (~150 LOC)
+  - Load `statements.jsonl` (50 stratified entries, each with `id`, `category`, `text`)
+  - Build 100 `BatchRequest` dicts (each statement × each of 2 models)
+  - `custom_id` convention: `{statement_id}::{model_short_name}` (e.g. `proj_45::opus`,
+    `proj_45::sonnet`) — matches §"Action items" item 6 conventionally
+  - Submit batch via `client.messages.batches.create`
+  - Poll `client.messages.batches.retrieve(batch_id)` until `processing_status == "ended"`
+  - Stream results via `client.messages.batches.results(batch_id)`
+  - Persist raw results to `scripts/ablation/results/raw_{batch_id}.jsonl`
+
+- `scripts/ablation/compare_extractions.py` (~120 LOC)
+  - Read raw results
+  - For each `(statement_id, opus_result, sonnet_result)` triple:
+    - Validate each as `ParsedExercise` (Pydantic) — record schema_valid bool
+    - Compute the 10 metrics from §A1.2
+  - Aggregate per-category averages
+  - Output `scripts/ablation/results/comparison_report.md` (markdown table per category +
+    detailed disagreement listings)
+
+- `scripts/ablation/statements.jsonl` (input dataset)
+  - Hand-curated 50 entries; categorized per §A1.2 distribution
+  - Should NOT overlap with the 8 acceptance fixtures (those are already in test suite —
+    avoid contaminating training-eval distinction)
+
+- `scripts/ablation/results/.gitkeep` (output directory)
+  - Comparison reports committed; raw results gitignored (large, regeneratable)
+
+**Effort**: 2-3 hrs coding + 30 min batch wait + 1-2 hrs manual review of disagreements =
+~4-6 hrs total wall-time.
+
+**Files NOT touched**: zero changes to `llm_core/`, `bootstrap/`, `physics/`, `interfaces/`,
+or `tests/`. Pure orthogonal addition.
+
+## §A1.5 — Outcome → decision matrix
+
+The ablation report's per-category accuracy table feeds a binary decision:
+
+| Result pattern | Decision |
+|---|---|
+| Sonnet matches Opus ≥90% across ALL categories | **Switch default to Sonnet** (PR-A7 in unified plan: 1-line change to settings.py:44 + plan-deviations entry). 5× cost reduction on every extraction. |
+| Sonnet matches Opus ≥90% in most categories but drops in 1-2 | **Hybrid configuration** (PR-A7-bis: ~50 LOC adding `llm_model_extraction` / `llm_model_matching` / `llm_model_correction` fields to BootstrapSettings). Sonnet for high-volume extraction, Opus for the problematic categories. |
+| Sonnet matches Opus 75-90% with concentrated failure mode | **Stay Opus** for v3.0 ship, file v3.x ticket to retry when Sonnet has a follow-up generation. |
+| Sonnet matches Opus <75% | **Stay Opus** indefinitely; Sonnet is unreliable for this domain. Re-evaluate only if a model-family-changing event happens. |
+| Disagreements chaotic (no per-category pattern) | **Stay Opus**. Chaotic disagreement signals a fundamental capability gap, not a tunable issue. |
+
+## §A1.6 — Cross-references and prerequisites
+
+**Prerequisites**:
+- PR-A6 of the unified plan must ship FIRST (slope-frame fix, finding 1.7) — otherwise the
+  inclined-plane category produces extractions that the BFS rejects for the wrong reason and
+  the ablation results are confounded.
+- The 50-statement dataset must be curated separately from the 8 acceptance fixtures.
+
+**Feeds into**:
+- A potential **PR-A7** (or **PR-A7-bis** for the hybrid path) in the unified implementation
+  plan, slotted into Sprint 4 cleanup. Conditional — only ships if the ablation supports a
+  switch.
+
+**Independent of**:
+- PR-BATCH-MVP / PR-BATCH-1 / PR-BATCH-2 / PR-BATCH-3 (production batch roadmap above).
+  Whatever model the ablation selects becomes the default that those production paths use;
+  the production paths do not care which model is chosen.
+
+## §A1.7 — Open questions for the ablation runner
+
+These do not block running the experiment but should be considered when interpreting results:
+
+- **(AQ-1)** Do we use `temperature=0` (deterministic) or default temperature? Default is
+  recommended for a realistic production-mirror — production also runs with default. But
+  this introduces minor sampling noise; treat <5% disagreement on a SINGLE category as noise,
+  not signal.
+- **(AQ-2)** Should the system prompt be the EXACT current `prompt_builder.SYSTEM_PROMPT` or
+  a re-engineered version optimized for Sonnet? **Use exact current prompt.** The question is
+  «can Sonnet do the existing job?», not «can Sonnet do a re-engineered job?». Re-engineering
+  is a separate v3.x effort.
+- **(AQ-3)** Should we run the ablation again after the rule library evolves (more rule families,
+  changed extraction schema)? Yes if schema changes meaningfully; no if only minor additions.
+  Snapshot the `ParsedExercise` schema hash in the report for traceability.
+- **(AQ-4)** How do we handle a Sonnet output that is structurally valid but semantically
+  poorer in a way the metrics don't catch (e.g. plausible-but-wrong regime tag)? This is
+  exactly what the manual review pass exists for. Budget 2-3 hrs for it; the disagreements
+  list will likely be 5-15 statements, not 50.
+- **(AQ-5)** Should the comparison report include a third baseline (e.g. Haiku 4.5 — even
+  cheaper than Sonnet)? **No for first run.** Adding a third model multiplies the manual
+  review effort by 1.5×. Only add Haiku if Sonnet already disqualifies and we want the cheapest
+  alternative that still works. Probably never reaches that point.
