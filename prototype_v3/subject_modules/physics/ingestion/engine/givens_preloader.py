@@ -80,6 +80,18 @@ PHASE_EVENT_CONSTANTS: dict[str, PhaseEventConstant] = {
         scope="span_from_first",
         expression="0",
     ),
+    "ground_impact": PhaseEventConstant(
+        # Harmonization with apex/same_level: the trivial `y = 0` constraint
+        # at the impact phase is preloaded as implied given. The non-trivial
+        # signed-vy fallback (`vy = -sqrt(vm² - vx²)`) remains as a BFS rule
+        # in `events.py::_ground_impact_rules` (it's a derivation, not a
+        # constant). v3 fixtures use y=0 at the floor as the canonical
+        # reference frame; this assumption was already encoded in the rule
+        # version, just at a different layer.
+        quantity_name="y",
+        scope="phase",
+        expression="0",
+    ),
 }
 
 

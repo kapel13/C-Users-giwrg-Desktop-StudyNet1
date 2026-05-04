@@ -542,7 +542,20 @@ def build_extraction_prompt(
                     "content": _render_validation_feedback(feedback_tuple),
                 }
             )
+            return messages
 
+    # Anthropic Messages API requires the conversation to END with role=user
+    # (no assistant-message prefill on Claude Opus). After the CoT replay,
+    # append a terse user prompt that triggers the tool call.
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                "Με βάση την παραπάνω ανάλυση, κάλεσε τώρα το εργαλείο "
+                "extract και επέστρεψε το δομημένο `ParsedExercise`."
+            ),
+        }
+    )
     return messages
 
 

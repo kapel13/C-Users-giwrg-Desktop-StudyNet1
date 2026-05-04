@@ -510,12 +510,12 @@ class TestEdgeCases:
         preloaded = preload_constants(ex)
         assert preloaded == {}
 
-    def test_phase_event_without_preloaded_constant_is_skipped(self) -> None:
-        # `ground_impact` is a valid phase event in v3 but has no entry in
-        # PHASE_EVENT_CONSTANTS (it implies no zero-arg constraint to preload —
-        # ground_impact means y_phase = 0, but only when y is body-frame and
-        # the floor is at y=0; that's a per-fixture assumption, not a global
-        # constant). The preloader silently skips it.
+    def test_ground_impact_emits_y_zero_at_phase(self) -> None:
+        # PR — ground_impact harmonization: the trivial `y_phase = 0`
+        # constraint is now preloaded as implied given (consistent με apex
+        # and same_level); only the non-trivial signed-vy fallback remains
+        # ως BFS rule σε events.py. The y=0 reference frame assumption
+        # holds across all v3 acceptance fixtures.
         timeline = BodyTimeline(
             body=1,
             phases=["start_0", "end_1"],
@@ -530,8 +530,9 @@ class TestEdgeCases:
         )
         ex = _make_exercise([timeline])
         preloaded = preload_constants(ex)
-        # No constants emitted (ground_impact not in PHASE_EVENT_CONSTANTS).
-        assert preloaded == {}
+        ref = _ref("y", phase="end_1", body=1)
+        assert ref in preloaded
+        assert preloaded[ref] == 0.0
 
     def test_explicit_known_overrides_implied(self) -> None:
         # Defensive: if exercise.known explicitly contains a quantity that

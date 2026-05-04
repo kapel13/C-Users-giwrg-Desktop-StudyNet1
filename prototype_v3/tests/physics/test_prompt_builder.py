@@ -393,13 +393,17 @@ class TestBuildExtractionPrompt:
         for m in msgs:
             assert set(m.keys()) == {"role", "content"}
 
-    def test_no_validation_feedback_returns_3_messages(self) -> None:
+    def test_no_validation_feedback_returns_4_messages_ending_with_user(self) -> None:
+        """Anthropic Messages API requires the conversation to END με role=user
+        (no assistant-message prefill on Claude). After the CoT replay we
+        append a terse user prompt that triggers the tool call."""
         msgs = build_extraction_prompt("test statement", "cot reasoning")
-        assert len(msgs) == 3
-        # Order: system, user (statement), assistant (CoT replay).
+        assert len(msgs) == 4
+        # Order: system, user (statement), assistant (CoT replay), user (trigger).
         assert msgs[0]["role"] == "system"
         assert msgs[1]["role"] == "user"
         assert msgs[2]["role"] == "assistant"
+        assert msgs[3]["role"] == "user"  # trigger — required by Anthropic API
 
     def test_with_validation_feedback_returns_4_messages(self) -> None:
         msgs = build_extraction_prompt(

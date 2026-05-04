@@ -193,18 +193,53 @@ class AnthropicAdapter:
     # ------------------------------------------------------------------
     # Retry loop
     # ------------------------------------------------------------------
+    @staticmethod
+    def _split_system(messages: list[dict]) -> tuple[Any, list[dict]]:
+        """Anthropic Messages API requires `system` as a TOP-LEVEL parameter,
+        not as a `role: system` entry in messages. Extract any leading
+        `role: system` entries into the `system=` value and return the
+        remaining messages list.
+
+        Returns (system_value, remaining_messages):
+          - system_value: str (single block) or list[dict] (cache_control case)
+            or `None` if no system message was present.
+          - remaining_messages: messages with system entries removed.
+        """
+        system_blocks: list[Any] = []
+        remaining: list[dict] = []
+        for msg in messages:
+            if msg.get("role") == "system":
+                content = msg.get("content")
+                if isinstance(content, list):
+                    system_blocks.extend(content)
+                elif isinstance(content, str):
+                    system_blocks.append(content)
+            else:
+                remaining.append(msg)
+        if not system_blocks:
+            return None, remaining
+        # If only one string block, pass as plain string. Otherwise pass as list
+        # (preserves cache_control markers that the caller injected).
+        if len(system_blocks) == 1 and isinstance(system_blocks[0], str):
+            return system_blocks[0], remaining
+        return system_blocks, remaining
+
     def _call_with_retry(self, *, messages: list[dict], tool: dict[str, Any]) -> Any:
         """Call client.messages.create with retry on transient failures."""
+        system_value, remaining_messages = self._split_system(messages)
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "max_tokens": self._max_tokens,
+            "messages": remaining_messages,
+            "tools": [tool],
+            "tool_choice": {"type": "tool", "name": _EXTRACT_TOOL_NAME},
+        }
+        if system_value is not None:
+            kwargs["system"] = system_value
         last_exc: Exception | None = None
         for attempt_idx in range(_MAX_ATTEMPTS):
             try:
-                return self._client.messages.create(
-                    model=self._model,
-                    max_tokens=self._max_tokens,
-                    messages=messages,
-                    tools=[tool],
-                    tool_choice={"type": "tool", "name": _EXTRACT_TOOL_NAME},
-                )
+                return self._client.messages.create(**kwargs)
             except Exception as exc:
                 if not self._is_retryable(exc):
                     raise

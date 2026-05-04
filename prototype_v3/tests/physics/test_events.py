@@ -54,22 +54,17 @@ class TestGroundImpactEvent:
     def _rules(self) -> tuple:
         return event_constraints(PhysicsEvent.GROUND_IMPACT, "impact_1", 1, ["drop_0", "impact_1"])
 
-    def test_two_rules_emitted(self) -> None:
+    def test_one_rule_emitted_signed_vy_only(self) -> None:
+        # PR — ground_impact harmonization: the `y = 0` rule was moved to
+        # implied given (preloaded via PHASE_EVENT_CONSTANTS). Only the
+        # signed-vy derivation fallback remains ως BFS rule.
         rules = self._rules()
-        assert len(rules) == 2
-
-    def test_primary_rule_is_y_equals_zero(self) -> None:
-        rules = self._rules()
-        primary = next(r for r in rules if r.produces.name == "y")
-        assert primary.family == "events.ground_impact"
-        assert primary.produces.phase == "impact_1"
-        assert primary.produces.body == 1
-        assert primary.needs == ()
-        assert primary.compute_fn() == 0.0
+        assert len(rules) == 1
 
     def test_fallback_rule_is_signed_vy(self) -> None:
         rules = self._rules()
-        fallback = next(r for r in rules if r.produces.name == "vy")
+        (fallback,) = rules
+        assert fallback.produces.name == "vy"
         assert fallback.family == "events.ground_impact"
         # Needs (vm, vx) at the impact phase
         needs_names = {ref.name for ref in fallback.needs}
@@ -82,7 +77,8 @@ class TestGroundImpactEvent:
     def test_fallback_signed_value_for_free_fall_pattern(self) -> None:
         # vm=24.495 (free-fall impact at 30m), vx=0 → vy = -24.495
         rules = self._rules()
-        fallback = next(r for r in rules if r.produces.name == "vy")
+        (fallback,) = rules
+        assert fallback.produces.name == "vy"
         result = fallback.compute_fn(vm=math.sqrt(2 * 9.81 * 30), vx=0.0)
         assert result == pytest.approx(-math.sqrt(2 * 9.81 * 30))
         assert result < 0  # always descending

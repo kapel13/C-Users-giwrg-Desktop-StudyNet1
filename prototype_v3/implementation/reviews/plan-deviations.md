@@ -917,6 +917,61 @@ Categories:
 
 **v3.0 IS COMPLETE.** Remaining v3.x: PR-25b content gate, PR-BATCH-1/2/3 batch ingestion, student-side cycle (RQ-6).
 
+## PR-26 (post-v3.0 cleanup) — `ground_impact` event harmonization
+
+**Spec source**: User-surfaced inconsistency during live Streamlit testing — `apex` and `same_level` events both preload as implied givens (per `PHASE_EVENT_CONSTANTS` in `givens_preloader.py`), but `ground_impact` was the lone event still emitting `y = 0` as a BFS rule (in `events.py::_ground_impact_rules`).
+
+**Asymmetry identified**:
+
+  Pre-PR-26 state:
+  | Event | Implied (preloader) | BFS Rule (events.py) |
+  |---|---|---|
+  | `apex` | ✅ `vy=0` at phase | ❌ (returns `()`) |
+  | `same_level` | ✅ `dy=0` span | ❌ (returns `()`) |
+  | `ground_impact` | ❌ ΟΧΙ preload | ✅ **2 rules**: `y=0` + signed `vy=-√(vm²−vx²)` |
+
+  The `y=0` part of `ground_impact` was structurally identical to apex/same_level (zero-arg constant emit), but lived as a rule. PR-13e moved apex/same_level to preloader but missed ground_impact's trivial part.
+
+  **Pre-existing test note** in `test_givens_preloader.py:513` documented this with the rationale «y_phase = 0 only when y is body-frame and the floor is at y=0; that's a per-fixture assumption, not a global constant». But every v3 acceptance fixture uses y=0 at the floor as canonical reference frame — the assumption is universal in practice.
+
+**What PR-26 does**:
+
+  1. **`givens_preloader.py`** — Add `"ground_impact"` entry to `PHASE_EVENT_CONSTANTS` with `quantity_name="y"`, `scope="phase"`, `expression="0"`. Now consistent με apex/same_level.
+  2. **`events.py::_ground_impact_rules`** — Remove the `y_zero` RuleVariant. Function now emits only the signed-vy fallback (`vy = −√(vm²−vx²)`) which IS a derivation requiring vm+vx inputs, so MUST remain a BFS rule (cannot be preloaded — implied = constant).
+
+  Post-PR-26 state:
+  | Event | Implied | BFS Rule |
+  |---|---|---|
+  | `apex` | ✅ `vy=0` | ❌ |
+  | `same_level` | ✅ `dy=0` span | ❌ |
+  | `ground_impact` | ✅ `y=0` (NEW) | ✅ 1 rule: `vy=−√(vm²−vx²)` (only signed fallback remains, since it's a derivation) |
+
+**Reviewer-mode probes (8/8 clean, 0 bugs)**:
+  - free_fall_simple goal value still `-24.49` (matches expected_paths.json)
+  - `y|impact_1|b1` lives σε `implied_inputs` (50/50 paths), zero rule emissions
+  - `events.ground_impact` family no longer appears σε emitted families when kinematic chain dominates (signed-vy fallback only fires when vm/vx route is needed) — non-regression: free_fall_simple's expected_paths.json doesn't require this family
+  - Implied givens count για user's exercise: 2 → 3 (the new `y_impact=0`)
+  - `y_zero` variant_id fully removed από rule library across all 3 fixtures with ground_impact event
+  - multi_goal_simple still produces all 3 goal trees με expected path counts
+  - all 8 fixtures με ground_impact event now have `y|impact_phase|b<n>` σε their `implied_inputs`
+
+**UX impact**:
+  - Streamlit Teacher tab → Path → Steps table: **one fewer step** σε paths που previously had explicit `y_at_ground = 0` row
+  - Streamlit Teacher tab → Path → DAG tab: **one extra blue ellipse** για `y|impact_*|b*` (implied)
+  - Path step counts decrease by 1 για paths που included the y_zero step (variable across fixtures)
+
+**Risk profile**:
+  - Architectural invariants (rule_kwargs_contract, variant_id_stability, families_md, dto_serializable, import_graph): all green
+  - PR-24 acceptance suite: 82 passed, 19 xfailed (unchanged — no new gaps introduced)
+  - PR-23 architecture guards: all green (the orphan inventory warning unchanged)
+  - LLM ingestion: no impact (works on extracted parsed_exercise; preloader runs after extraction)
+
+**Test changes**:
+  - `tests/physics/test_events.py::TestGroundImpactEvent`: `test_two_rules_emitted` → `test_one_rule_emitted_signed_vy_only`. Tests for `_primary_rule_is_y_equals_zero` removed (rule no longer exists). Fallback tests updated to unpack single-tuple.
+  - `tests/physics/test_givens_preloader.py`: `test_phase_event_without_preloaded_constant_is_skipped` rewritten as `test_ground_impact_emits_y_zero_at_phase` (asserts the inverse — preloader DOES emit ground_impact).
+
+**Spec sanction**: implicit (architectural consistency / harmonization with PR-13e treatment of apex + same_level; resolves user-surfaced inconsistency).
+
 **PR-19 reviewer-mode addendum** (post-implementation review, 2026-05-02):
   - **8 reviewer probes run, 0 real bugs found**. Probes covered: cached-mode on every fixture, `skip_cot=True` override, `max_validation_retries=1` semantics, `max_validation_retries=2` edge case, Step 1 provider exception, Step 2 provider exception, RQ-15 corrections injection at Step 1, Stage 2 warnings vs errors retry semantics.
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.

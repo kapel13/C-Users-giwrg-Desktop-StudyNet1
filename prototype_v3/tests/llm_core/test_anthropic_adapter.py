@@ -436,11 +436,13 @@ class TestPromptCachingMarker:
             ],
             response_format=_Answer,
         )
-        sent_messages = client.call_log[0]["messages"]
-        # System message must remain string content (no list wrapping, no cache_control)
-        sys_msg = sent_messages[0]
-        assert sys_msg["role"] == "system"
-        assert sys_msg["content"] == "you are a physics tutor"
+        # System extracted to top-level `system=` kwarg per Anthropic API contract.
+        call = client.call_log[0]
+        assert call["system"] == "you are a physics tutor"
+        # Messages list contains only the user message (system was extracted).
+        sent_messages = call["messages"]
+        assert len(sent_messages) == 1
+        assert sent_messages[0]["role"] == "user"
 
     def test_enabled_wraps_system_message_with_cache_control(self) -> None:
         client = _MockClient(responses=[_ok_response()])
@@ -452,14 +454,14 @@ class TestPromptCachingMarker:
             ],
             response_format=_Answer,
         )
-        sent_messages = client.call_log[0]["messages"]
-        sys_msg = sent_messages[0]
-        assert sys_msg["role"] == "system"
-        # Wrapped as a list with one text block carrying cache_control
-        assert isinstance(sys_msg["content"], list)
-        assert sys_msg["content"][0]["type"] == "text"
-        assert sys_msg["content"][0]["text"] == "long static system prompt"
-        assert sys_msg["content"][0]["cache_control"] == {"type": "ephemeral"}
+        # System lands as top-level `system=` kwarg, as a LIST of content blocks
+        # (cache_control wrapping requires list form, not plain string).
+        call = client.call_log[0]
+        system_value = call["system"]
+        assert isinstance(system_value, list)
+        assert system_value[0]["type"] == "text"
+        assert system_value[0]["text"] == "long static system prompt"
+        assert system_value[0]["cache_control"] == {"type": "ephemeral"}
 
     def test_enabled_does_not_wrap_user_messages(self) -> None:
         client = _MockClient(responses=[_ok_response()])
@@ -472,9 +474,11 @@ class TestPromptCachingMarker:
             response_format=_Answer,
         )
         sent_messages = client.call_log[0]["messages"]
-        user_msg = sent_messages[1]
+        # System extracted; user message stays as-is (untouched).
+        assert len(sent_messages) == 1
+        user_msg = sent_messages[0]
         assert user_msg["role"] == "user"
-        assert user_msg["content"] == "user"  # untouched
+        assert user_msg["content"] == "user"
 
     def test_enabled_no_system_message_is_safe(self) -> None:
         """If caller passes only user messages (no system), enable_cache is a no-op."""

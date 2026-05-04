@@ -70,7 +70,16 @@ def _apex_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
 
 
 def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
-    y_ref = state("y", phase_id, body)
+    """Ground-impact derivation rule (post ground_impact harmonization PR).
+
+    The trivial `y = 0` constraint is now preloaded as implied given via
+    `givens_preloader.PHASE_EVENT_CONSTANTS["ground_impact"]` — consistent
+    with apex / same_level treatment. Only the signed-vy fallback remains
+    as a BFS rule because it IS a derivation (needs vm, vx as inputs),
+    not a constant.
+
+    See ARCHITECTURE.md §OQ-1 for the signed-vy fallback rationale.
+    """
     vy_ref = state("vy", phase_id, body)
     vm_ref = state("vm", phase_id, body)
     vx_ref = state("vx", phase_id, body)
@@ -82,15 +91,6 @@ def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
         return -((max(0.0, disc)) ** 0.5)
 
     return (
-        RuleVariant(
-            id=f"events.ground_impact::y_zero::{phase_id}::b{body}",
-            family="events.ground_impact",
-            needs=(),
-            input_names=(),
-            produces=y_ref,
-            formula_text=f"{y_ref.render()} = 0",
-            compute_fn=lambda: 0.0,
-        ),
         RuleVariant(
             id=f"events.ground_impact::vy_signed::{phase_id}::b{body}",
             family="events.ground_impact",

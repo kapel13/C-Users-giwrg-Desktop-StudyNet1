@@ -385,9 +385,11 @@ class TestInferEventConstraints:
 
     def test_single_event_emits_constraints(self) -> None:
         rules = infer_event_constraints({"impact": "ground_impact"}, body=1, phases=["release", "impact"])
-        # ground_impact emits 2 rules (y=0 + signed vy fallback)
-        assert len(rules) == 2
+        # PR-26: ground_impact's `y=0` was moved to implied given (preloader).
+        # Only the signed-vy fallback remains as a BFS rule (it's a derivation).
+        assert len(rules) == 1
         assert all(r.family.startswith("events.ground_impact") for r in rules)
+        assert rules[0].produces.name == "vy"
 
     def test_multiple_events(self) -> None:
         rules = infer_event_constraints(
@@ -395,9 +397,10 @@ class TestInferEventConstraints:
             body=1,
             phases=["launch_0", "apex", "impact"],
         )
-        # PR-13e: apex no longer emits a rule (vy=0 is preloaded as implied
-        # given). ground_impact still emits 2 rules (y=0 + signed vy fallback).
-        assert len(rules) == 2
+        # PR-13e: apex no longer emits a rule (vy=0 preloaded as implied given).
+        # PR-26: ground_impact's y=0 also moved to implied given; only the
+        # signed-vy fallback remains as a rule.
+        assert len(rules) == 1
 
     def test_unknown_event_raises(self) -> None:
         """RQ-10: unknown event names raise ValueError (fail fast)."""
