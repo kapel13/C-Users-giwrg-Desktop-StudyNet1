@@ -92,7 +92,7 @@ Implementation pattern: a `_collect_transitive_imports(module: str) -> set[str]`
 
 | Guard | Entry points (sources) | Forbidden targets | Architectural reason |
 |---|---|---|---|
-| **Guard 1** — solver subject-agnostic | All modules under `path_discovery/engines/` and `path_discovery/application/use_cases/`, plus `path_discovery/domain/{path,path_step,path_tree}.py` | Any module starting with `prototype_v3.subject_modules.physics` | Future math module must drop in without solver edits. |
+| **Guard 1** — solver subject-agnostic | All modules under `path_discovery/engines/`, plus `path_discovery/domain/{path,path_step,path_tree}.py`. **`path_discovery/application/` is intentionally exempt** (per PR-18 — orchestrators legitimately import `subject_modules.physics` for `ParsedExercise`, smart-givens preloading, and rule resolution). | Any module starting with `prototype_v3.subject_modules.physics` | Future math module must drop in without solver edits. |
 | **Guard 2** — `llm_core` reusable | `llm_core/{llm_adapter,openai_adapter,correction_store}.py` | Any module under `subject_modules.physics` | LLM infra stays generic across subjects. |
 | **Guard 3** — teacher hot path lean | `physics/domain/{skill_rules, core_laws, dynamics_laws, inclined_plane_laws, energy_laws, structural_laws, encounter_rules, interaction_rules}.py` plus `physics/ingestion/engine/{mappers,regime_rule_registry,scoped_quantity_builder}.py` plus `physics/ingestion/application/use_cases/ingest_statement.py` | `physics/domain/scenario.py`, `physics/engine/rule_selector.py`, `physics/engine/target_resolution.py` | Prevents v2 `scenario` registry coupling from regrowing. |
 

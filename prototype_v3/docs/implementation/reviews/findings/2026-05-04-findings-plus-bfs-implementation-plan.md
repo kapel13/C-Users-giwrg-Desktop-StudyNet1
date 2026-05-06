@@ -822,7 +822,7 @@ container wires the correct model.
 | 3.7 | PR-C3 | 4 | ✅ |
 | 8.1 | PR-A6 | 1 | ✅ **shipped 2026-05-07** (ARCH:1626-1627 amended + invariant paragraph added) |
 | 8.2 | PR-A5 (interim) + PR-C2 (final) | 1 + 4 | ✅ |
-| 8.3 | PR-A5 | 1 | ✅ |
+| 8.3 | PR-A5 | 1 | ✅ **shipped 2026-05-07** (testing-and-ci.md Guard 1 description narrowed per PR-18) |
 | 8.4 | PR-C1 | 4 | ✅ |
 | 8.5 | PR-C2 | 4 | ✅ |
 | 8.6 | PR-A6 (partial) + PR-C3 (complete) | 1 + 4 | ✅ **partial 2026-05-07** (Phase-2 retrospective sign-convention section filled; rest of retros owed by PR-C3) |
