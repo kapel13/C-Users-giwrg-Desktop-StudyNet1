@@ -1621,19 +1621,21 @@ def incline_fs(i: int, start: str, end: str, body: int) -> QuantityRef: ...    #
 def incline_fn(i: int, start: str, end: str, body: int) -> QuantityRef: ...       # fni,      segment (perp/n-axis component of external force i)
 ```
 
-Rules (rotation of force vector by incline angle `phi`). Two forward equations + four inverses = 6 variants per force index:
+Rules (rotation of force vector by incline angle `phi` under OD-2: +s = down-slope, +n = into-surface — see ARCH:1648). Two forward equations + four inverses = 6 variants per force index:
 ```python
-# Forward:  fxi, fyi, phi → fsi   (fsi = fxi·cos(phi) + fyi·sin(phi); slope component, consistent with gs = g·sin(phi))
-# Forward:  fxi, fyi, phi → fni   (fni = fxi·sin(phi) − fyi·cos(phi); perp/n-axis component, consistent with gn = g·cos(phi))
+# Forward:  fxi, fyi, phi → fsi   (fsi = fxi·cos(phi) − fyi·sin(phi); slope component, consistent with gs = g·sin(phi))
+# Forward:  fxi, fyi, phi → fni   (fni = −fxi·sin(phi) − fyi·cos(phi); perp/n-axis component, consistent with gn = g·cos(phi))
 #
 # Inverses of the slope equation (guards as noted):
-# Inverse:  fsi, fyi, phi → fxi   (fxi = (fsi − fyi·sin(phi)) / cos(phi),  guard: phi ≠ 90°)
-# Inverse:  fsi, fxi, phi → fyi   (fyi = (fsi − fxi·cos(phi)) / sin(phi),  guard: phi ≠ 0°)
+# Inverse:  fsi, fyi, phi → fxi   (fxi = (fsi + fyi·sin(phi)) / cos(phi),  guard: phi ≠ 90°)
+# Inverse:  fsi, fxi, phi → fyi   (fyi = (fxi·cos(phi) − fsi) / sin(phi),  guard: phi ≠ 0°)
 #
 # Inverses of the perp equation (guards as noted):
-# Inverse:  fni, fyi, phi → fxi   (fxi = (fni + fyi·cos(phi)) / sin(phi),  guard: phi ≠ 0°)
-# Inverse:  fni, fxi, phi → fyi   (fyi = (fxi·sin(phi) − fni) / cos(phi),  guard: phi ≠ 90°)
+# Inverse:  fni, fyi, phi → fxi   (fxi = −(fni + fyi·cos(phi)) / sin(phi),  guard: phi ≠ 0°)
+# Inverse:  fni, fxi, phi → fyi   (fyi = −(fni + fxi·sin(phi)) / cos(phi),  guard: phi ≠ 90°)
 ```
+
+**Slope-frame convention invariant**: all slope-frame quantities (`gs`, `gn`, `fsi`, `fni`, `ds`, `vs`, `as`) consistently use OD-2: `+s = down-slope`, `+n = into-surface`. Substituting gravity (fx=0, fy=−g, where g is the positive scalar 9.81) into the formulas above MUST produce `fs = +g·sin(phi)` (== `gs`) and `fn = +g·cos(phi)` (== `gn`). Pinned by `tests/physics/test_inclined_plane_laws.py::TestInclinedFrameForceDecomposition::test_phi_30_gravity_consistency_with_gs_gn`. Pre-PR-A6 (closes findings 1.7 + 8.1 of post-implementation review 2026-05-04) the forward formulas used `+ fyi·sin(phi)` / `+ fxi·sin(phi)`, projecting onto an up-slope-positive axis that contradicted `gs`/`gn`/`ds`. See decision spot-check `reviews/spot-checks/2026-05-04-slope-frame-convention.md`.
 
 The two equations share `fxi` and `fyi` as unknowns, so in practice once `phi` plus either of `{fsi, fni}` and one of `{fxi, fyi}` are known, the whole 2×2 rotation closes. The BFS picks whichever inverse it can fire first. No rule here derives `phi` itself — `phi` is a segment given from the LLM (inclined-plane angle).
 

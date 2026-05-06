@@ -634,12 +634,27 @@ def inclined_frame_force_decomposition_rules(
     end: str,
     body: int,
 ) -> tuple[RuleVariant, ...]:
-    """Rotate force i between (fxi, fyi) and (fsi, fni) by angle phi.
+    """Rotate force i between (fxi, fyi) and (fsi, fni) under OD-2 convention.
+
+    OD-2 (ARCHITECTURE.md:1648): +s = down-slope (matches
+    `inclined_path_geometry_rules`: ds > 0 means moving down the incline),
+    +n = into-surface (matches `inclined_gravity_decomposition_rules`:
+    gn = +g·cos(phi) is positive). Substituting gravity (fx=0, fy=-g)
+    into the formulas below MUST produce fs = +g·sin(phi) (== gs) and
+    fn = +g·cos(phi) (== gn). The test
+    `test_inclined_force_decomposition_phi_30_gravity_consistency` pins
+    this invariant.
 
     Forwards:
-      fsi = fxi·cos(phi) + fyi·sin(phi)
-      fni = fxi·sin(phi) − fyi·cos(phi)
+      fsi = fxi·cos(phi) − fyi·sin(phi)
+      fni = −fxi·sin(phi) − fyi·cos(phi)
     Inverses (4 total) — guards as documented per case.
+
+    History: pre-PR-A6 the forward formulas used `+ fyi·sin(phi)` and
+    `+ fxi·sin(phi)`, projecting onto an up-slope-positive axis that
+    contradicted gs/gn/ds. Closes findings 1.7 + 8.1 of
+    post-implementation review 2026-05-04. See decision spot-check
+    `reviews/spot-checks/2026-05-04-slope-frame-convention.md`.
     """
     phi_ref = incline_angle(start, end, body)
     fxi_ref = segment(f"fx{i}", start, end, body)
@@ -650,28 +665,32 @@ def inclined_frame_force_decomposition_rules(
     suffix = f"F{i}::{start}::{end}::b{body}"
 
     def _fxi_from_fsi(*, fs: float, fy: float, phi: float) -> float:
+        # Inverse of  fs = fx·cos(phi) − fy·sin(phi)  ⇒  fx = (fs + fy·sin(phi)) / cos(phi)
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
             raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot solve fxi from fsi")
-        return (fs - fy * sin_deg(phi)) / c
+        return (fs + fy * sin_deg(phi)) / c
 
     def _fyi_from_fsi(*, fs: float, fx: float, phi: float) -> float:
+        # Inverse of  fs = fx·cos(phi) − fy·sin(phi)  ⇒  fy = (fx·cos(phi) − fs) / sin(phi)
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
             raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot solve fyi from fsi")
-        return (fs - fx * cos_deg(phi)) / s
+        return (fx * cos_deg(phi) - fs) / s
 
     def _fxi_from_fni(*, fn: float, fy: float, phi: float) -> float:
+        # Inverse of  fn = −fx·sin(phi) − fy·cos(phi)  ⇒  fx = −(fn + fy·cos(phi)) / sin(phi)
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
             raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot solve fxi from fni")
-        return (fn + fy * cos_deg(phi)) / s
+        return -(fn + fy * cos_deg(phi)) / s
 
     def _fyi_from_fni(*, fn: float, fx: float, phi: float) -> float:
+        # Inverse of  fn = −fx·sin(phi) − fy·cos(phi)  ⇒  fy = −(fn + fx·sin(phi)) / cos(phi)
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
             raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot solve fyi from fni")
-        return (fx * sin_deg(phi) - fn) / c
+        return -(fn + fx * sin_deg(phi)) / c
 
     return (
         RuleVariant(
@@ -682,10 +701,10 @@ def inclined_frame_force_decomposition_rules(
             produces=fsi_ref,
             formula_text=(
                 f"{fsi_ref.render()} = "
-                f"{fxi_ref.render()}·cos({phi_ref.render()}) + "
+                f"{fxi_ref.render()}·cos({phi_ref.render()}) − "
                 f"{fyi_ref.render()}·sin({phi_ref.render()})"
             ),
-            compute_fn=lambda *, fx, fy, phi: fx * cos_deg(phi) + fy * sin_deg(phi),
+            compute_fn=lambda *, fx, fy, phi: fx * cos_deg(phi) - fy * sin_deg(phi),
         ),
         RuleVariant(
             id=f"{fam}::fn_from_fx_fy_phi::{suffix}",
@@ -695,10 +714,10 @@ def inclined_frame_force_decomposition_rules(
             produces=fni_ref,
             formula_text=(
                 f"{fni_ref.render()} = "
-                f"{fxi_ref.render()}·sin({phi_ref.render()}) − "
+                f"−{fxi_ref.render()}·sin({phi_ref.render()}) − "
                 f"{fyi_ref.render()}·cos({phi_ref.render()})"
             ),
-            compute_fn=lambda *, fx, fy, phi: fx * sin_deg(phi) - fy * cos_deg(phi),
+            compute_fn=lambda *, fx, fy, phi: -fx * sin_deg(phi) - fy * cos_deg(phi),
         ),
         RuleVariant(
             id=f"{fam}::fx_from_fs_fy_phi::{suffix}",
@@ -708,7 +727,7 @@ def inclined_frame_force_decomposition_rules(
             produces=fxi_ref,
             formula_text=(
                 f"{fxi_ref.render()} = "
-                f"({fsi_ref.render()} − {fyi_ref.render()}·sin({phi_ref.render()})) "
+                f"({fsi_ref.render()} + {fyi_ref.render()}·sin({phi_ref.render()})) "
                 f"/ cos({phi_ref.render()})"
             ),
             compute_fn=_fxi_from_fsi,
@@ -721,7 +740,7 @@ def inclined_frame_force_decomposition_rules(
             produces=fyi_ref,
             formula_text=(
                 f"{fyi_ref.render()} = "
-                f"({fsi_ref.render()} − {fxi_ref.render()}·cos({phi_ref.render()})) "
+                f"({fxi_ref.render()}·cos({phi_ref.render()}) − {fsi_ref.render()}) "
                 f"/ sin({phi_ref.render()})"
             ),
             compute_fn=_fyi_from_fsi,
@@ -734,7 +753,7 @@ def inclined_frame_force_decomposition_rules(
             produces=fxi_ref,
             formula_text=(
                 f"{fxi_ref.render()} = "
-                f"({fni_ref.render()} + {fyi_ref.render()}·cos({phi_ref.render()})) "
+                f"−({fni_ref.render()} + {fyi_ref.render()}·cos({phi_ref.render()})) "
                 f"/ sin({phi_ref.render()})"
             ),
             compute_fn=_fxi_from_fni,
@@ -747,7 +766,7 @@ def inclined_frame_force_decomposition_rules(
             produces=fyi_ref,
             formula_text=(
                 f"{fyi_ref.render()} = "
-                f"({fxi_ref.render()}·sin({phi_ref.render()}) − {fni_ref.render()}) "
+                f"−({fni_ref.render()} + {fxi_ref.render()}·sin({phi_ref.render()})) "
                 f"/ cos({phi_ref.render()})"
             ),
             compute_fn=_fyi_from_fni,

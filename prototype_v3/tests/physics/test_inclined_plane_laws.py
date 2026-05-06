@@ -547,20 +547,25 @@ class TestInclinedFrameForceDecomposition:
     def test_forward_fsi_from_fxi_fyi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
         r = next(r for r in rules if r.produces.name == "fs1")
-        # fsi = fxi·cos(phi) + fyi·sin(phi); fxi=1, fyi=0, phi=0° → fsi = 1
+        # Post-PR-A6 (closes finding 1.7): fsi = fxi·cos(phi) − fyi·sin(phi)
+        # under OD-2 (+s = down-slope). fxi=1, fyi=0, phi=0° → fsi = 1 (unchanged
+        # — fy=0 makes the changed term zero).
         assert r.compute_fn(fx=1.0, fy=0.0, phi=0.0) == pytest.approx(1.0)
-        # fxi=0, fyi=1, phi=90° → fsi = 0·cos(90°) + 1·sin(90°) = 1
-        assert r.compute_fn(fx=0.0, fy=1.0, phi=90.0) == pytest.approx(1.0)
+        # fxi=0, fyi=1, phi=90° → fsi = 0·cos(90°) − 1·sin(90°) = −1
+        # (sign flipped from the pre-PR-A6 +1 — this exposes the convention).
+        assert r.compute_fn(fx=0.0, fy=1.0, phi=90.0) == pytest.approx(-1.0)
 
     def test_forward_fni_from_fxi_fyi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
         r = next(r for r in rules if r.produces.name == "fn1")
-        # fni = fxi·sin(phi) − fyi·cos(phi); fxi=1, fyi=0, phi=90° → fni = 1
-        assert r.compute_fn(fx=1.0, fy=0.0, phi=90.0) == pytest.approx(1.0)
+        # Post-PR-A6: fni = −fxi·sin(phi) − fyi·cos(phi); fxi=1, fyi=0, phi=90°
+        # → fni = −1·sin(90°) − 0·cos(90°) = −1 (sign flipped from the pre-PR-A6 +1).
+        assert r.compute_fn(fx=1.0, fy=0.0, phi=90.0) == pytest.approx(-1.0)
 
     def test_inverse_fxi_from_fsi_fyi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
-        # fxi = (fsi − fyi·sin(phi)) / cos(phi); fsi=1, fyi=0, phi=0° → fxi = 1
+        # Post-PR-A6: fxi = (fsi + fyi·sin(phi)) / cos(phi); fsi=1, fyi=0, phi=0°
+        # → fxi = 1 (unchanged — fy=0 makes the changed term zero).
         r = next(
             r
             for r in rules
@@ -580,13 +585,14 @@ class TestInclinedFrameForceDecomposition:
 
     def test_inverse_fyi_from_fsi_fxi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
-        # fyi = (fsi − fxi·cos(phi)) / sin(phi); fsi=1, fxi=0, phi=90° → fyi = 1
+        # Post-PR-A6: fyi = (fxi·cos(phi) − fsi) / sin(phi); fsi=1, fxi=0, phi=90°
+        # → fyi = (0 − 1) / 1 = −1 (sign flipped from the pre-PR-A6 +1).
         r = next(
             r
             for r in rules
             if r.produces.name == "fy1" and {ref.name for ref in r.needs} == {"fs1", "fx1", "phi"}
         )
-        assert r.compute_fn(fs=1.0, fx=0.0, phi=90.0) == pytest.approx(1.0)
+        assert r.compute_fn(fs=1.0, fx=0.0, phi=90.0) == pytest.approx(-1.0)
 
     def test_inverse_fyi_from_fsi_guard_at_0deg(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
@@ -600,13 +606,14 @@ class TestInclinedFrameForceDecomposition:
 
     def test_inverse_fxi_from_fni_fyi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
-        # fxi = (fni + fyi·cos(phi)) / sin(phi); fni=1, fyi=0, phi=90° → fxi = 1
+        # Post-PR-A6: fxi = −(fni + fyi·cos(phi)) / sin(phi); fni=1, fyi=0, phi=90°
+        # → fxi = −(1 + 0) / 1 = −1 (sign flipped from the pre-PR-A6 +1).
         r = next(
             r
             for r in rules
             if r.produces.name == "fx1" and {ref.name for ref in r.needs} == {"fn1", "fy1", "phi"}
         )
-        assert r.compute_fn(fn=1.0, fy=0.0, phi=90.0) == pytest.approx(1.0)
+        assert r.compute_fn(fn=1.0, fy=0.0, phi=90.0) == pytest.approx(-1.0)
 
     def test_inverse_fxi_from_fni_guard_at_0deg(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
@@ -620,7 +627,8 @@ class TestInclinedFrameForceDecomposition:
 
     def test_inverse_fyi_from_fni_fxi_phi(self) -> None:
         rules = inclined_frame_force_decomposition_rules(i=1, start="p0", end="p1", body=1)
-        # fyi = (fxi·sin(phi) − fni) / cos(phi); fxi=0, fni=−1, phi=0° → fyi = 1
+        # Post-PR-A6: fyi = −(fni + fxi·sin(phi)) / cos(phi); fxi=0, fni=−1, phi=0°
+        # → fyi = −(−1 + 0) / 1 = 1 (unchanged — fx=0 makes the changed term zero).
         r = next(
             r
             for r in rules
@@ -642,6 +650,132 @@ class TestInclinedFrameForceDecomposition:
         rules = inclined_frame_force_decomposition_rules(i=3, start="p0", end="p1", body=1)
         produced = {r.produces.name for r in rules}
         assert produced == {"fs3", "fn3", "fx3", "fy3"}
+
+    # ------------------------------------------------------------------
+    # PR-A6 lock-in: gravity-consistency at non-degenerate phi
+    # (closes findings 1.7 + 8.1 of post-implementation review 2026-05-04)
+    # ------------------------------------------------------------------
+    def test_phi_30_gravity_consistency_with_gs_gn(self) -> None:
+        """The most important regression test of PR-A6.
+
+        At a non-degenerate angle (φ=30°) with gravity-shaped input
+        (fx=0, fy=−9.81), the slope-frame forward formulas of
+        `inclined_frame_force_decomposition_rules` MUST produce the same
+        signed components as `inclined_gravity_decomposition_rules`. Both
+        live under the OD-2 convention (+s = down-slope, +n = into-surface).
+
+        Pre-PR-A6 the test would FAIL: the old `fs = fx·cos(phi) + fy·sin(phi)`
+        produced fs = −g·sin(30°) ≈ −4.905, the negative of gs = +g·sin(30°).
+        That sign split is the bug closed by PR-A6. The previous test suite
+        only exercised degenerate angles (φ=0° / φ=90°) where the bug was
+        invisible.
+        """
+        # Frame decomposition rules (the family being fixed in PR-A6).
+        frame_rules = inclined_frame_force_decomposition_rules(
+            i=1, start="launch_0", end="contact_1", body=1
+        )
+        fs_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fs1" and r.input_names == ("fx", "fy", "phi")
+        )
+        fn_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fn1" and r.input_names == ("fx", "fy", "phi")
+        )
+
+        # Gravity decomposition rules (the already-correct reference family).
+        gravity_rules = inclined_gravity_decomposition_rules(
+            start="launch_0", end="contact_1", body=1
+        )
+        gs_rule = next(
+            r for r in gravity_rules
+            if r.produces.name == "gs" and r.input_names == ("g", "phi")
+        )
+        gn_rule = next(
+            r for r in gravity_rules
+            if r.produces.name == "gn" and r.input_names == ("g", "phi")
+        )
+
+        # Apply gravity-shaped input (fx=0, fy=-g) at phi=30°.
+        g_scalar = 9.81
+        phi = 30.0
+        fs_value = fs_rule.compute_fn(fx=0.0, fy=-g_scalar, phi=phi)
+        fn_value = fn_rule.compute_fn(fx=0.0, fy=-g_scalar, phi=phi)
+        gs_value = gs_rule.compute_fn(g=g_scalar, phi=phi)
+        gn_value = gn_rule.compute_fn(g=g_scalar, phi=phi)
+
+        # Both axes must agree, AND match the closed-form physics expectation.
+        expected_gs = g_scalar * math.sin(math.radians(phi))
+        expected_gn = g_scalar * math.cos(math.radians(phi))
+        assert math.isclose(fs_value, gs_value, abs_tol=1e-9), (
+            f"slope-frame convention split: fs={fs_value} vs gs={gs_value}"
+        )
+        assert math.isclose(fn_value, gn_value, abs_tol=1e-9), (
+            f"perp-frame convention split: fn={fn_value} vs gn={gn_value}"
+        )
+        assert math.isclose(fs_value, expected_gs, abs_tol=1e-9)
+        assert math.isclose(fn_value, expected_gn, abs_tol=1e-9)
+
+    def test_phi_30_horizontal_force_slope_component(self) -> None:
+        """Sanity counterpart at a non-degenerate angle.
+
+        A horizontal applied force (fx=F, fy=0) on a phi=30° incline
+        should project onto the down-slope axis as +F·cos(30°). Pre-PR-A6
+        this happened to be correct (because fy=0 made the buggy term zero),
+        but pinning it here defends against any future formula change that
+        also breaks the horizontal-force case.
+        """
+        frame_rules = inclined_frame_force_decomposition_rules(
+            i=1, start="launch_0", end="contact_1", body=1
+        )
+        fs_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fs1" and r.input_names == ("fx", "fy", "phi")
+        )
+        fs_value = fs_rule.compute_fn(fx=10.0, fy=0.0, phi=30.0)
+        expected = 10.0 * math.cos(math.radians(30.0))
+        assert math.isclose(fs_value, expected, abs_tol=1e-9)
+
+    def test_phi_30_round_trip_through_inverse(self) -> None:
+        """Forward then inverse must reproduce the original (fx, fy) pair.
+
+        At phi=30°, take a non-trivial (fx=10, fy=−5), compute (fs, fn),
+        then invert via the fy-from-fs and fx-from-fs paths. Both should
+        recover the original.
+        """
+        frame_rules = inclined_frame_force_decomposition_rules(
+            i=1, start="launch_0", end="contact_1", body=1
+        )
+        fs_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fs1" and r.input_names == ("fx", "fy", "phi")
+        )
+        fn_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fn1" and r.input_names == ("fx", "fy", "phi")
+        )
+        fx_from_fs_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fx1" and {ref.name for ref in r.needs} == {"fs1", "fy1", "phi"}
+        )
+        fy_from_fs_rule = next(
+            r for r in frame_rules
+            if r.produces.name == "fy1" and {ref.name for ref in r.needs} == {"fs1", "fx1", "phi"}
+        )
+
+        fx_in, fy_in, phi = 10.0, -5.0, 30.0
+        fs_val = fs_rule.compute_fn(fx=fx_in, fy=fy_in, phi=phi)
+        fn_val = fn_rule.compute_fn(fx=fx_in, fy=fy_in, phi=phi)
+
+        # Recover fx via the (fs, fy, phi) inverse.
+        fx_recovered = fx_from_fs_rule.compute_fn(fs=fs_val, fy=fy_in, phi=phi)
+        assert math.isclose(fx_recovered, fx_in, abs_tol=1e-9)
+        # Recover fy via the (fs, fx, phi) inverse.
+        fy_recovered = fy_from_fs_rule.compute_fn(fs=fs_val, fx=fx_in, phi=phi)
+        assert math.isclose(fy_recovered, fy_in, abs_tol=1e-9)
+        # Sanity: fn was computed but not asserted here — the (fn, *)
+        # inverses are exercised by their own tests above.
+        assert math.isfinite(fn_val)
 
 
 # ======================================================================

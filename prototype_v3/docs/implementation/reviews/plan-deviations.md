@@ -1076,3 +1076,58 @@ All 1680 pre-existing tests pass unchanged.
 - Renaming `_ZERO_GUARD` to `_SIGN_TOLERANCE` (or similar) in `core_laws`, `dynamics_laws`, `inclined_plane_laws`, `events` — these constants serve mixed semantics (some checks are pre-division, where `DIVISION_ZERO_GUARD` would be the right name; others are sign-direction conflicts like `if fs_friction > _ZERO_GUARD: raise RuleSkipped(...)` where the semantics is «numerical-noise tolerance for a sign comparison», not «refuse to divide»). A clean separation requires per-occurrence audit and a careful rename that distinguishes the two cases. Tracked as a backlog cleanup PR; current state preserves correct behaviour with same numeric value (1e-12) everywhere.
 
 **Spec sanction**: implicit — finding 3.2 explicitly mandated `RuleSkipped`; finding 3.3 explicitly mandated the `|` invariant; finding 3.1 partial fix narrows the dead-code-under-different-name scope to the cases where the canonical name fits cleanly.
+
+## PR-A6 — Slope-frame sign convention unification (closes findings 1.7 + 8.1)
+
+**Spec source**: `findings/2026-05-04-post-implementation-review.md` §1.7 + §8.1 + decision spot-check `reviews/spot-checks/2026-05-04-slope-frame-convention.md` (Option A, sealed 2026-05-06 with full audit) + unified implementation plan §4 (Sprint 1 PR-A6).
+
+**Defects closed**:
+
+- **1.7 — slope-frame force decomposition formula inconsistent with gravity decomposition.** `inclined_frame_force_decomposition_rules` (the OD-6 family for arbitrary applied forces) shipped at PR-09 with forward formulas `fs = fx·cos(φ) + fy·sin(φ)` and `fn = fx·sin(φ) − fy·cos(φ)`. Under OD-2 (+s = down-slope, ARCH:1648), substituting gravity (fx=0, fy=−g) into these formulas yields `fs = −g·sin(φ)` and `fn = +g·cos(φ)`. The slope component is the **negative** of `gs = +g·sin(φ)` produced by `inclined_gravity_decomposition_rules` — a sign-convention split between two families that should agree.
+- **8.1 — ARCHITECTURE.md:1626 spec self-contradiction.** The spec text «consistent with gs = g·sin(phi)» was mathematically false: the formula it described projects onto an up-slope-positive axis, the opposite of what `gs` uses. Internal contradiction shipped because no test ever verified the asserted consistency.
+
+**Why latent until now**: every v3.0 acceptance fixture (`inclined_smooth`, `inclined_rough_up`) exercises gravity-only inclined motion, which routes through the already-correct `inclined_gravity_decomposition_rules` and never invokes the buggy `inclined_frame_force_decomposition_rules`. The PR-09 unit tests only exercised degenerate angles (φ=0°, φ=90°) where one of the two terms is zero and the bug is invisible. The bug would manifest the moment the curriculum added an exercise with a horizontal/vertical applied force on an incline, where the slope-axis Newton equation `fns = gs + Σfsi` would combine two oppositely-signed conventions.
+
+**Fix**: flip the 6 RuleVariants of `inclined_frame_force_decomposition_rules` to OD-2 (Option A from spot-check §3) — the 1-function code-side change that aligns the family with all other slope-frame quantities (`gs`, `gn`, `ds`, `vs`, `as`).
+
+**Implementation summary**:
+
+1. **`inclined_plane_laws.py:687,700`** (forward formulas):
+   - `fs = fx·cos(φ) + fy·sin(φ)` → `fs = fx·cos(φ) − fy·sin(φ)`
+   - `fn = fx·sin(φ) − fy·cos(φ)` → `fn = −fx·sin(φ) − fy·cos(φ)`
+
+2. **`inclined_plane_laws.py:651-674`** (4 inverse helpers `_fxi_from_fsi`, `_fyi_from_fsi`, `_fxi_from_fni`, `_fyi_from_fni`): sign-flipped consistently to invert the corrected forwards. Each inverse now carries an inline comment showing the algebraic derivation from the new forward.
+
+3. **`inclined_plane_laws.py:636-666`** (function docstring): expanded with explicit OD-2 reference (anti-regression hint per spot-check §5) — names the convention, names the gravity-consistency invariant, names the lock-in test, and points to the decision spot-check.
+
+4. **All 6 `formula_text` strings** updated to display the corrected formulas.
+
+5. **`docs/ARCHITECTURE.md:1626-1627` + family description**: corrected formula block + added explicit «Slope-frame convention invariant» paragraph naming the OD-2 contract for all slope-frame quantities + lock-in test reference.
+
+**Tests** (1688 → 1691, +3 net; 4 existing test value flips):
+
+Per the spot-check §6.A.1 audit, exactly 4 existing tests in `TestInclinedFrameForceDecomposition` flip expected values from +1 to −1 (mechanical, all in same class):
+- `test_forward_fsi_from_fxi_fyi_phi` assertion 2 (line 553)
+- `test_forward_fni_from_fxi_fyi_phi` (line 559)
+- `test_inverse_fyi_from_fsi_fxi_phi` (line 589)
+- `test_inverse_fxi_from_fni_fyi_phi` (line 609)
+
+Plus 3 NEW non-degenerate tests pinning the corrected convention:
+- `test_phi_30_gravity_consistency_with_gs_gn` — the primary lock-in. At φ=30° with gravity-shaped input, `fs == gs` AND `fn == gn` AND both equal closed-form `+g·sin(30°)` / `+g·cos(30°)`. Pre-PR-A6 this test would FAIL (`fs == −gs`). The previous unit-test class only exercised degenerate angles where the bug was invisible.
+- `test_phi_30_horizontal_force_slope_component` — sanity counterpart at non-degenerate angle for horizontal applied force (fy=0 case where the bug never showed even pre-PR-A6).
+- `test_phi_30_round_trip_through_inverse` — forward then inverse must reproduce the original (fx, fy) at φ=30° with non-trivial values.
+
+**Verified**:
+- 1688 → 1691 tests passing, 2 skipped, 19 xfailed, 0 failures
+- All 8 acceptance fixtures: zero `expected_paths.json` shifts (audited 2026-05-06; no fixture combines external decomposed force with inclined surface)
+- Architecture guards 8/8 green
+- Variant IDs unchanged (only `compute_fn` lambdas + `formula_text` strings + 4 inverse helpers changed; the family / suffix / variant_id structure is intact, so `test_variant_id_stability` remains green)
+- Live-LLM smoke: zero impact (no LLM involvement in the defect; gravity-only fixtures route through unchanged gravity decomposition)
+
+**Acceptance impact**: zero, as predicted by the audit. The convention shift only affects the OD-6 family (external decomposed forces on inclines), and no current acceptance fixture exercises that code path with non-trivial values. Path tree counts and goal numerical values are bit-identical to the pre-PR state for all 8 fixtures.
+
+**Phase-2 retrospective**: filled the «Sign convention bugs caught (inclined plane — R7)» section with the post-mortem of why the OD-6 family slipped past PR-09 review (gravity-only fixtures + degenerate-angle tests + false spec consistency claim). Lessons documented for future sign-convention guards: every family must have at least one non-degenerate-angle test pinning the convention; spec «consistent with X» claims must be backed by direct verification tests; spec and code edits in the same family must be reviewed in lock-step.
+
+**Phase 0 BFS spike + Decision 0.E ablation prerequisites** ✅ unblocked: the inclined-plane category statements in the Decision 0.E stratified 50-statement sample (2 of 8 categories) now produce extractions consumable by a correctly-physics BFS. The Phase 0 collapse-factor spike on `projectile_45deg` and `two_body_contact_flat` saturating fixtures can run with confidence (those fixtures don't currently exercise OD-6, but a future curriculum addition might).
+
+**Spec sanction**: explicit — Option A (Decision 0.A) sealed 2026-05-06 with full consequence audit. Risk class assessment (very_low) verified empirically: 4 deterministic test flips, zero acceptance fixture impact, zero downstream consumer code edits.

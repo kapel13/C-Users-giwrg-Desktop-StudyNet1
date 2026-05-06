@@ -435,10 +435,10 @@ it here would be wasted work.
 
 **Risk**: zero. Pure docs.
 
-### PR-A6 — Slope-frame sign-convention fix (1.7 + 8.1) — **BLOCKS Phase 0 spike**
+### PR-A6 — Slope-frame sign-convention fix (1.7 + 8.1) — ✅ **SHIPPED 2026-05-07** (commit pending push)
 
 **Pre-requisite**: Decision 0.A spot-check signed off (sealed 2026-05-06; full audit in §6.A
-of that spot-check).
+of that spot-check). Implementation followed the spot-check's §5 line-by-line.
 
 **Files**: `subject_modules/physics/domain/inclined_plane_laws.py`, `ARCHITECTURE.md` (lines
 1626-1627 + family description sentence), `tests/physics/test_inclined_plane_laws.py`,
@@ -804,7 +804,7 @@ container wires the correct model.
 | 1.4 | PR-A2 | 1 | ✅ |
 | 1.5 | PR-A2 | 1 | ✅ |
 | 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06 (`a011e7c`)** |
-| 1.7 | PR-A6 | 1 | ✅ |
+| 1.7 | PR-A6 | 1 | ✅ **shipped 2026-05-07** |
 | 2.1 | PR-BFS-1 | 3 | ✅ (docstring + new field semantics) |
 | 2.2 | PR-BFS-1 | 3 | ✅ (`states_saturated` field added to PathTree) |
 | 2.3 | (skipped — cosmetic, structurally consistent) | — | ⊘ noted in review doc |
@@ -820,12 +820,12 @@ container wires the correct model.
 | 3.5 | PR-C2 | 4 | ✅ |
 | 3.6 | PR-C3 | 4 | ✅ |
 | 3.7 | PR-C3 | 4 | ✅ |
-| 8.1 | PR-A6 | 1 | ✅ |
+| 8.1 | PR-A6 | 1 | ✅ **shipped 2026-05-07** (ARCH:1626-1627 amended + invariant paragraph added) |
 | 8.2 | PR-A5 (interim) + PR-C2 (final) | 1 + 4 | ✅ |
 | 8.3 | PR-A5 | 1 | ✅ |
 | 8.4 | PR-C1 | 4 | ✅ |
 | 8.5 | PR-C2 | 4 | ✅ |
-| 8.6 | PR-A6 (partial) + PR-C3 (complete) | 1 + 4 | ✅ |
+| 8.6 | PR-A6 (partial) + PR-C3 (complete) | 1 + 4 | ✅ **partial 2026-05-07** (Phase-2 retrospective sign-convention section filled; rest of retros owed by PR-C3) |
 | 8.7 | PR-C3 | 4 | ✅ |
 
 All 21 valid findings + 7 §8 docs findings closed. Finding 2.3 explicitly skipped (cosmetic,
