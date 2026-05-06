@@ -136,21 +136,25 @@ group). Shipping in the same sprint avoids a refactor pass between them.
 
 ## §3. Sprint 0 — Decisions (1-2 days, zero code)
 
-Three decisions must be sealed before any code lands. Each gets a spot-check note.
+Five decisions must be sealed before any code lands. Each gets a spot-check note.
 
-### Decision 0.A — Slope-frame sign convention (closes 1.7 design phase)
+**Status as of 2026-05-06**: Decision 0.A sealed (slope-frame convention, full audit in
+spot-check §6.A). Decisions 0.B, 0.C, 0.D, 0.E pending.
 
-**Required artifact**: `reviews/spot-checks/2026-05-04-slope-frame-convention.md`
+### Decision 0.A — Slope-frame sign convention (closes 1.7 design phase) — **SEALED 2026-05-06**
+
+**Artifact** (written): `reviews/spot-checks/2026-05-04-slope-frame-convention.md`
 
 **Question**: Option A (flip code formula `fs = fx·cos(φ) − fy·sin(φ)`, +s = down-slope, +n =
 into-surface — one convention everywhere) vs Option B (keep code, flip `gs` semantic to
 up-slope — touches gravity decomposition + every consumer).
 
-**Recommendation**: **Option A**. One convention across all slope-frame quantities; minimal blast
-radius (the 6 variants in `inclined_frame_force_decomposition_rules`); spec edit at
-ARCHITECTURE.md:1626 is small and unambiguous.
+**Decision**: **Option A** sealed 2026-05-06 with full consequence audit (spot-check §6.A).
+Audit verified very_low risk: 4 deterministic test flips (same class, mechanical), zero
+acceptance fixture impact, zero downstream consumer edits. PR-A6 implementation table
+finalized in spot-check §5.
 
-**Effort**: 30 min spot-check. Required for PR-A6 to land.
+**Status**: ✅ unblocks Sprint 1 PR-A6 + Phase 0 spike + Decision 0.E ablation prerequisites.
 
 ### Decision 0.B — Phase 0 BFS diagnostic spike (confirms A′ collapse-factor hypothesis)
 
@@ -397,37 +401,50 @@ it here would be wasted work.
 
 ### PR-A6 — Slope-frame sign-convention fix (1.7 + 8.1) — **BLOCKS Phase 0 spike**
 
-**Pre-requisite**: Decision 0.A spot-check signed off.
+**Pre-requisite**: Decision 0.A spot-check signed off (sealed 2026-05-06; full audit in §6.A
+of that spot-check).
 
-**Files**: `subject_modules/physics/domain/inclined_plane_laws.py`, `ARCHITECTURE.md` (lines 1626
-+ 1640 family description), `tests/physics/test_inclined_plane_laws.py`,
+**Files**: `subject_modules/physics/domain/inclined_plane_laws.py`, `ARCHITECTURE.md` (lines
+1626-1627 + family description sentence), `tests/physics/test_inclined_plane_laws.py`,
 `reviews/retrospectives/phase-2-physics-domain.md` (fill 8.6 sign-convention section in same PR).
 
-**Changes** (assuming Decision 0.A = Option A):
-1. `inclined_plane_laws.py` — flip the 6 variants of `inclined_frame_force_decomposition_rules`
-   to the corrected formulas:
-   - Forward: `fsi = fxi·cos(φ) − fyi·sin(φ)` (was `+`)
-   - Forward: `fni = −fxi·sin(φ) − fyi·cos(φ)` (was `+/−`)
-   - 4 inverses derived from the corrected forwards.
-2. `ARCHITECTURE.md:1626` → rewrite the formula block to match; the parenthetical
-   "consistent with `gs = g·sin(φ)`" now becomes mathematically true.
-3. **New non-degenerate test** `test_inclined_force_decomposition_phi_30_gravity_consistency`:
-   for `fx=0, fy=−9.81, φ=30°`, assert `fs == g·sin(30°) ≈ +4.905` AND `fs == gs(g, 30°)`. This
-   fixture would have caught the bug.
-4. Phase-2 retrospective: fill the sign-convention section noting the convention split was caught
-   in 2026-05-04 review and resolved in PR-A6.
+**Changes** (Decision 0.A = Option A, sealed):
+1. `inclined_plane_laws.py:687` — forward fs flip:
+   `fx*cos(φ) + fy*sin(φ)` → `fx*cos(φ) − fy*sin(φ)`
+2. `inclined_plane_laws.py:700` — forward fn flip:
+   `fx*sin(φ) − fy*cos(φ)` → `−fx*sin(φ) − fy*cos(φ)`
+3. `inclined_plane_laws.py:651-673` — 4 inverse functions sign-flipped consistently
+4. `inclined_plane_laws.py:636` — function docstring expanded with OD-2 reference
+   (anti-regression hint per spot-check §5 "Code-level docstring update")
+5. `formula_text` strings on lines 682-686, 695-699 + inverse blocks updated to match
+6. `ARCHITECTURE.md:1626-1627` rewrite to mathematically-true formulas; new sentence at
+   end of family description: «All slope-frame quantities (`gs`, `gn`, `fsi`, `fni`,
+   `ds`, `vs`, `as`) consistently use OD-2: +s = down-slope, +n = into-surface.»
+7. **New non-degenerate test** `test_inclined_force_decomposition_phi_30_gravity_consistency`
+   pinning the convention via gravity-shaped input
+8. **4 existing tests get expected-value flips** (per spot-check §6.A.1, deterministic):
+   - `test_forward_fsi_from_fxi_fyi_phi` line 553: `+1.0` → `-1.0`
+   - `test_forward_fni_from_fxi_fyi_phi` line 559: `+1.0` → `-1.0`
+   - `test_inverse_fyi_from_fsi_fxi_phi` line 589: `+1.0` → `-1.0`
+   - `test_inverse_fxi_from_fni_fyi_phi` line 609: `+1.0` → `-1.0`
+9. Phase-2 retrospective: fill sign-convention section
+10. `plan-deviations.md` entry per spot-check template
 
-**Risk**: medium. Pre-PR grep checklist:
-- `cos_deg(phi)`, `sin_deg(phi)` callers across all modules
-- any other consumer of `inclined_frame_force_decomposition_rules` family
-- any test fixture that had degenerate angles (φ=0° or 90°) and could mask the flip
-- inclined_plane fixtures in the acceptance suite — values may shift; expected and acceptable
+**Risk**: **very_low** (audited 2026-05-06 in spot-check §6.A). Audit verified:
+- 4 deterministic test value flips, all in the same class, mechanical edit
+- **zero** acceptance fixture impact (no fixture combines external decomposed force with
+  inclined surface; no `expected_paths.json` regeneration needed)
+- **zero** downstream consumer code edits (all 3 consumers — `inclined_slope_force_sum_rules`,
+  `inclined_perp_force_sum_rules`, `energy_work_external_force_inclined_rules` — add fs/fn
+  with `+1` coefficient with no compensating sign-flip; the fix restores correct physics)
+- **zero** structural test regression (variant_id stability, family naming, determinism)
+- **zero** hidden hardcoded values (full grep performed across tests/ and fixtures/)
 
 **Why this blocks Phase 0 spike**: the Phase 0 spike measures `unique_cores_count` and the
-collapse factor on saturating fixtures. Two of those fixtures (projectile_45deg,
-two_body_contact_flat) involve incline-frame force decomposition. Running the spike before PR-A6
-means measuring contributing-rules graphs that are wrong by a sign; the cap-default and 20k-headroom
-sufficiency check would be based on garbage.
+collapse factor on saturating fixtures. Two of those fixtures (`projectile_45deg`,
+`two_body_contact_flat`) could be re-extended with external-force-on-incline scenarios in
+the future; running the spike before PR-A6 risks measuring contributing-rules graphs that
+would carry wrong sign in any such extension. Cleaner to seal the convention first.
 
 ---
 
@@ -830,7 +847,7 @@ PRs that change a documented contract (PR-A1, PR-A2, PR-A6, PR-BFS-1) must also:
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| PR-A6 acceptance fixtures shift values after sign-convention flip | Medium | Medium | Tolerance-based assertions; fixtures expected to be updated; live smoke gate |
+| PR-A6 acceptance fixtures shift values after sign-convention flip | **Very Low (audited)** | Low | **Audit 2026-05-06 verified zero acceptance fixture impact**: no current fixture combines external decomposed force with inclined surface, so no `expected_paths.json` regeneration needed. 4 deterministic unit-test value flips (same class, mechanical). See spot-check §6.A. |
 | PR-A4 narrowing `ValueError` catch unmasks a previously-hidden bug elsewhere | Low | Medium | Full test suite catches; `RuleSkipped` is explicit and greppable |
 | PR-B1 (Stage 3) flips outcome_code on existing fixtures | Medium | Low-Medium | Run full acceptance pre-merge; document any flips in `plan-deviations.md` |
 | PR-BFS-1 dedup bug — wrong fingerprint causes false-merge across distinct cores | Low | High | Soundness test: pre/post A′ same set of `frozenset(contributing_rules)` discovered (use legacy `frozenset(variant_id)` baseline as oracle source) |
@@ -846,12 +863,12 @@ PRs that change a documented contract (PR-A1, PR-A2, PR-A6, PR-BFS-1) must also:
 
 ## §13. First action
 
-**Sprint 0, Decision 0.A**: write `reviews/spot-checks/2026-05-04-slope-frame-convention.md`
-with the two options (Option A: flip code; Option B: flip spec semantic), recommendation Option A,
-and the math derivation showing the current spec self-contradiction. Sign off, then start Sprint 1
-in parallel work.
+**Sprint 0, Decision 0.A** ✅ **SEALED 2026-05-06**: spot-check at
+`reviews/spot-checks/2026-05-04-slope-frame-convention.md` is written, signed off, and
+includes a full consequence audit (§6.A) verifying very_low risk for PR-A6. Start of
+Sprint 1 unblocked.
 
-**Sprint 0, Decision 0.D**: write 1-page mini-spot-check at
+**Sprint 0, Decision 0.D** (next pending): write 1-page mini-spot-check at
 `reviews/spot-checks/2026-05-05-correction-store-disposition.md` recommending deletion of the
 generic `llm_core/correction_store.py`. Sign off; PR-C2 carries it out.
 
@@ -862,10 +879,11 @@ during Sprint 1 so the batch can submit immediately when PR-A6 ships.
 **Already done** (no longer pending — completed during planning):
 - BFS spot-check amendment with A′-alone correction → §0 added 2026-05-05
 - Batch ingestion spot-check addendum §A1 (model ablation design) → added 2026-05-05
+- Slope-frame convention spot-check → written + signed-off + audited 2026-05-06
 
-Sprint 1 PRs (A1–A5) can ship in parallel; A6 waits for Decision 0.A. Once A6 lands, Phase 0
-spike runs, and Sprint 2/3 unblock. Sprint 3's PR-BFS-1 and PR-DAG-1 ship together. Sprint 4 PR-A7
-ships only if Decision 0.E ablation results justify it.
+Sprint 1 PRs (A1–A5) can ship in parallel; A6 is now also unblocked (Decision 0.A sealed).
+Once A6 lands, Phase 0 spike runs, and Sprint 2/3 unblock. Sprint 3's PR-BFS-1 and PR-DAG-1
+ship together. Sprint 4 PR-A7 ships only if Decision 0.E ablation results justify it.
 
 ---
 
