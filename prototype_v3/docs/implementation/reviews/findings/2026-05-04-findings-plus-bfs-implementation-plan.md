@@ -138,8 +138,12 @@ group). Shipping in the same sprint avoids a refactor pass between them.
 
 Five decisions must be sealed before any code lands. Each gets a spot-check note.
 
-**Status as of 2026-05-06**: Decision 0.A sealed (slope-frame convention, full audit in
-spot-check §6.A). Decisions 0.B, 0.C, 0.D, 0.E pending.
+**Status as of 2026-05-06**: Decisions 0.A and 0.D sealed:
+- 0.A — slope-frame convention (Option A; full audit in spot-check §6.A)
+- 0.D — generic CorrectionStore deletion (Option b; full caller audit in spot-check §6)
+
+Decisions 0.B, 0.C, 0.E pending (0.C is recorded NO-for-v3.0; 0.B gated on PR-A6;
+0.E is timing-flexible).
 
 ### Decision 0.A — Slope-frame sign convention (closes 1.7 design phase) — **SEALED 2026-05-06**
 
@@ -212,26 +216,31 @@ as part of v3.0?
 
 **Effort**: documented as future work in `pr-details.md` "v3.x scope" section. Zero code in v3.0.
 
-### Decision 0.D — `llm_core/correction_store.py` generic class disposition (closes 3.4 design phase)
+### Decision 0.D — `llm_core/correction_store.py` generic class disposition (closes 3.4 + 8.2 design phase) — **SEALED 2026-05-06**
 
-**Required artifact**: short note appended to this plan as §15 OR a mini-spot-check at
-`reviews/spot-checks/2026-05-05-correction-store-disposition.md` (1-page).
+**Artifact** (written): `reviews/spot-checks/2026-05-05-correction-store-disposition.md`
+(full ~530-line spot-check including caller audit + docs-lying-lines table).
 
 **Question**: PR-C2 of Sprint 4 needs to either (a) wire the physics correction_store wrapper
 to delegate to the generic `llm_core/correction_store.py` per ARCHITECTURE.md spec, or (b)
-delete the generic class entirely and update both ARCHITECTURE.md §"correction_store.py" AND
-`migration-and-risks.md:79` to reflect the stand-alone reimplementation.
+delete the generic class entirely and update the four documents that lie about delegation.
 
-**Recommendation**: **Option (b) — delete**. Reasoning:
-- The generic class has zero callers (verified by `Grep` in this conversation).
-- The physics wrapper (`subject_modules/physics/ingestion/correction_store.py`) reimplements
-  the entire data layer; delegation would require non-trivial refactor of the wrapper to
-  match a generic interface that nobody else will ever consume.
-- v3.0 scope is single-subject (physics); a generic correction store is YAGNI.
-- v3.x adding a second subject (e.g. math) can re-introduce the generic class with proper
-  interface design at that point — under empirical pressure from a real second consumer.
+**Decision**: **Option (b) — delete** sealed 2026-05-06. Reasoning condensed in the spot-check:
+- The two APIs are **fundamentally incompatible**: generic stores `(key, wrong: str, correct: str)`
+  triples; physics needs rich `CorrectionExample` dataclasses with confidence math, JSON
+  persistence, eviction, schema versioning. The generic class **cannot** express the physics
+  semantics, so PR-17 silently abandoned the delegation at implementation time.
+- Zero production callers (audited 2026-05-06 — only `llm_core/__init__.py:30` re-export and
+  the dedicated test file reference the class).
+- v3.0 single-subject means generic abstraction is YAGNI; v3.x re-introduction will be
+  redesigned against real second-subject requirements, not speculative ones.
 
-**Effort**: 30 min spot-check decision artifact. Required for PR-C2 to land cleanly.
+**PR-C2 work** (per spot-check §5): delete 47 LOC production file + 129 LOC test file
++ 1 re-export + amend 9 lines across 5 docs (`ARCHITECTURE.md` §2955, §3626, §3968-3984;
+`migration-and-risks.md:79,125`; `pr-details.md:1354,1375`; physics correction_store
+docstring; physics `__init__.py:31`). Risk class: very_low.
+
+**Status**: ✅ unblocks Sprint 4 PR-C2 to land the deletion + doc truth-restoration cleanly.
 
 ### Decision 0.E — Model selection (Opus 4.7 vs Sonnet 4.6) ablation (gates conditional PR-A7)
 
@@ -672,9 +681,17 @@ ARCHITECTURE.md (§"correction_store.py"), `migration-and-risks.md:79`,
    `__all__`. (2.5)
 2. `dynamics_laws.py:198-206` — emit the global `g`-producing rule once per body (first-segment
    id), not per segment. (2.4)
-3. **Decision needed**: delete `llm_core/correction_store.py` (recommended — generic class is
-   YAGNI; physics wrapper reimplemented the data layer). Update ARCHITECTURE.md
-   §"correction_store.py" + `migration-and-risks.md:79` in same PR. (3.4 + 8.2)
+3. **Generic CorrectionStore deletion** (Decision 0.D sealed 2026-05-06 — Option b) per
+   `reviews/spot-checks/2026-05-05-correction-store-disposition.md` §5:
+   - Delete `prototype_v3/llm_core/correction_store.py` (47 LOC)
+   - Delete `prototype_v3/tests/llm_core/test_correction_store.py` (129 LOC)
+   - Remove re-export from `prototype_v3/llm_core/__init__.py:30` and `__all__:35`
+   - Amend 9 lines across 5 docs: `ARCHITECTURE.md` (§2955, §3626 import-graph allowlist,
+     §3968-3984 §OD-4 entire); `migration-and-risks.md:79,125`; `pr-details.md:1354,1375`;
+     `physics/ingestion/correction_store.py:1-9` self-misdescription;
+     `physics/ingestion/__init__.py:31` stale comment.
+   - Add plan-deviations entry per spot-check template (§5)
+   - (3.4 + 8.2)
 4. `generate_path_trees.py` — wrap orchestration in `try/except`, `sys.exit(3)` on uncaught.
    (3.5)
 5. `interfaces/cli/evaluate_submission.py:7` — convert from module-level
@@ -684,7 +701,7 @@ ARCHITECTURE.md (§"correction_store.py"), `migration-and-risks.md:79`,
 **Skipped**: finding 2.3 (`dy_dy::` cosmetic) — naming convention is structurally consistent;
 add a one-line note to the original review document explaining the skip.
 
-**Risk**: low. Item 3 needs explicit user sign-off before deletion.
+**Risk**: low. Item 3 was previously gated on user sign-off; **now sealed by Decision 0.D**.
 
 ### PR-A7 (CONDITIONAL) — Model selection finalize (depends on Decision 0.E ablation outcome)
 
@@ -865,12 +882,13 @@ PRs that change a documented contract (PR-A1, PR-A2, PR-A6, PR-BFS-1) must also:
 
 **Sprint 0, Decision 0.A** ✅ **SEALED 2026-05-06**: spot-check at
 `reviews/spot-checks/2026-05-04-slope-frame-convention.md` is written, signed off, and
-includes a full consequence audit (§6.A) verifying very_low risk for PR-A6. Start of
-Sprint 1 unblocked.
+includes a full consequence audit (§6.A) verifying very_low risk for PR-A6. Sprint 1
+PR-A6 unblocked.
 
-**Sprint 0, Decision 0.D** (next pending): write 1-page mini-spot-check at
-`reviews/spot-checks/2026-05-05-correction-store-disposition.md` recommending deletion of the
-generic `llm_core/correction_store.py`. Sign off; PR-C2 carries it out.
+**Sprint 0, Decision 0.D** ✅ **SEALED 2026-05-06**: spot-check at
+`reviews/spot-checks/2026-05-05-correction-store-disposition.md` is written and signed off.
+Decision: delete the generic `llm_core/correction_store.py` (Option b); 9 doc edits across
+5 files; physics-specific `PhysicsCorrectionStore` stays untouched. Sprint 4 PR-C2 unblocked.
 
 **Sprint 0, Decision 0.E** (timing-flexible): the model ablation per batch ingestion spot-check §A1
 can run any time AFTER PR-A6 lands. Optionally start the script scaffolding in `scripts/ablation/`
@@ -880,10 +898,12 @@ during Sprint 1 so the batch can submit immediately when PR-A6 ships.
 - BFS spot-check amendment with A′-alone correction → §0 added 2026-05-05
 - Batch ingestion spot-check addendum §A1 (model ablation design) → added 2026-05-05
 - Slope-frame convention spot-check → written + signed-off + audited 2026-05-06
+- CorrectionStore disposition spot-check → written + signed-off + audited 2026-05-06
 
-Sprint 1 PRs (A1–A5) can ship in parallel; A6 is now also unblocked (Decision 0.A sealed).
-Once A6 lands, Phase 0 spike runs, and Sprint 2/3 unblock. Sprint 3's PR-BFS-1 and PR-DAG-1
-ship together. Sprint 4 PR-A7 ships only if Decision 0.E ablation results justify it.
+Sprint 0 design phase **complete except for Decision 0.E** (which can run during/after
+Sprint 1). All Sprint 1 PRs (A1–A6) and Sprint 4 PR-C2 are now design-unblocked. Once A6
+lands, Phase 0 spike runs and Sprint 2/3 unblock. Sprint 3's PR-BFS-1 and PR-DAG-1 ship
+together. Sprint 4 PR-A7 ships only if Decision 0.E ablation results justify it.
 
 ---
 
