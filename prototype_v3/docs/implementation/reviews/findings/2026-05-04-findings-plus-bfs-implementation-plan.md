@@ -314,11 +314,13 @@ audit pass on `regime_rule_registry.py` for any lingering references to the drop
 **Risk**: low. BFS does not depend on these helpers post-PR-13e (they were already no-ops). Tests
 will catch any lingering call site.
 
-### PR-A3 — solver_state.merge() fix (1.6) — **BLOCKS Sprint 3**
+### PR-A3 — solver_state.merge() fix (1.6) — ✅ **SHIPPED 2026-05-06** (commit pending push)
 
-**Files**: `shared_kernel/domain/solver_state.py`, `tests/shared_kernel/test_solver_state.py`
+**Files changed**: `shared_kernel/domain/solver_state.py` (~10 LOC + docstring expansion),
+`tests/shared_kernel/test_solver_state.py` (1 test upgraded from documenting-broken to
+pinning-correct behaviour + 3 new tests).
 
-**Changes**:
+**Implemented per spec**:
 ```python
 def merge(self, extras: Mapping[str, float]) -> SolverState:
     new_qs = dict(self.quantities)
@@ -333,16 +335,25 @@ def merge(self, extras: Mapping[str, float]) -> SolverState:
     )
 ```
 
-**New test**: `test_merge_strips_overridden_implied_keys` — asserts that an implied key, once
-overridden in `extras`, is removed from `implied_keys` in the returned state.
+**Tests** (1677 → 1680, +3 net):
+- `test_merge_strips_overridden_keys_from_implied_keys` — primary contract pin (was
+  previously `test_merge_preserves_implied_keys_for_overlapping_extras` documenting
+  the broken behaviour, upgraded in PR-A3 to pin the corrected behaviour)
+- `test_merge_strips_only_overridden_keys_not_other_implied` — mixed case
+- `test_merge_with_empty_implied_keys_works_normally` — sanity counterpart
+- `test_merge_extras_with_no_overlap_does_not_touch_implied_keys` — defensive
 
-**Why this blocks Sprint 3**: `PathDAG.contributing_rules` is computed via backward traversal from
-the goal; the `explicit_inputs` / `implied_inputs` split (PR-13e) feeds this traversal. If
-`implied_keys` carries stale entries through `merge()`, the split is wrong, and A′+B's ban
-criterion (which uses `contributing_rules` to identify orphans) becomes unsound.
+**Verified**:
+- All existing `TestMerge` tests pass unchanged (used explicit-only state, subtraction is no-op)
+- All existing `TestImpliedKeys` tests pass unchanged
+- Full suite: 1680 passed, 2 skipped, 19 xfailed
 
-**Risk**: low. The fix aligns code with its own docstring (lines 80-81 already specify
-"explicit-overrides-implied" semantics).
+**Sprint 3 prerequisite** ✅ unblocked: PR-BFS-1's `merge_dags()` and `PathDAG.contributing_rules`
+backward traversal can now rely on `SolverState.implied_keys` carrying clean
+overridden-implied → explicit promotion semantics.
+
+**plan-deviations.md** entry: «PR-A3 — `SolverState.merge()` strips overridden keys from
+`implied_keys` (closes finding 1.6)» appended at end-of-file.
 
 ### PR-A4 — Numeric / exception consolidation (3.1 + 3.2 + 3.3) — **BLOCKS Sprint 3**
 
@@ -771,12 +782,12 @@ container wires the correct model.
 
 | Finding | PR | Sprint | Closes? |
 |---|---|---|---|
-| 1.1 | PR-A1 | 1 | ✅ |
-| 1.2 | PR-A1 | 1 | ✅ |
+| 1.1 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
+| 1.2 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
 | 1.3 | PR-B1 | 2 | ✅ |
 | 1.4 | PR-A2 | 1 | ✅ |
 | 1.5 | PR-A2 | 1 | ✅ |
-| 1.6 | PR-A3 | 1 | ✅ |
+| 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06** |
 | 1.7 | PR-A6 | 1 | ✅ |
 | 2.1 | PR-BFS-1 | 3 | ✅ (docstring + new field semantics) |
 | 2.2 | PR-BFS-1 | 3 | ✅ (`states_saturated` field added to PathTree) |

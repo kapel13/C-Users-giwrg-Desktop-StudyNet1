@@ -194,17 +194,21 @@ class TestImpliedKeys:
         assert merged.implied_keys == frozenset({ax})
         assert merged.get(QuantityRef.from_render("mu|b1")) == 0.5
 
-    def test_merge_preserves_implied_keys_for_overlapping_extras(self) -> None:
-        # Edge case (S2 in PR-13e.1 audit): per-goal extras OVERRIDE an
-        # implied-key value. Current behaviour: the new value wins, but the
-        # key STAYS in implied_keys (merge preserves implied_keys verbatim,
-        # without removing keys that get explicitly overridden).
+    def test_merge_strips_overridden_keys_from_implied_keys(self) -> None:
+        # Per-goal extras OVERRIDE an implied-key value. The new value is
+        # treated as an EXPLICIT given (it came from the goal spec, which
+        # the LLM extracts from the exercise statement) — NOT as an
+        # implied/auxiliary fact. So merging MUST subtract overridden keys
+        # from implied_keys.
         #
-        # Rationale: this case is not exercised by any v3.0 fixture and the
-        # matcher (Layer 4-5, post-v3.0) hasn't been built yet. If the matcher
-        # ever needs to distinguish "overridden implied" from "regime implied",
-        # SolverState.merge will need to subtract overridden keys from
-        # implied_keys at that point. Tracked as audit S2.
+        # Without this subtraction, the matcher would treat student
+        # omission of an explicitly-overridden quantity as an
+        # auxiliary-implied (silently OK) rather than a real error.
+        #
+        # Closes finding 1.6 of post-implementation review 2026-05-04.
+        # Previously documented as «audit S2 — current wrong behavior»
+        # (see PR-13e.1 audit context); upgraded to pin the corrected
+        # behavior in PR-A3.
         ay = QuantityRef(name="ay", phase="p0", end_phase="p1", body=1)
         base = SolverState(
             quantities={ay: -10.0},
@@ -213,5 +217,50 @@ class TestImpliedKeys:
         merged = base.merge({"ay|p0|p1|b1": -9.81})
         # Value updated.
         assert merged.get(ay) == -9.81
-        # implied_keys still includes ay (current behaviour, documented).
-        assert ay in merged.implied_keys
+        # And — the fix — ay is REMOVED from implied_keys (now explicit).
+        assert ay not in merged.implied_keys
+        assert merged.implied_keys == frozenset()
+
+    def test_merge_strips_only_overridden_keys_not_other_implied(self) -> None:
+        # Mixed case: state has two implied keys; extras override only one.
+        # The non-overridden implied key must stay in implied_keys.
+        ax = QuantityRef(name="ax", phase="p0", end_phase="p1", body=1)
+        mu = QuantityRef(name="mu", body=1)
+        base = SolverState(
+            quantities={ax: 0.0, mu: 0.3},
+            implied_keys=frozenset({ax, mu}),
+        )
+        # Override only mu via per-goal extras.
+        merged = base.merge({"mu|b1": 0.5})
+        # mu is overridden → removed from implied_keys.
+        assert mu not in merged.implied_keys
+        assert merged.get(mu) == 0.5
+        # ax was not overridden → still implied.
+        assert ax in merged.implied_keys
+        assert merged.implied_keys == frozenset({ax})
+
+    def test_merge_with_empty_implied_keys_works_normally(self) -> None:
+        # Sanity counterpart: no implied keys at all → merge behaves as a
+        # plain key→value override. The corrected merge() must not regress
+        # this common case.
+        m = QuantityRef(name="m", body=1)
+        base = SolverState(quantities={m: 2.0})
+        merged = base.merge({"mu|b1": 0.5})
+        assert merged.implied_keys == frozenset()
+        assert merged.get(m) == 2.0
+        assert merged.get(QuantityRef.from_render("mu|b1")) == 0.5
+
+    def test_merge_extras_with_no_overlap_does_not_touch_implied_keys(self) -> None:
+        # Defensive: extras introduce a completely new key. implied_keys is
+        # unchanged (subtracting the new key from implied_keys is a no-op).
+        # This test complements the existing
+        # `test_merge_preserves_implied_keys_for_non_overlapping_extras`
+        # by exercising the corrected merge() behaviour explicitly.
+        ax = QuantityRef(name="ax", phase="p0", end_phase="p1", body=1)
+        base = SolverState(
+            quantities={ax: 0.0},
+            implied_keys=frozenset({ax}),
+        )
+        merged = base.merge({"new_key|b1": 1.5})
+        # implied_keys unchanged: ax still implied, new_key never was.
+        assert merged.implied_keys == frozenset({ax})

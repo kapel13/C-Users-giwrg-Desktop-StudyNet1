@@ -979,3 +979,43 @@ Categories:
   - **Edge case pinned with new tests**: `max_validation_retries=2` *compresses* Step 1 re-run into attempt 1 (the **last** attempt always escalates per pseudocode). With default `max_validation_retries=3` the re-run lands at attempt 2; with custom 2 it lands at attempt 1. Total LLM calls under custom budget=2: 4 (Step 1 ×2, Step 2 ×2). Pinned with `TestRetryBudgetEdges::test_max_retries_2_compresses_escalation_into_attempt_1`. Spec-correct but non-obvious from the pseudocode at first read.
   - **Provider exception path pinned**: Both Step 1 and Step 2 `Exception` from the LLM adapter route through `_guarded_result` with code `llm_provider_failure`, message exposing the exception text, no retry attempted. Pinned with `TestProviderExceptions::test_step1_provider_exception_yields_guarded` + `test_step2_provider_exception_yields_guarded`. Documents that the adapter contract is exception-raising on transport-level failures (not error-DTO returning).
   - **Net test growth**: 23 → 27 (+4). Total ingestion test files unaffected; PR-19 ingestion test count is now 27.
+
+## PR-A3 — `SolverState.merge()` strips overridden keys from `implied_keys` (closes finding 1.6)
+
+**Spec source**: `findings/2026-05-04-post-implementation-review.md` §1.6 + unified implementation plan §4 (Sprint 1 PR-A3) + spot-check decision context.
+
+**Defect closed**: previously, `SolverState.merge(extras)` preserved `implied_keys` verbatim — even when an `extras` key overrode a previously-implied quantity. The docstring at `solver_state.py:80-81` already declared the intended semantic («per-goal extras are explicit givens from the exercise statement, not implied»), but the code at line 85 just returned `SolverState(quantities=new_qs, implied_keys=self.implied_keys)`. So if a regime preloaded `μ=0.3` (implied) and a per-goal `extra_known` overrode to `μ=0.5` (explicit), the new value was misclassified as implied — meaning the matcher would treat student omission of an EXPLICIT goal-spec quantity as an auxiliary-implied (silent OK) rather than a real error.
+
+**Why latent until now**: no v3.0 acceptance fixture overrides an implied key with an explicit value (the `merge()` call site at `path_discovery/application/use_cases/generate_path_trees.py:140` only ever adds new keys for the 8 acceptance fixtures). The bug would manifest only when the matcher (post-v3.0 Layer 4-5) consumes `PathDAG.explicit_inputs` vs `implied_inputs` for differentiated student feedback. Documented as «audit S2» in the PR-13e.1 era test comment with the explicit note «If the matcher ever needs to distinguish 'overridden implied' from 'regime implied', SolverState.merge will need to subtract overridden keys from implied_keys at that point.»
+
+**Fix**: 5-line edit in `merge()`:
+
+```python
+def merge(self, extras: Mapping[str, float]) -> SolverState:
+    new_qs = dict(self.quantities)
+    overridden_keys: set[QuantityRef] = set()
+    for render_key, value in extras.items():
+        ref = QuantityRef.from_render(render_key)
+        new_qs[ref] = value
+        overridden_keys.add(ref)
+    return SolverState(
+        quantities=new_qs,
+        implied_keys=self.implied_keys - overridden_keys,
+    )
+```
+
+Plus docstring expanded to make the semantic explicit (overridden implied → becomes explicit; non-overridden implied → unchanged).
+
+**Test impact** (1677 → 1680, +3 net):
+- `test_merge_strips_overridden_keys_from_implied_keys` — primary contract pin (was previously `test_merge_preserves_implied_keys_for_overlapping_extras` documenting the broken behaviour, upgraded in PR-A3 to pin the corrected behaviour)
+- `test_merge_strips_only_overridden_keys_not_other_implied` — mixed case (one overridden, one preserved)
+- `test_merge_with_empty_implied_keys_works_normally` — sanity (no implied at all)
+- `test_merge_extras_with_no_overlap_does_not_touch_implied_keys` — defensive (new key, not existing implied)
+
+All 4 existing `TestMerge` tests pass unchanged (they used explicit-only state, so subtracting from an empty `implied_keys` is a no-op). All 7 existing `TestImpliedKeys` tests pass unchanged. Full suite 1680 passed, 2 skipped, 19 xfailed.
+
+**Acceptance impact**: zero. No fixture exercises the overridden-implied case. Path tree counts unchanged for all 8 acceptance fixtures. Live-LLM smoke unaffected.
+
+**Sprint 3 prerequisite**: this fix is a hard prerequisite for the Sprint 3 BFS work (PR-BFS-1 + PR-DAG-1, A′-alone with at-finalization fingerprint dedup). The Rich DAG model's `explicit_inputs` / `implied_inputs` split (§14 of the unified plan) consumes `SolverState.implied_keys` directly; with the bug in place, fingerprint groups would mis-classify orphan activations and the matcher contract semantics would be broken.
+
+**Spec sanction**: implicit — code now matches its own pre-existing docstring claim. No spec edit required (ARCH:564 already states the explicit-overrides-implied semantic at construction time; this PR extends the same semantic to the `merge()` operation for symmetry).

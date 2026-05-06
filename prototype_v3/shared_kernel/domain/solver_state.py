@@ -76,13 +76,28 @@ class SolverState:
         key collision — this is intentional behaviour for parameter-
         variation sub-questions (e.g. α with μ=0.3 vs β with μ=0.5).
 
-        `implied_keys` is preserved (per-goal extras are explicit givens
-        from the exercise statement, not implied).
+        Per-goal extras are explicit givens from the exercise statement,
+        NOT implied givens. So if an extra overrides a key that was
+        previously implied (e.g. a regime preloaded `μ=0.3` and the goal
+        spec overrides to `μ=0.5`), the override REMOVES the key from
+        `implied_keys`: the new value is now explicit, and the matcher
+        must treat student omission of it as a real error rather than
+        an implicit auxiliary fact (post-implementation review finding
+        1.6, closed by PR-A3).
+
+        Other implied keys (those not overridden in `extras`) are
+        preserved unchanged.
         """
         new_qs = dict(self.quantities)
+        overridden_keys: set[QuantityRef] = set()
         for render_key, value in extras.items():
-            new_qs[QuantityRef.from_render(render_key)] = value
-        return SolverState(quantities=new_qs, implied_keys=self.implied_keys)
+            ref = QuantityRef.from_render(render_key)
+            new_qs[ref] = value
+            overridden_keys.add(ref)
+        return SolverState(
+            quantities=new_qs,
+            implied_keys=self.implied_keys - overridden_keys,
+        )
 
     # ------------------------------------------------------------------
     # Identity / signature
