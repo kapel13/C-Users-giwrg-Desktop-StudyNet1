@@ -355,13 +355,17 @@ overridden-implied → explicit promotion semantics.
 **plan-deviations.md** entry: «PR-A3 — `SolverState.merge()` strips overridden keys from
 `implied_keys` (closes finding 1.6)» appended at end-of-file.
 
-### PR-A4 — Numeric / exception consolidation (3.1 + 3.2 + 3.3) — **BLOCKS Sprint 3**
+### PR-A4 — RuleSkipped exception + safe_div migration + QuantityRef pipe-invariant (3.1 + 3.2 + 3.3) — ✅ **SHIPPED 2026-05-07** (commit pending push)
 
-**Files**: `shared_kernel/domain/exceptions.py`, `shared_kernel/domain/numeric.py`,
-`shared_kernel/domain/quantity_ref.py`, all `subject_modules/physics/domain/*_laws.py`,
-`subject_modules/physics/domain/events.py`, `subject_modules/physics/domain/interaction_rules.py`,
+**Files changed** (8 production + 4 test): `shared_kernel/domain/exceptions.py`,
+`shared_kernel/domain/__init__.py`, `shared_kernel/domain/numeric.py`,
+`shared_kernel/domain/quantity_ref.py`, all 4 `subject_modules/physics/domain/*_laws.py`
+(core, dynamics, inclined_plane, energy), `subject_modules/physics/domain/events.py`,
+`subject_modules/physics/domain/interaction_rules.py`,
 `path_discovery/engines/numerical_bfs/discovery_engine.py`,
-new `tests/shared_kernel/test_rule_skipped.py`, augmented `tests/shared_kernel/test_quantity_ref.py`.
+augmented `tests/shared_kernel/test_numeric.py`, augmented
+`tests/shared_kernel/test_quantity_ref.py`, rewritten test in
+`tests/path_discovery/test_discover_paths.py`.
 
 **Changes**:
 1. `shared_kernel/domain/exceptions.py` → add `class RuleSkipped(Exception)`. Docstring: "Raised
@@ -389,18 +393,30 @@ new `tests/shared_kernel/test_rule_skipped.py`, augmented `tests/shared_kernel/t
            )
    ```
 
-**New test**: `test_rule_skipped_propagates_via_safe_div`; augment QuantityRef tests with
-`test_pipe_in_name_rejected`.
+**Tests added** (1680 → 1688, +8 net):
+- `tests/shared_kernel/test_numeric.py::TestSafeDivRaisesRuleSkipped` (3 new)
+- `tests/shared_kernel/test_quantity_ref.py::TestConstructionInvariants` (4 new for pipe-invariant)
+- `tests/path_discovery/test_discover_paths.py::TestNumericalGuards::test_rule_skipped_skips_step` (rewritten from `test_value_error_skips_step`) + new `test_native_value_error_propagates_as_bug`
 
-**Why this blocks Sprint 3**: A′ relies on `PathDAG.contributing_rules` being clean; the orphan
-classification flips (contributing ↔ orphan) when a rule's compute_fn silently fails and is
-mistakenly classified as "skipped". The current broad `ValueError` catch can't distinguish a
-typo or KeyError from a legitimate division-by-zero guard — narrowing to `RuleSkipped` makes
-the orphan classification trustworthy. (This was also a foundational requirement for the
-now-dropped Stage 2 of A′+B; carries over verbatim under A′-alone.)
+**Implementation completed**:
+1. ✅ `RuleSkipped(PrototypeV3Error, ValueError)` added (multi-inheritance preserves backward compat)
+2. ✅ `safe_div` raises `RuleSkipped`
+3. ✅ BFS engine catches `(ArithmeticError, RuleSkipped)`
+4. ✅ All 39 `raise ValueError` in compute_fn closures across 6 modules → `raise RuleSkipped` (10 in core_laws + 8 in dynamics_laws + 15 in inclined_plane_laws + 1 in events.py:90 + 3 in energy_laws + 2 in interaction_rules)
+5. ✅ Raw `1e-12` literals in energy_laws + interaction_rules → `DIVISION_ZERO_GUARD` import
+6. ✅ `QuantityRef.__post_init__` rejects `|` in name/phase/end_phase
+7. ❎ **DEFERRED** to backlog: rename of `_ZERO_GUARD` in `core_laws/dynamics_laws/inclined_plane_laws/events` — these serve mixed semantics (sign-tolerance + pre-division) and need careful per-occurrence audit. Documented in plan-deviations.md PR-A4 entry §"Deferred from this PR's scope".
 
-**Risk**: medium. Grep all callers of `safe_div` and any code path catching `ValueError` from
-rule firing. Run full test suite; expect 0 regressions if the catch-narrowing is mechanical.
+**Verified**:
+- 1680 → 1688 tests passing, 2 skipped, 19 xfailed, 0 failures
+- All 8 acceptance fixtures unchanged (path tree counts identical)
+- Architecture guards 8/8 green
+- Backward compat: legacy tests using `pytest.raises(ValueError, ...)` continue to pass
+- New guarantee: native `ValueError` (e.g. `math.sqrt(-1)`) from a buggy `compute_fn` now propagates instead of being silently absorbed (closes finding 3.2 root cause)
+
+**Sprint 3 prerequisite** ✅ unblocked: PR-A3 closed the first prerequisite (implied_keys flow);
+PR-A4 closes the second (clean orphan/contributing classification, no buggy-rule-vanish risk).
+**Both Sprint 3 prerequisites are now done.**
 
 ### PR-A5 — Docs-only sweep (8.2, 8.3 + amendment to 1.7's docs)
 
@@ -787,7 +803,7 @@ container wires the correct model.
 | 1.3 | PR-B1 | 2 | ✅ |
 | 1.4 | PR-A2 | 1 | ✅ |
 | 1.5 | PR-A2 | 1 | ✅ |
-| 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06** |
+| 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06 (`a011e7c`)** |
 | 1.7 | PR-A6 | 1 | ✅ |
 | 2.1 | PR-BFS-1 | 3 | ✅ (docstring + new field semantics) |
 | 2.2 | PR-BFS-1 | 3 | ✅ (`states_saturated` field added to PathTree) |
@@ -797,9 +813,9 @@ container wires the correct model.
 | 2.6 | PR-C1 | 4 | ✅ |
 | 2.7 | PR-C1 | 4 | ✅ |
 | 2.8 | PR-C1 | 4 | ✅ |
-| 3.1 | PR-A4 | 1 | ✅ |
-| 3.2 | PR-A4 | 1 | ✅ |
-| 3.3 | PR-A4 | 1 | ✅ |
+| 3.1 | PR-A4 | 1 | ✅ **shipped 2026-05-07** (partial — `_ZERO_GUARD` rename deferred to backlog) |
+| 3.2 | PR-A4 | 1 | ✅ **shipped 2026-05-07** |
+| 3.3 | PR-A4 | 1 | ✅ **shipped 2026-05-07** |
 | 3.4 | PR-C2 | 4 | ✅ |
 | 3.5 | PR-C2 | 4 | ✅ |
 | 3.6 | PR-C3 | 4 | ✅ |

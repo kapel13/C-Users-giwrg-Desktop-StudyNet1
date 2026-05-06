@@ -30,7 +30,7 @@ Direct math.{sin,cos,...} imports are CI-forbidden in this file
 
 from __future__ import annotations
 
-from prototype_v3.shared_kernel.domain import RuleVariant, safe_div
+from prototype_v3.shared_kernel.domain import RuleSkipped, RuleVariant, safe_div
 from prototype_v3.subject_modules.physics.domain._trig import (
     acos_deg,
     asin_deg,
@@ -59,12 +59,12 @@ def _solve_forward_time(*, disp: float, vel: float, acc: float) -> float:
         return safe_div(disp, vel)
     discriminant = vel * vel + 2.0 * acc * disp
     if discriminant < 0:
-        raise ValueError("no real time root for displacement update")
+        raise RuleSkipped("no real time root for displacement update")
     sqrt_disc = discriminant**0.5
     candidates = ((-vel + sqrt_disc) / acc, (-vel - sqrt_disc) / acc)
     non_negative = [c for c in candidates if c >= -_ZERO_GUARD]
     if not non_negative:
-        raise ValueError("no forward time root")
+        raise RuleSkipped("no forward time root")
     positive = [c for c in non_negative if c > _ZERO_GUARD]
     return max(positive) if positive else max(non_negative)
 
@@ -72,10 +72,10 @@ def _solve_forward_time(*, disp: float, vel: float, acc: float) -> float:
 def _solve_time_from_velocity(*, vel_end: float, vel_start: float, acc: float) -> float:
     """`t = (vel_end - vel_start) / acc` with sign / zero guards."""
     if abs(acc) < _ZERO_GUARD:
-        raise ValueError("cannot solve time from velocity update when acceleration is zero")
+        raise RuleSkipped("cannot solve time from velocity update when acceleration is zero")
     t = (vel_end - vel_start) / acc
     if t < -_ZERO_GUARD:
-        raise ValueError("velocity update produced negative time")
+        raise RuleSkipped("velocity update produced negative time")
     return 0.0 if abs(t) <= _ZERO_GUARD else t
 
 
@@ -478,29 +478,29 @@ def projectile_launch_decomposition_rules(launch_phase: str, body: int) -> tuple
     def _vm_from_vx_th(*, vx: float, th: float) -> float:
         c = cos_deg(th)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError("cos(th) ≈ 0; cannot recover vm from vx alone")
+            raise RuleSkipped("cos(th) ≈ 0; cannot recover vm from vx alone")
         return vx / c
 
     def _vm_from_vy_th(*, vy: float, th: float) -> float:
         s = sin_deg(th)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError("sin(th) ≈ 0; cannot recover vm from vy alone")
+            raise RuleSkipped("sin(th) ≈ 0; cannot recover vm from vy alone")
         return vy / s
 
     def _th_from_vx_vm(*, vx: float, vm: float) -> float:
         if abs(vm) < _ZERO_GUARD:
-            raise ValueError("vm ≈ 0; angle undefined")
+            raise RuleSkipped("vm ≈ 0; angle undefined")
         ratio = vx / vm
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"acos domain error: vx/vm = {ratio}")
+            raise RuleSkipped(f"acos domain error: vx/vm = {ratio}")
         return acos_deg(ratio)
 
     def _th_from_vy_vm(*, vy: float, vm: float) -> float:
         if abs(vm) < _ZERO_GUARD:
-            raise ValueError("vm ≈ 0; angle undefined")
+            raise RuleSkipped("vm ≈ 0; angle undefined")
         ratio = vy / vm
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"asin domain error: vy/vm = {ratio}")
+            raise RuleSkipped(f"asin domain error: vy/vm = {ratio}")
         return asin_deg(ratio)
 
     return (

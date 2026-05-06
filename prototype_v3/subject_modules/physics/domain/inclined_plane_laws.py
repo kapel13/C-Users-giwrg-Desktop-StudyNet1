@@ -35,6 +35,7 @@ after the third duplication; see lessons-learned and plan-deviations).
 from __future__ import annotations
 
 from prototype_v3.shared_kernel.domain import (
+    RuleSkipped,
     RuleVariant,
     make_signed_solve_fn,
     make_signed_sum_fn,
@@ -100,34 +101,34 @@ def inclined_gravity_decomposition_rules(start: str, end: str, body: int) -> tup
     def _g_from_gs_phi(*, gs: float, phi: float) -> float:
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError(f"sin(phi)≈0 at phi={phi}; cannot recover g from gs alone")
+            raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot recover g from gs alone")
         return gs / s
 
     def _g_from_gn_phi(*, gn: float, phi: float) -> float:
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError(f"cos(phi)≈0 at phi={phi}; cannot recover g from gn alone")
+            raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot recover g from gn alone")
         return gn / c
 
     def _phi_from_gs_g(*, gs: float, g: float) -> float:
         if abs(g) < _ZERO_GUARD:
-            raise ValueError("g≈0; angle undefined")
+            raise RuleSkipped("g≈0; angle undefined")
         ratio = gs / g
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"asin domain error: gs/g = {ratio}")
+            raise RuleSkipped(f"asin domain error: gs/g = {ratio}")
         return asin_deg(ratio)
 
     def _phi_from_gn_g(*, gn: float, g: float) -> float:
         if abs(g) < _ZERO_GUARD:
-            raise ValueError("g≈0; angle undefined")
+            raise RuleSkipped("g≈0; angle undefined")
         ratio = gn / g
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"acos domain error: gn/g = {ratio}")
+            raise RuleSkipped(f"acos domain error: gn/g = {ratio}")
         return acos_deg(ratio)
 
     def _phi_from_gs_gn(*, gs: float, gn: float) -> float:
         if abs(gn) < _ZERO_GUARD:
-            raise ValueError("gn≈0; cannot recover phi from gs/gn")
+            raise RuleSkipped("gn≈0; cannot recover phi from gs/gn")
         return atan_deg(gs / gn)
 
     return (
@@ -225,29 +226,29 @@ def inclined_path_geometry_rules(start: str, end: str, body: int) -> tuple[RuleV
     def _ds_from_dy_phi(*, dy: float, phi: float) -> float:
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError(f"sin(phi)≈0 at phi={phi}; cannot recover ds from dy alone")
+            raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot recover ds from dy alone")
         return -dy / s
 
     def _ds_from_dx_phi(*, dx: float, phi: float) -> float:
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError(f"cos(phi)≈0 at phi={phi}; cannot recover ds from dx alone")
+            raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot recover ds from dx alone")
         return dx / c
 
     def _phi_from_dy_ds(*, dy: float, ds: float) -> float:
         if abs(ds) < _ZERO_GUARD:
-            raise ValueError("ds≈0; angle undefined")
+            raise RuleSkipped("ds≈0; angle undefined")
         ratio = -dy / ds
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"asin domain error: -dy/ds = {ratio}")
+            raise RuleSkipped(f"asin domain error: -dy/ds = {ratio}")
         return asin_deg(ratio)
 
     def _phi_from_dx_ds(*, dx: float, ds: float) -> float:
         if abs(ds) < _ZERO_GUARD:
-            raise ValueError("ds≈0; angle undefined")
+            raise RuleSkipped("ds≈0; angle undefined")
         ratio = dx / ds
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"acos domain error: dx/ds = {ratio}")
+            raise RuleSkipped(f"acos domain error: dx/ds = {ratio}")
         return acos_deg(ratio)
 
     return (
@@ -562,7 +563,7 @@ def inclined_fs_friction_down_rules(start: str, end: str, body: int) -> tuple[Ru
 
     def _f_from_fs_friction(*, fs_friction: float) -> float:
         if fs_friction > _ZERO_GUARD:
-            raise ValueError(f"fs_friction={fs_friction} > 0 contradicts sliding_down tag")
+            raise RuleSkipped(f"fs_friction={fs_friction} > 0 contradicts sliding_down tag")
         return -fs_friction
 
     return (
@@ -599,7 +600,7 @@ def inclined_fs_friction_up_rules(start: str, end: str, body: int) -> tuple[Rule
 
     def _f_from_fs_friction(*, fs_friction: float) -> float:
         if fs_friction < -_ZERO_GUARD:
-            raise ValueError(f"fs_friction={fs_friction} < 0 contradicts sliding_up tag")
+            raise RuleSkipped(f"fs_friction={fs_friction} < 0 contradicts sliding_up tag")
         return fs_friction
 
     return (
@@ -651,25 +652,25 @@ def inclined_frame_force_decomposition_rules(
     def _fxi_from_fsi(*, fs: float, fy: float, phi: float) -> float:
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError(f"cos(phi)≈0 at phi={phi}; cannot solve fxi from fsi")
+            raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot solve fxi from fsi")
         return (fs - fy * sin_deg(phi)) / c
 
     def _fyi_from_fsi(*, fs: float, fx: float, phi: float) -> float:
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError(f"sin(phi)≈0 at phi={phi}; cannot solve fyi from fsi")
+            raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot solve fyi from fsi")
         return (fs - fx * cos_deg(phi)) / s
 
     def _fxi_from_fni(*, fn: float, fy: float, phi: float) -> float:
         s = sin_deg(phi)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError(f"sin(phi)≈0 at phi={phi}; cannot solve fxi from fni")
+            raise RuleSkipped(f"sin(phi)≈0 at phi={phi}; cannot solve fxi from fni")
         return (fn + fy * cos_deg(phi)) / s
 
     def _fyi_from_fni(*, fn: float, fx: float, phi: float) -> float:
         c = cos_deg(phi)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError(f"cos(phi)≈0 at phi={phi}; cannot solve fyi from fni")
+            raise RuleSkipped(f"cos(phi)≈0 at phi={phi}; cannot solve fyi from fni")
         return (fx * sin_deg(phi) - fn) / c
 
     return (

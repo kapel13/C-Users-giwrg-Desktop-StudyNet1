@@ -25,6 +25,7 @@ from prototype_v3.shared_kernel.domain.exceptions import (
     ConfigurationError,
     InvariantViolation,
     PrototypeV3Error,
+    RuleSkipped,
     ScopeMismatch,
     UnknownSymbol,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "InvariantViolation",
     "PrototypeV3Error",
     "QuantityRef",
+    "RuleSkipped",
     "RuleVariant",
     "ScopeMismatch",
     "SolverState",

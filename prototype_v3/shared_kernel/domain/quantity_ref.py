@@ -52,6 +52,23 @@ class QuantityRef(ValueObject):
             raise InvariantViolation("Scoped quantities need a body index")
         if self.body is not None and self.body <= 0:
             raise InvariantViolation("body index must be positive")
+        # Per finding 3.3 of post-implementation review 2026-05-04: the `|`
+        # separator is reserved for `render()` / `from_render()` round-trip.
+        # If it appeared inside a name/phase/end_phase token it would silently
+        # break the round-trip — `from_render` already rejects `|` in inputs
+        # via the empty-parts check (line 105-106), but construction was
+        # previously unguarded. Tighten construction to fail at the same
+        # boundary as parsing.
+        for token, label in (
+            (self.name, "name"),
+            (self.phase, "phase"),
+            (self.end_phase, "end_phase"),
+        ):
+            if token is not None and "|" in token:
+                raise InvariantViolation(
+                    f"QuantityRef.{label} must not contain the '|' separator "
+                    f"(reserved for render/from_render round-trip): {token!r}"
+                )
 
     # ------------------------------------------------------------------
     # Scope predicates

@@ -38,6 +38,29 @@ class TestConstructionInvariants:
         with pytest.raises(InvariantViolation, match="body index must be positive"):
             QuantityRef(name="m", body=-1)
 
+    # Per finding 3.3 of post-implementation review 2026-05-04 (PR-A4):
+    # the `|` separator is reserved for render/from_render round-trip, so
+    # construction must reject it inside name / phase / end_phase tokens.
+    def test_pipe_in_name_raises(self) -> None:
+        with pytest.raises(InvariantViolation, match=r"'\|' separator"):
+            QuantityRef(name="a|b")
+
+    def test_pipe_in_phase_raises(self) -> None:
+        with pytest.raises(InvariantViolation, match=r"'\|' separator"):
+            QuantityRef(name="vx", phase="launch|0", body=1)
+
+    def test_pipe_in_end_phase_raises(self) -> None:
+        with pytest.raises(InvariantViolation, match=r"'\|' separator"):
+            QuantityRef(
+                name="dx", phase="launch_0", end_phase="impact|1", body=1
+            )
+
+    def test_pipe_check_does_not_break_normal_names(self) -> None:
+        # Sanity counterpart: typical names with underscores / digits still work.
+        QuantityRef(name="dx", phase="launch_0", end_phase="impact_1", body=1)
+        QuantityRef(name="th_F1", body=1)
+        QuantityRef(name="W_gravity", phase="p0", end_phase="p1", body=1)
+
 
 # ----------------------------------------------------------------------
 # Scope predicates

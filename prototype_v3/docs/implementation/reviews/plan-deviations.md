@@ -1019,3 +1019,60 @@ All 4 existing `TestMerge` tests pass unchanged (they used explicit-only state, 
 **Sprint 3 prerequisite**: this fix is a hard prerequisite for the Sprint 3 BFS work (PR-BFS-1 + PR-DAG-1, A′-alone with at-finalization fingerprint dedup). The Rich DAG model's `explicit_inputs` / `implied_inputs` split (§14 of the unified plan) consumes `SolverState.implied_keys` directly; with the bug in place, fingerprint groups would mis-classify orphan activations and the matcher contract semantics would be broken.
 
 **Spec sanction**: implicit — code now matches its own pre-existing docstring claim. No spec edit required (ARCH:564 already states the explicit-overrides-implied semantic at construction time; this PR extends the same semantic to the `merge()` operation for symmetry).
+
+## PR-A4 — RuleSkipped exception + safe_div migration + QuantityRef pipe-invariant (closes 3.1 + 3.2 + 3.3)
+
+**Spec source**: `findings/2026-05-04-post-implementation-review.md` §3.1 + §3.2 + §3.3 + unified implementation plan §4 (Sprint 1 PR-A4).
+
+**Defects closed**:
+
+- **3.2 — narrow exception model for BFS rule-skip semantics.** Pre-PR-A4, the BFS engine (`path_discovery/engines/numerical_bfs/discovery_engine.py:193`) caught `(ArithmeticError, ValueError)`. This silently absorbed bugs: a typo in a `compute_fn` (e.g. accidental `int("x")`, missing dict key forwarded as ValueError, `math.sqrt(-1)` without a guard) was indistinguishable from a legitimate «rule cannot fire under current state» signal. Buggy rules disappeared from the path tree; users got mysterious empty results instead of a stack trace.
+- **3.1 — partial zero-guard consolidation.** `energy_laws.py:80,85` and `interaction_rules.py:295,321` had raw `1e-12` literals as division guards while the canonical `DIVISION_ZERO_GUARD` already lived at `shared_kernel/domain/numeric.py:42`. The 4 raw literals are replaced with the canonical import. (Per finding 3.1's broader scope: `core_laws._ZERO_GUARD`, `dynamics_laws._ZERO_GUARD`, `inclined_plane_laws._ZERO_GUARD`, `events._ZERO_GUARD` are NOT consolidated in this PR — those serve mixed semantics including non-division sign-direction checks where the canonical-name «DIVISION_ZERO_GUARD» would be misleading. Tracked as deferred-cleanup follow-up; a separate dedicated rename pass distinguishing `DIVISION_ZERO_GUARD` from a future `SIGN_TOLERANCE` is a better fit.)
+- **3.3 — `QuantityRef` pipe-separator invariant.** `from_render` already rejected `|` in input render strings (line 105-106 empty-parts check), but `__post_init__` was unguarded. Constructing `QuantityRef(name="a|b", ...)` succeeded silently, then `render()` produced ambiguous output that round-tripped to a different ref. The new invariant fails fast at construction with `InvariantViolation` matching the same boundary as parsing.
+
+**Implementation**:
+
+1. **New exception class** at `shared_kernel/domain/exceptions.py`:
+   ```python
+   class RuleSkipped(PrototypeV3Error, ValueError):
+       """Raised by compute_fn callbacks (or numeric helpers) to signal that
+       a rule cannot fire under the current state. Caught by BFS engine."""
+   ```
+   Multi-inheritance from `ValueError` is intentional — preserves backward compatibility for legacy tests using `pytest.raises(ValueError, ...)` against `safe_div` / domain rule compute_fns. Re-exported via `shared_kernel.domain.__init__`.
+
+2. **`numeric.safe_div`** raises `RuleSkipped("division by zero")` instead of plain `ValueError`. Docstring updated.
+
+3. **BFS engine** at `discovery_engine.py:193`: catch narrowed from `(ArithmeticError, ValueError)` to `(ArithmeticError, RuleSkipped)`. Module docstring at lines 22-25 updated to document the new contract: "Other exception types — including a stray ValueError from a buggy compute_fn (typo, KeyError-via-kwargs) — propagate as programmer bug, not as silent rule skip."
+
+4. **Domain-rule `raise ValueError` migration** — all `raise ValueError(...)` statements inside `compute_fn` closures across the 6 affected modules converted to `raise RuleSkipped(...)`:
+   - `core_laws.py` — 10 raises
+   - `dynamics_laws.py` — 8 raises
+   - `inclined_plane_laws.py` — 15 raises
+   - `events.py` — 1 raise (line 90, signed-vy fallback `disc < 0`)
+   - `energy_laws.py` — 3 raises
+   - `interaction_rules.py` — 2 raises
+
+   The 2 top-level `raise ValueError` in `events.py` (line 56 dispatcher fault, line 115 SAME_LEVEL `len(phases) < 2` validator) intentionally stay as plain `ValueError` — they are programmer-fault detection at rule-library construction time, not rule-skip signals. Line 115 is owed by PR-A2 deletion anyway (per finding 1.4).
+
+5. **Raw `1e-12` → `DIVISION_ZERO_GUARD` import** in `energy_laws.py:80,85` and `interaction_rules.py:295,321` (4 locations).
+
+6. **`QuantityRef.__post_init__` invariant** at `quantity_ref.py:46-54`: rejects `|` in `name`, `phase`, or `end_phase` tokens with `InvariantViolation`.
+
+**Test impact** (1680 → 1688, +8 net; 1 existing test rewritten):
+
+- `tests/path_discovery/test_discover_paths.py::TestNumericalGuards::test_value_error_skips_step` **rewritten** as `test_rule_skipped_skips_step` — pins that `RuleSkipped` (not bare `ValueError`) is the rule-skip signal. Plus new sibling `test_native_value_error_propagates_as_bug` — pins that `math.sqrt(-1)` from a buggy compute_fn now propagates instead of being silently absorbed.
+- `test_unrelated_exceptions_propagate` docstring updated to reflect the new contract.
+- `tests/shared_kernel/test_numeric.py::TestSafeDivRaisesRuleSkipped` (3 new tests): pins that safe_div raises `RuleSkipped` specifically; pins backward-compat invariant `issubclass(RuleSkipped, ValueError)`; pins that legacy `pytest.raises(ValueError, ...)` callers still work.
+- `tests/shared_kernel/test_quantity_ref.py::TestConstructionInvariants` (4 new tests): pins `|` rejection in name / phase / end_phase + sanity counterpart that normal names with underscores still construct fine.
+
+All 1680 pre-existing tests pass unchanged.
+
+**Acceptance impact**: zero. No fixture exercises the buggy-compute_fn-raises-ValueError path (the 8 acceptance fixtures use only well-tested rule libraries that always raise `ValueError` for legitimate degeneracies, now `RuleSkipped`). Path tree counts unchanged for all 8 acceptance fixtures.
+
+**Sprint 3 prerequisite** ✅ unblocked: PR-BFS-1's A′ at-finalization fingerprint dedup relies on `PathDAG.contributing_rules` being clean. Without `RuleSkipped`, a buggy compute_fn could silently disappear from a path's rule-set, breaking the contributing/orphan classification at the heart of A′. This PR closes the second of two Sprint-3 prerequisites (PR-A3 closed the first).
+
+**Deferred from this PR's scope**:
+
+- Renaming `_ZERO_GUARD` to `_SIGN_TOLERANCE` (or similar) in `core_laws`, `dynamics_laws`, `inclined_plane_laws`, `events` — these constants serve mixed semantics (some checks are pre-division, where `DIVISION_ZERO_GUARD` would be the right name; others are sign-direction conflicts like `if fs_friction > _ZERO_GUARD: raise RuleSkipped(...)` where the semantics is «numerical-noise tolerance for a sign comparison», not «refuse to divide»). A clean separation requires per-occurrence audit and a careful rename that distinguishes the two cases. Tracked as a backlog cleanup PR; current state preserves correct behaviour with same numeric value (1e-12) everywhere.
+
+**Spec sanction**: implicit — finding 3.2 explicitly mandated `RuleSkipped`; finding 3.3 explicitly mandated the `|` invariant; finding 3.1 partial fix narrows the dead-code-under-different-name scope to the cases where the canonical name fits cleanly.

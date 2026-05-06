@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import math
 
+from prototype_v3.shared_kernel.domain.exceptions import RuleSkipped
+
 # Per §IBD-4: hybrid tolerance defaults. Keeping these as module-level
 # constants (not magic numbers) lets the matcher reuse them and lets a
 # documented override be a one-line change.
@@ -62,14 +64,18 @@ def quantities_equal(a: float, b: float) -> bool:
 def safe_div(numerator: float, denominator: float) -> float:
     """Division with a zero-guard suitable for rule-engine compute_fn callbacks.
 
-    Raises `ValueError("division by zero")` when `|denominator| < 1e-12`.
-    The BFS engine catches `ValueError` and skips the offending rule fire,
-    so this is the canonical way to express «produces a result only when the
-    divisor is non-zero» without polluting compute_fn callers with try/except.
+    Raises `RuleSkipped("division by zero")` when `|denominator| < 1e-12`.
+    The BFS engine catches `RuleSkipped` specifically and skips the offending
+    rule fire, so this is the canonical way to express «produces a result only
+    when the divisor is non-zero» without polluting compute_fn callers with
+    try/except.
 
     Centralized here (PR-09b) to remove duplication across `core_laws`,
     `dynamics_laws`, and `inclined_plane_laws`.
+
+    `RuleSkipped` inherits from `ValueError`, so pre-PR-A4 callers that did
+    `pytest.raises(ValueError, ...)` against safe_div continue to pass.
     """
     if abs(denominator) < DIVISION_ZERO_GUARD:
-        raise ValueError("division by zero")
+        raise RuleSkipped("division by zero")
     return numerator / denominator

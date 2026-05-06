@@ -34,6 +34,8 @@ Gating logic (which families fire on which segments) lives in
 from __future__ import annotations
 
 from prototype_v3.shared_kernel.domain import (
+    DIVISION_ZERO_GUARD,
+    RuleSkipped,
     RuleVariant,
     make_unsigned_solve_fn,
     make_unsigned_sum_fn,
@@ -76,14 +78,14 @@ def energy_kinetic_definition_rules(phase: str, body: int) -> tuple[RuleVariant,
 
     def _vm_from_ek_m(*, Ek: float, m: float) -> float:
         if Ek < 0:
-            raise ValueError(f"Ek={Ek} < 0; kinetic energy is non-negative")
-        if abs(m) < 1e-12:
-            raise ValueError("division by zero (mass≈0)")
+            raise RuleSkipped(f"Ek={Ek} < 0; kinetic energy is non-negative")
+        if abs(m) < DIVISION_ZERO_GUARD:
+            raise RuleSkipped("division by zero (mass≈0)")
         return (2.0 * Ek / m) ** 0.5
 
     def _m_from_ek_vm(*, Ek: float, vm: float) -> float:
-        if abs(vm) < 1e-12:
-            raise ValueError("division by zero (vm≈0)")
+        if abs(vm) < DIVISION_ZERO_GUARD:
+            raise RuleSkipped("division by zero (vm≈0)")
         return 2.0 * Ek / (vm * vm)
 
     return (

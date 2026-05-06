@@ -28,6 +28,7 @@ Trig contract (IBD-3): every angle goes through `_trig.py`.
 from __future__ import annotations
 
 from prototype_v3.shared_kernel.domain import (
+    RuleSkipped,
     RuleVariant,
     make_signed_solve_fn,
     make_signed_sum_fn,
@@ -285,29 +286,29 @@ def force_decomposition_rules(
     def _F_from_fx_th(*, fx: float, th_F: float) -> float:
         c = cos_deg(th_F)
         if abs(c) < _ZERO_GUARD:
-            raise ValueError(f"cos(th_F)≈0 at th_F={th_F}; cannot recover F from fx alone")
+            raise RuleSkipped(f"cos(th_F)≈0 at th_F={th_F}; cannot recover F from fx alone")
         return fx / c
 
     def _F_from_fy_th(*, fy: float, th_F: float) -> float:
         s = sin_deg(th_F)
         if abs(s) < _ZERO_GUARD:
-            raise ValueError(f"sin(th_F)≈0 at th_F={th_F}; cannot recover F from fy alone")
+            raise RuleSkipped(f"sin(th_F)≈0 at th_F={th_F}; cannot recover F from fy alone")
         return fy / s
 
     def _th_from_fx_F(*, fx: float, F: float) -> float:
         if abs(F) < _ZERO_GUARD:
-            raise ValueError("F≈0; angle undefined")
+            raise RuleSkipped("F≈0; angle undefined")
         ratio = fx / F
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"acos domain error: fx/F = {ratio}")
+            raise RuleSkipped(f"acos domain error: fx/F = {ratio}")
         return acos_deg(ratio)
 
     def _th_from_fy_F(*, fy: float, F: float) -> float:
         if abs(F) < _ZERO_GUARD:
-            raise ValueError("F≈0; angle undefined")
+            raise RuleSkipped("F≈0; angle undefined")
         ratio = fy / F
         if ratio < -1.0 or ratio > 1.0:
-            raise ValueError(f"asin domain error: fy/F = {ratio}")
+            raise RuleSkipped(f"asin domain error: fy/F = {ratio}")
         return asin_deg(ratio)
 
     return (
@@ -612,7 +613,7 @@ def flat_fx_friction_moving_right_rules(
 
     def _f_from_fx_friction(*, fx_friction: float) -> float:
         if fx_friction > _ZERO_GUARD:
-            raise ValueError(f"fx_friction={fx_friction} > 0 contradicts moving_right tag")
+            raise RuleSkipped(f"fx_friction={fx_friction} > 0 contradicts moving_right tag")
         return -fx_friction
 
     return (
@@ -657,7 +658,7 @@ def flat_fx_friction_moving_left_rules(
 
     def _f_from_fx_friction(*, fx_friction: float) -> float:
         if fx_friction < -_ZERO_GUARD:
-            raise ValueError(f"fx_friction={fx_friction} < 0 contradicts moving_left tag")
+            raise RuleSkipped(f"fx_friction={fx_friction} < 0 contradicts moving_left tag")
         return fx_friction
 
     return (

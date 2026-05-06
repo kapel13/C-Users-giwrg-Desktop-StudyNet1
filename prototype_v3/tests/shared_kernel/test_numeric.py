@@ -169,3 +169,34 @@ class TestSafeDiv:
 
     def test_division_zero_guard_constant_value(self) -> None:
         assert DIVISION_ZERO_GUARD == 1e-12
+
+
+# ----------------------------------------------------------------------
+# safe_div — RuleSkipped contract (PR-A4 / finding 3.2)
+# ----------------------------------------------------------------------
+class TestSafeDivRaisesRuleSkipped:
+    """Per finding 3.2 of post-implementation review 2026-05-04: `safe_div`
+    raises `RuleSkipped` (not bare `ValueError`) so the BFS engine can
+    distinguish «rule legitimately skipped» from «buggy compute_fn raises
+    plain ValueError». `RuleSkipped` inherits from `ValueError`, so legacy
+    `pytest.raises(ValueError, ...)` callers continue to pass.
+    """
+
+    def test_safe_div_raises_rule_skipped_specifically(self) -> None:
+        from prototype_v3.shared_kernel.domain import RuleSkipped
+
+        with pytest.raises(RuleSkipped, match="division by zero"):
+            safe_div(10.0, 0.0)
+
+    def test_rule_skipped_is_value_error_subclass(self) -> None:
+        # Backward-compat invariant: RuleSkipped must remain a ValueError
+        # subclass so existing tests using `pytest.raises(ValueError, ...)`
+        # against safe_div / domain rules don't break.
+        from prototype_v3.shared_kernel.domain import RuleSkipped
+
+        assert issubclass(RuleSkipped, ValueError)
+
+    def test_legacy_value_error_pattern_still_works(self) -> None:
+        # Sanity: pre-PR-A4 callers using ValueError continue to match.
+        with pytest.raises(ValueError, match="division by zero"):
+            safe_div(10.0, 0.0)

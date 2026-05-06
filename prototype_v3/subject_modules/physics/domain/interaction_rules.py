@@ -30,8 +30,10 @@ import re
 from collections.abc import Callable
 
 from prototype_v3.shared_kernel.domain import (
+    DIVISION_ZERO_GUARD,
     ConfigurationError,
     QuantityRef,
+    RuleSkipped,
     RuleVariant,
 )
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
@@ -292,8 +294,8 @@ def _make_composite_forward(f_ext_keys: tuple[str, ...], m_keys: tuple[str, ...]
     def fn(**kw: float) -> float:
         total_f = sum(kw[k] for k in f_ext_keys)
         total_m = sum(kw[k] for k in m_keys)
-        if abs(total_m) < 1e-12:
-            raise ValueError("composite Newton: total mass ≈ 0")
+        if abs(total_m) < DIVISION_ZERO_GUARD:
+            raise RuleSkipped("composite Newton: total mass ≈ 0")
         return total_f / total_m
 
     return fn
@@ -318,8 +320,8 @@ def _make_composite_inverse_mass(
 
     def fn(**kw: float) -> float:
         total_f = sum(kw[k] for k in f_ext_keys)
-        if abs(kw[a_key]) < 1e-12:
-            raise ValueError("composite Newton: a ≈ 0; cannot solve for mass")
+        if abs(kw[a_key]) < DIVISION_ZERO_GUARD:
+            raise RuleSkipped("composite Newton: a ≈ 0; cannot solve for mass")
         return total_f / kw[a_key] - sum(kw[k] for k in other_m_keys)
 
     return fn

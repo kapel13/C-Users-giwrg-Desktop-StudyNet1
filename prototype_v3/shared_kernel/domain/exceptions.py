@@ -21,6 +21,13 @@ attach in PR-14 / PR-11 respectively):
   - ConfigurationError   raised by interaction_rules generators when a
                          configuration is out-of-scope for v3.0 (e.g.
                          cross-frame N3 pair).
+  - RuleSkipped          raised by `compute_fn` callbacks (or helpers like
+                         `safe_div`) to signal that a rule cannot fire
+                         under the current state. The BFS engine catches
+                         this exception specifically and skips the rule.
+                         Inherits from `ValueError` for backward compat
+                         with pre-PR-A4 tests using `pytest.raises(ValueError)`
+                         against safe_div / domain raises.
 """
 
 from __future__ import annotations
@@ -73,4 +80,24 @@ class ConfigurationError(PrototypeV3Error):
     crosses physics frames (one body flat, the other inclined) — v3.0 does
     not model the trig mediation needed; the operator is asked to model
     the interaction differently or wait for a v3.x curriculum extension.
+    """
+
+
+class RuleSkipped(PrototypeV3Error, ValueError):
+    """Raised by `compute_fn` callbacks (or numeric helpers) to signal that
+    a rule cannot fire under the current state.
+
+    Caught by the BFS engine (`path_discovery.engines.numerical_bfs.discovery_engine`)
+    so that a guard like «cos(φ) ≈ 0; cannot solve» becomes a silent rule
+    skip rather than an error propagation.
+
+    Inherits from `ValueError` for backward compatibility — pre-PR-A4 test
+    suites and `safe_div` raised plain `ValueError`, and external callers
+    using `pytest.raises(ValueError, ...)` against rule compute_fn callbacks
+    or `safe_div` continue to pass.
+
+    The BFS engine catches `RuleSkipped` (not `ValueError`) directly, so a
+    buggy `compute_fn` that accidentally raises `ValueError` via a typo
+    (e.g. `int("abc")`) propagates instead of being silently absorbed —
+    closes finding 3.2 of post-implementation review 2026-05-04.
     """

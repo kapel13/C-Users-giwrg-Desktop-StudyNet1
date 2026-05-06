@@ -19,9 +19,12 @@ Algorithm:
     fingerprint is checked before enqueueing; duplicates are skipped. The
     visited set is seeded with the empty path's fingerprint at startup.
   - Limits: `DiscoveryConfig(max_depth=10, max_paths=400, max_total_states=1_000_000)`.
-  - Numerical guards: `try/except (ArithmeticError, ValueError)` and
+  - Numerical guards: `try/except (ArithmeticError, RuleSkipped)` and
     `is_finite_number(produced_value)` skip the step. Other exception
-    types propagate (programmer bug, not numerical degeneracy).
+    types — including a stray `ValueError` from a buggy `compute_fn`
+    (typo, KeyError-via-kwargs) — propagate as programmer bug, not as
+    silent rule skip. Per finding 3.2 of post-implementation review
+    2026-05-04.
 
 Out-of-tree fallback for residual M2 gap (`projectile_45deg.alpha`,
 chain depth 16+) is **deferred** to a future smart-givens preloading PR.
@@ -74,6 +77,7 @@ from prototype_v3.path_discovery.engines.numerical_bfs.path_tree_builder import 
 )
 from prototype_v3.shared_kernel.domain import (
     QuantityRef,
+    RuleSkipped,
     RuleVariant,
     SolverState,
     is_finite_number,
@@ -190,7 +194,7 @@ def discover_paths(
 
             try:
                 produced_value = rule.compute_fn(**kwargs)
-            except (ArithmeticError, ValueError):
+            except (ArithmeticError, RuleSkipped):
                 continue
             if not is_finite_number(produced_value):
                 continue

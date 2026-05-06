@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from prototype_v3.shared_kernel.domain import RuleVariant
+from prototype_v3.shared_kernel.domain import RuleSkipped, RuleVariant
 from prototype_v3.subject_modules.physics.domain.quantities import state
 
 _ZERO_GUARD = 1e-12
@@ -87,7 +87,7 @@ def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
     def _signed_vy(*, vm: float, vx: float) -> float:
         disc = vm * vm - vx * vx
         if disc < -_ZERO_GUARD:
-            raise ValueError(f"vm² < vx² at impact (vm={vm}, vx={vx})")
+            raise RuleSkipped(f"vm² < vx² at impact (vm={vm}, vx={vx})")
         return -((max(0.0, disc)) ** 0.5)
 
     return (

@@ -248,10 +248,22 @@ class TestNumericalGuards:
         assert len(tree.paths) == 1
         assert tree.paths[0].steps[0].variant_id == "good"
 
-    def test_value_error_skips_step(self) -> None:
-        # sqrt(-1) raises ValueError. Lambda is mandatory: BFS calls
-        # compute_fn(**kwargs); math.sqrt is positional-only.
-        bad = _rule("bad", ("a",), "b", lambda a: math.sqrt(a))
+    def test_rule_skipped_skips_step(self) -> None:
+        # Per finding 3.2 (PR-A4): the BFS engine now catches `RuleSkipped`
+        # specifically (not bare `ValueError`). A rule that signals «cannot
+        # fire under current state» must use `RuleSkipped` (or `safe_div`,
+        # which raises it). `RuleSkipped` inherits from `ValueError`, so
+        # legacy compute_fns that raised plain `ValueError` would still
+        # match — but that path is now considered a code smell (see
+        # `test_native_value_error_propagates_as_bug` below).
+        from prototype_v3.shared_kernel.domain import RuleSkipped
+
+        def bad_compute(*, a: float) -> float:
+            if a < 0:
+                raise RuleSkipped(f"sqrt domain error: a={a} < 0")
+            return math.sqrt(a)
+
+        bad = _rule("bad", ("a",), "b", bad_compute)
         good = _rule("good", ("a",), "b", lambda a: a * 2)
         tree = discover_paths(
             initial_state=_state(a=-1.0),
@@ -260,6 +272,20 @@ class TestNumericalGuards:
         )
         assert len(tree.paths) == 1
         assert tree.paths[0].steps[0].variant_id == "good"
+
+    def test_native_value_error_propagates_as_bug(self) -> None:
+        # Post finding 3.2 (PR-A4): a bare `ValueError` from a buggy
+        # compute_fn (e.g. `int("abc")` typo, `math.sqrt(-1)` because the
+        # author forgot a guard) MUST propagate so the bug is surfaced.
+        # The previous BFS catch of `(ArithmeticError, ValueError)` masked
+        # such bugs as «rule skipped», hiding real defects.
+        bad = _rule("bad", ("a",), "b", lambda a: math.sqrt(a))  # native ValueError on a<0
+        with pytest.raises(ValueError, match=r"math domain error"):
+            discover_paths(
+                initial_state=_state(a=-1.0),
+                goal=_q("b"),
+                rules=(bad,),
+            )
 
     def test_non_finite_result_skips_step(self) -> None:
         produces_inf = _rule("inf", ("a",), "b", lambda a: float("inf"))
@@ -279,10 +305,14 @@ class TestNumericalGuards:
         [RuntimeError, TypeError, KeyError, AttributeError, OSError, LookupError],
     )
     def test_unrelated_exceptions_propagate(self, exc_cls: type[Exception]) -> None:
-        # Contract: only (ArithmeticError, ValueError) are caught and skipped.
-        # Every other exception type must propagate — they signal programmer
-        # bugs (wrong kwargs name, missing key in lookup, etc.), NOT numerical
-        # degeneracies. Catching them silently would hide real bugs.
+        # Contract (post-PR-A4 / finding 3.2): only (ArithmeticError, RuleSkipped)
+        # are caught and skipped. Every other exception type must propagate —
+        # they signal programmer bugs (wrong kwargs name, missing key in lookup,
+        # etc.), NOT numerical degeneracies. Catching them silently would hide
+        # real bugs. Note: bare `ValueError` is NO LONGER caught (see
+        # `test_native_value_error_propagates_as_bug`); only `RuleSkipped`
+        # (which inherits from `ValueError` for backward compat at the
+        # `safe_div` boundary) is caught.
         def buggy(a: float) -> float:
             raise exc_cls("synthetic non-numerical error")
 
