@@ -123,12 +123,21 @@ class TestErrorPaths:
         with pytest.raises(ValueError, match=r"Unknown PhysicsEvent"):
             event_constraints("not_a_real_event", "p1", 1, ["p0", "p1"])  # type: ignore[arg-type]
 
-    def test_same_level_with_single_phase_raises(self) -> None:
-        with pytest.raises(ValueError, match="at least 2 phases"):
-            event_constraints(PhysicsEvent.SAME_LEVEL, "p0", 1, ["p0"])
+    def test_same_level_single_phase_returns_empty_tuple(self) -> None:
+        # Per PR-A2 (closes finding 1.4): SAME_LEVEL's `dy=0` preloading
+        # works regardless of phase count. The previous trap raising
+        # «SAME_LEVEL requires at least 2 phases» (in the now-deleted
+        # `_same_level_rules` helper) was a stale defensive check that
+        # would have crashed the rule generator on a single-phase timeline
+        # carrying a stray SAME_LEVEL event. Per ARCHITECTURE.md:597-601
+        # the helper was deleted; the dispatcher returns `()` directly.
+        rules = event_constraints(PhysicsEvent.SAME_LEVEL, "p0", 1, ["p0"])
+        assert rules == ()
 
     def test_ground_impact_signed_vy_negative_discriminant_raises(self) -> None:
-        # vm² < vx² is physically impossible but we still want a clean error
+        # vm² < vx² is physically impossible but we still want a clean error.
+        # Post PR-A4 (closes finding 3.2): the rule raises `RuleSkipped`
+        # which inherits from `ValueError` for backward compat.
         rules = event_constraints(PhysicsEvent.GROUND_IMPACT, "impact_1", 1, ["p0", "impact_1"])
         fallback = next(r for r in rules if r.produces.name == "vy")
         with pytest.raises(ValueError, match="vm²"):

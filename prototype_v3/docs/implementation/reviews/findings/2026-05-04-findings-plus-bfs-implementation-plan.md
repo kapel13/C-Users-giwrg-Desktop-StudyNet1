@@ -801,8 +801,8 @@ container wires the correct model.
 | 1.1 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
 | 1.2 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
 | 1.3 | PR-B1 | 2 | ✅ |
-| 1.4 | PR-A2 | 1 | ✅ |
-| 1.5 | PR-A2 | 1 | ✅ |
+| 1.4 | PR-A2 | 1 | ✅ **shipped 2026-05-07** |
+| 1.5 | PR-A2 | 1 | ✅ **shipped 2026-05-07** |
 | 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06 (`a011e7c`)** |
 | 1.7 | PR-A6 | 1 | ✅ **shipped 2026-05-07** |
 | 2.1 | PR-BFS-1 | 3 | ✅ (docstring + new field semantics) |

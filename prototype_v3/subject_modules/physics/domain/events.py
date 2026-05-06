@@ -4,9 +4,25 @@ Per ARCHITECTURE.md §"events.py — PhysicsEvent enum and constraints"
 + §OQ-1 (signed vy fallback at GROUND_IMPACT).
 
 Three events:
-  APEX          — `vy|phase = 0`
-  GROUND_IMPACT — `y|phase = 0` (primary) + signed `vy = -sqrt(vm²-vx²)` (fallback)
-  SAME_LEVEL    — `dy|first→last = 0` (segment over full trajectory)
+  APEX          — preloaded constant; emits no BFS rule
+  GROUND_IMPACT — preloaded `y|phase = 0` (implied) + signed
+                  `vy = -sqrt(vm²-vx²)` (BFS fallback rule, the only
+                  remaining emission in this module)
+  SAME_LEVEL    — preloaded constant; emits no BFS rule
+
+Post-PR-26 (ground_impact harmonization, 2026-04-30) and PR-A2
+(2026-05-07, closes findings 1.4 + 1.5 of post-implementation review):
+APEX `vy=0`, SAME_LEVEL `dy=0`, and GROUND_IMPACT `y=0` are all
+preloaded as implied givens via `givens_preloader.PHASE_EVENT_CONSTANTS`.
+Only the signed-vy fallback at GROUND_IMPACT remains as an actual rule
+emission because it IS a derivation (needs `vm`, `vx` as inputs), not
+a constant.
+
+Per ARCHITECTURE.md:597-601 the `_apex_rules` and `_same_level_rules`
+helpers were dropped (not kept as no-ops) — keeping them would create
+two sources of truth for the same fact and the test suite is updated
+in lock-step. The dispatcher now returns `()` directly for APEX and
+SAME_LEVEL.
 
 `PhysicsEvent` scope: only observable physical events during motion.
 Initial conditions (vy=0 at launch, single-axis launch) belong in
@@ -44,29 +60,21 @@ def event_constraints(
 ) -> tuple[RuleVariant, ...]:
     """Return the RuleVariants implied by an event at `phase_id` for `body`.
 
-    `phases` is the body's full phase list (used by SAME_LEVEL which spans
-    the full trajectory regardless of which phase carries the event).
+    `phases` is currently unused — APEX and SAME_LEVEL emit nothing
+    (their constants are preloaded as implied givens), and GROUND_IMPACT's
+    only remaining emission is the signed-vy fallback which is per-phase
+    not per-trajectory. The argument is kept on the signature for
+    forward-compat with future events that span phases.
     """
     if event is PhysicsEvent.APEX:
-        return _apex_rules(phase_id, body)
+        # Preloaded as `vy|<apex_phase>|<body> = 0` via givens_preloader.
+        return ()
     if event is PhysicsEvent.GROUND_IMPACT:
         return _ground_impact_rules(phase_id, body)
     if event is PhysicsEvent.SAME_LEVEL:
-        return _same_level_rules(body, phases)
+        # Preloaded as `dy|<first>|<last>|<body> = 0` via givens_preloader.
+        return ()
     raise ValueError(f"Unknown PhysicsEvent: {event!r}")
-
-
-def _apex_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
-    """PR-13e: APEX's `vy = 0` constraint is now preloaded as an implied
-    given via `givens_preloader.PHASE_EVENT_CONSTANTS["apex"]`. The rule
-    emission is removed so the BFS no longer counts it as a derivation step.
-
-    Function kept (returns empty tuple) so the dispatcher in
-    `event_constraints` does not need a separate code path. If a future
-    APEX-specific rule is added (e.g. an inverse), it can be re-emitted
-    here.
-    """
-    return ()
 
 
 def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
@@ -101,16 +109,3 @@ def _ground_impact_rules(phase_id: str, body: int) -> tuple[RuleVariant, ...]:
             compute_fn=_signed_vy,
         ),
     )
-
-
-def _same_level_rules(body: int, phases: list[str]) -> tuple[RuleVariant, ...]:
-    """PR-13e: SAME_LEVEL's `dy|first→last = 0` constraint is now preloaded
-    as an implied given via `givens_preloader.PHASE_EVENT_CONSTANTS["same_level"]`.
-    The rule emission is removed so the BFS no longer counts it as a
-    derivation step.
-
-    Function kept (returns empty tuple) for dispatcher-API stability.
-    """
-    if len(phases) < 2:
-        raise ValueError("SAME_LEVEL requires at least 2 phases in the body's timeline")
-    return ()

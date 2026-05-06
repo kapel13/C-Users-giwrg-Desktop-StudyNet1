@@ -1131,3 +1131,43 @@ Plus 3 NEW non-degenerate tests pinning the corrected convention:
 **Phase 0 BFS spike + Decision 0.E ablation prerequisites** ✅ unblocked: the inclined-plane category statements in the Decision 0.E stratified 50-statement sample (2 of 8 categories) now produce extractions consumable by a correctly-physics BFS. The Phase 0 collapse-factor spike on `projectile_45deg` and `two_body_contact_flat` saturating fixtures can run with confidence (those fixtures don't currently exercise OD-6, but a future curriculum addition might).
 
 **Spec sanction**: explicit — Option A (Decision 0.A) sealed 2026-05-06 with full consequence audit. Risk class assessment (very_low) verified empirically: 4 deterministic test flips, zero acceptance fixture impact, zero downstream consumer code edits.
+
+## PR-A2 — events.py cleanup: drop `_apex_rules` + `_same_level_rules` + remove single-phase trap (closes findings 1.4 + 1.5)
+
+**Spec source**: `findings/2026-05-04-post-implementation-review.md` §1.4 + §1.5 + ARCHITECTURE.md:597-601 (the explicit «removed not no-ops» mandate) + unified implementation plan §4 (Sprint 1 PR-A2).
+
+**Defects closed**:
+
+- **1.4 — three dispatcher branches kept as no-ops, contradicting explicit ARCHITECTURE.md instruction.** ARCHITECTURE.md:597-601 explicitly says: «These functions are not kept as no-ops because (a) their entire purpose was emission of facts now preloaded, (b) keeping them would create two sources of truth for the same fact, (c) the test suite is updated in lock-step.» Despite this explicit mandate, PR-13e and PR-26 left `_apex_rules` and `_same_level_rules` as empty-tuple no-op helpers.
+
+  Additionally, `_same_level_rules` carried a stale defensive check `if len(phases) < 2: raise ValueError(...)` that was a **trap**: a single-phase timeline carrying a stray SAME_LEVEL event would crash the rule generator instead of being a silent no-op.
+
+- **1.5 — module docstring stale post-PR-26.** Lines 7-9 advertised three event emissions (`APEX vy=0`, `GROUND_IMPACT y=0` primary, `SAME_LEVEL dy=0`) when in reality only the signed-vy fallback at GROUND_IMPACT remains as a BFS rule. APEX, SAME_LEVEL, and GROUND_IMPACT y=0 are all preloaded as implied givens via `givens_preloader.PHASE_EVENT_CONSTANTS`.
+
+**Fix**:
+
+1. **Deleted** `_apex_rules(phase_id, body)` (was events.py:59-69, returning `()`).
+2. **Deleted** `_same_level_rules(body, phases)` (was events.py:106-116, raising `ValueError` on `len(phases) < 2` then returning `()` — the raise was the trap).
+3. **Inlined dispatcher branches** in `event_constraints`:
+   - APEX → `return ()` directly with comment «Preloaded as `vy|<apex_phase>|<body> = 0` via givens_preloader.»
+   - SAME_LEVEL → `return ()` directly with comment «Preloaded as `dy|<first>|<last>|<body> = 0` via givens_preloader.»
+   - GROUND_IMPACT continues to call `_ground_impact_rules` (the signed-vy fallback IS a genuine derivation rule, not a no-op).
+4. **Module docstring rewritten** (events.py:1-32) per PR-26 reality: only signed-vy emission remains. Adds explicit reference to ARCHITECTURE.md:597-601 mandate and PR-A2 (the deletion).
+5. **`event_constraints` docstring** updated to acknowledge `phases` is now unused (kept on signature for forward-compat).
+
+**Test changes**:
+
+- `test_apex_emits_no_rules_post_pr_13e` and `test_same_level_emits_no_rules_post_pr_13e` — kept; assertions still pass (`event_constraints(...) == ()`). Stale references to «still exists for dispatcher-API stability» in docstrings remain accurate (the dispatcher returns `()` directly now, but the public API is unchanged).
+- **Replaced** `test_same_level_with_single_phase_raises` (was pinning the trap) with `test_same_level_single_phase_returns_empty_tuple` — pins the corrected behaviour: a SAME_LEVEL event on a single-phase timeline silently returns `()` rather than crashing.
+- All other 12 tests pass unchanged (family naming, signed-vy fallback, RuleSkipped on negative discriminant, determinism, enum invariants).
+
+**Verified**:
+- 1691 passing, 2 skipped, 19 xfailed, 0 failures (test count unchanged: 1 test deleted, 1 added)
+- Architecture guards 8/8 green
+- Variant IDs unchanged (only the `_ground_impact_rules` helper survives, and its rule id `events.ground_impact::vy_signed::*` is identical)
+- Acceptance impact: zero (the deleted helpers were already empty-tuple producers; the dispatcher's behaviour is bit-identical)
+- Live-LLM smoke: zero impact
+
+**Net diff**: −20 LOC production (deleted 2 helpers + the trap), +18 LOC docstring expansion, +1 net test (replaced one with a more correct one).
+
+**Spec sanction**: explicit — ARCHITECTURE.md:597-601 explicitly mandated the deletion («not kept as no-ops»). PR-A2 brings the code into compliance with the spec it was already supposed to follow.
