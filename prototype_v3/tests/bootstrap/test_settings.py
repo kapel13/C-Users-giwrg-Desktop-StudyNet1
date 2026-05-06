@@ -52,7 +52,8 @@ class TestFromEnv:
         monkeypatch.delenv("LLM_API_KEY", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         s = BootstrapSettings.from_env()
-        # Empty key is OK at construction; RuntimeError defers to first LLM call.
+        # Empty key is OK at BootstrapSettings construction; RuntimeError raises
+        # in build_container per finding 1.1 of post-implementation review 2026-05-04.
         assert s.llm_api_key == ""
 
     def test_provider_and_model_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,3 +81,39 @@ class TestFromEnv:
         monkeypatch.setenv("LLM_DEBUG", "1")
         s = BootstrapSettings.from_env()
         assert s.debug is True
+
+
+class TestApiKeySecretDiscipline:
+    """`llm_api_key` must NOT appear in `repr(settings)` — finding 1.2."""
+
+    def test_repr_does_not_leak_api_key(self) -> None:
+        secret = "sk-ant-very-secret-key-do-not-leak"
+        s = BootstrapSettings(llm_api_key=secret)
+        rendered = repr(s)
+        assert secret not in rendered, (
+            f"BootstrapSettings repr leaked the API key. "
+            f"`llm_api_key` must use `field(repr=False)`. Got: {rendered}"
+        )
+
+    def test_repr_still_shows_other_fields(self) -> None:
+        s = BootstrapSettings(
+            llm_api_key="secret-token",
+            llm_provider="anthropic",
+            llm_model="claude-opus-4-7",
+            debug=True,
+            enable_prompt_cache=False,
+        )
+        rendered = repr(s)
+        # Sanity: the non-secret fields are still visible (only the key is hidden).
+        assert "anthropic" in rendered
+        assert "claude-opus-4-7" in rendered
+        assert "debug=True" in rendered
+        assert "enable_prompt_cache=False" in rendered
+
+    def test_str_does_not_leak_api_key(self) -> None:
+        # `str(dataclass_instance)` uses `__repr__` by default; assert the
+        # secret discipline holds via str() too (defensive — log handlers
+        # often call str() rather than repr() directly).
+        secret = "sk-ant-leakage-canary-12345"
+        s = BootstrapSettings(llm_api_key=secret)
+        assert secret not in str(s)

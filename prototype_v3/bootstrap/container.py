@@ -48,11 +48,25 @@ class Container(TypedDict):
 
 
 def build_container(settings: BootstrapSettings) -> Container:
-    """Select adapter by `settings.llm_provider` and wire the container."""
+    """Select adapter by `settings.llm_provider` and wire the container.
+
+    Raises RuntimeError eagerly when `llm_provider == "anthropic"` and
+    `llm_api_key` is empty (per finding 1.1 of post-implementation review
+    2026-05-04 — the previous `or "deferred"` shim defeated AnthropicAdapter's
+    own non-empty validator and produced an opaque 401 from Anthropic on the
+    first live call instead of failing fast at container build).
+    """
     match settings.llm_provider:
         case "anthropic":
+            if not settings.llm_api_key:
+                raise RuntimeError(
+                    "LLM_API_KEY (or ANTHROPIC_API_KEY) env var is required "
+                    "for the anthropic provider. Set it before calling "
+                    "build_container, or pass llm_api_key= directly when "
+                    "constructing BootstrapSettings."
+                )
             adapter: LLMAdapter = AnthropicAdapter(
-                api_key=settings.llm_api_key or "deferred",
+                api_key=settings.llm_api_key,
                 model=settings.llm_model,
                 enable_cache=settings.enable_prompt_cache,
             )

@@ -105,3 +105,40 @@ class TestContainerKeyContract:
         # Container is a TypedDict — verify its declared keys.
         keys = set(Container.__required_keys__)
         assert keys == {"llm_adapter", "discovery_config", "correction_store"}
+
+
+class TestEmptyApiKeyEarlyFail:
+    """Finding 1.1: empty `llm_api_key` must raise RuntimeError eagerly in
+    `build_container` when `llm_provider == "anthropic"`. The previous
+    `or "deferred"` shim defeated AnthropicAdapter's own non-empty validator
+    and produced an opaque 401 from Anthropic on the first live call.
+    """
+
+    def test_empty_api_key_raises_runtime_error_for_anthropic(self) -> None:
+        s = BootstrapSettings(llm_api_key="", llm_provider="anthropic")
+        with pytest.raises(RuntimeError, match=r"LLM_API_KEY|ANTHROPIC_API_KEY"):
+            build_container(s)
+
+    def test_empty_api_key_does_not_raise_for_unknown_provider(self) -> None:
+        # The empty-key check lives inside the anthropic branch; an unknown
+        # provider should still produce ValueError (not a RuntimeError about
+        # the key) so callers see the actual configuration mistake.
+        s = BootstrapSettings(llm_api_key="", llm_provider="banana")
+        with pytest.raises(ValueError, match="banana"):
+            build_container(s)
+
+    def test_empty_api_key_yields_not_implemented_for_openai(self) -> None:
+        # Same rationale: openai branch does not consume the key today, so
+        # an empty key should not pre-empt the NotImplementedError that
+        # explains why openai is deferred to v3.x.
+        s = BootstrapSettings(llm_api_key="", llm_provider="openai")
+        with pytest.raises(NotImplementedError, match=r"openai|OpenAI"):
+            build_container(s)
+
+    def test_non_empty_api_key_builds_anthropic_normally(
+        self, stub_anthropic: None
+    ) -> None:
+        # Sanity counterpart: a real key still builds the container as before.
+        s = BootstrapSettings(llm_api_key="sk-ant-test", llm_provider="anthropic")
+        c = build_container(s)
+        assert isinstance(c["llm_adapter"], AnthropicAdapter)

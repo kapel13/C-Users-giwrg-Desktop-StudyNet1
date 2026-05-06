@@ -7,8 +7,14 @@ Per ARCHITECTURE.md §RQ-8 + pr-details PR-21 + approved spot-check
 (via `from_env()`) or constructed directly in tests.
 
 API key precedence (`from_env`):
-  LLM_API_KEY > ANTHROPIC_API_KEY > "" (empty — RuntimeError defers
-  to first LLM call per ARCH:4250).
+  LLM_API_KEY > ANTHROPIC_API_KEY > "" (empty key is allowed at
+  construction time; `build_container` raises RuntimeError eagerly
+  on empty key when llm_provider == "anthropic" per finding 1.1
+  of post-implementation review 2026-05-04).
+
+`llm_api_key` is `field(repr=False)` so `repr(settings)` and any
+log/debug dump never accidentally leak the secret (per finding 1.2
+of the same review).
 
 `enable_prompt_cache` defaults True per spot-check decision (37% cost
 saving on every live-mode call onwards). The flag threads through
@@ -18,7 +24,7 @@ saving on every live-mode call onwards). The flag threads through
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # Try python-dotenv at import time; fall back to plain env-var reads.
 try:
@@ -39,7 +45,7 @@ def _truthy(s: str | None, *, default: bool) -> bool:
 class BootstrapSettings:
     """Environment-level configuration. Frozen — construct anew on change."""
 
-    llm_api_key: str
+    llm_api_key: str = field(repr=False)
     llm_provider: str = "anthropic"
     llm_model: str = "claude-opus-4-7"
     debug: bool = False
