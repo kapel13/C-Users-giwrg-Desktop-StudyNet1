@@ -31,7 +31,11 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from prototype_v3.path_discovery.domain.path_step import PathStep
-from prototype_v3.shared_kernel.domain import QuantityRef, SolverState
+from prototype_v3.shared_kernel.domain import (
+    InvariantViolation,
+    QuantityRef,
+    SolverState,
+)
 
 
 @dataclass(frozen=True)
@@ -55,9 +59,15 @@ class ActivationContext:
                                `exercise.known` that this route reads.
       implied_inputs_needed:   render strings of QuantityRefs preloaded by
                                `givens_preloader` that this route reads.
-      contributing_layer_min:  informational hint — minimum layer index
-                               (depth in the contributing sub-DAG) of
-                               `contributing_prereqs`. 0 if none.
+      contributing_layer_min:  informational hint — minimum layer at which
+                               this rule MAY become available, computed as
+                               `max(layer_of(p) for p in contributing_prereqs)`
+                               per spec §14.A:1015. 0 when there are no
+                               contributing prereqs. The `_min` suffix names
+                               *the bound on rule availability*, NOT a min
+                               over prereq layers — every prereq must already
+                               be reached, so the rule can fire no earlier
+                               than the deepest contributing prereq's layer.
                                Used for ranking / display, not matcher logic.
     """
 
@@ -216,7 +226,10 @@ def build_dag(
               appear in each `RuleNode.activation.*_inputs_needed`).
       Pass 4: contributing-rules layer assignment (memoized DFS): layer 0
               for contributing rules with no contributing prereqs, else
-              `1 + max(layer of contributing prereqs)`.
+              `1 + max(layer of contributing prereqs)`. `contributing_layer_min`
+              for each rule is then `max(layer_of(p) for p in contributing_prereqs)`
+              per §14.A:1015 — the minimum layer at which this rule may
+              activate, NOT a min over prereqs.
       Pass 5: `feeds_into` per rule (inverse of `consumes_from` edges).
       Pass 6: per-step `RuleNode` emission with single canonical
               `ActivationContext` and empty `alternative_activations`
@@ -308,8 +321,13 @@ def build_dag(
         implied_needed = frozenset(
             k for k in consumed_keys if k not in rule_edges and k in implied_inputs
         )
+        # Per spec §14.A line 1015: `max` (not min) — the rule may only become
+        # available once ALL contributing prereqs are reached, so the minimum-
+        # layer-of-availability equals the deepest contributing prereq's layer.
+        # The field's `_min` suffix refers to "minimum layer at which this rule
+        # may activate", not "min over prereqs".
         layer_min = (
-            min(layer_of[p] for p in cont_prereqs) if cont_prereqs else 0
+            max(layer_of[p] for p in cont_prereqs) if cont_prereqs else 0
         )
         activation = ActivationContext(
             contributing_prereqs=cont_prereqs,
@@ -364,7 +382,21 @@ def merge_dags(existing: PathDAG, incoming: PathDAG) -> PathDAG:
       - `explicit_inputs` and `implied_inputs` are unioned (cheap; both
         DAGs share the same initial state by construction, but this is
         defensive against future BFS variations).
+
+    Raises:
+      InvariantViolation: if `existing.contributing_rules !=
+      incoming.contributing_rules`. Spec §14.E names fingerprint equality
+      as a precondition the caller MUST verify; this defensive check
+      prevents silent corruption from a future mis-wired caller.
     """
+    if existing.contributing_rules != incoming.contributing_rules:
+        raise InvariantViolation(
+            "merge_dags precondition violated: contributing_rules fingerprints "
+            f"differ. existing={sorted(existing.contributing_rules)!r} "
+            f"incoming={sorted(incoming.contributing_rules)!r}. "
+            "Callers (e.g., PR-BFS-1's at-finalization A′ dedup) MUST verify "
+            "`frozenset(dag.contributing_rules)` equality before calling merge_dags."
+        )
     merged_nodes: dict[str, RuleNode] = dict(existing.nodes)
 
     for rule_id, new_node in incoming.nodes.items():

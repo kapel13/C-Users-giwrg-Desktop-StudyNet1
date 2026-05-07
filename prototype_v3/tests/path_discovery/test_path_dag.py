@@ -536,6 +536,75 @@ class TestRichDAGModel:
         assert dag.dependencies["R1"] == frozenset()  # R1 has only initial-input needs
         assert dag.dependencies["R2"] == frozenset({"R1"})  # R2 consumes wy from R1
 
+    def test_merge_dags_raises_on_fingerprint_mismatch(self) -> None:
+        # Pin spec §14.E precondition: fingerprint equality is REQUIRED.
+        # The defensive InvariantViolation prevents silent core corruption
+        # from a future mis-wired caller (e.g., PR-BFS-1 forgetting to
+        # fingerprint-check before calling merge_dags).
+        import pytest
+
+        from prototype_v3.path_discovery.domain.path_dag import merge_dags
+        from prototype_v3.shared_kernel.domain import InvariantViolation
+
+        state = _state(("vy|p0|b1", 0.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+        # Two DAGs with genuinely different contributing cores.
+        dag_a = build_dag(
+            (_step("R_a", "vy|p1|b1", needs=("vy|p0|b1",)),),
+            state,
+            goal,
+        )
+        dag_b = build_dag(
+            (_step("R_b", "vy|p1|b1", needs=("vy|p0|b1",)),),
+            state,
+            goal,
+        )
+        # Sanity: cores differ.
+        assert dag_a.contributing_rules != dag_b.contributing_rules
+
+        with pytest.raises(InvariantViolation, match="fingerprints differ"):
+            merge_dags(dag_a, dag_b)
+
+    def test_contributing_layer_min_is_max_over_prereqs(self) -> None:
+        # Pin spec §14.A:1015 — `contributing_layer_min` for a rule R equals
+        # `max(layer_of(p) for p in contributing_prereqs)`, NOT min. This is
+        # a regression-pin from post-implementation review (commit a280911
+        # had min, fixed by this commit).
+        #
+        # Construct a fan-in topology:
+        #   R_root produces q_a from initial input g            → layer 0
+        #   R_mid  produces q_b from q_a                        → layer 1
+        #   R_leaf produces q_c from initial input m|b1         → layer 0
+        #   R_goal produces vy|p1|b1 from q_b AND q_c           → fan-in from
+        #                                                          layers {1, 0}
+        # `R_goal.activation.contributing_layer_min` MUST be 1 (max), not 0 (min).
+        steps = (
+            _step("R_root", "qa|p|b1", needs=("g",)),
+            _step("R_mid", "qb|p|b1", needs=("qa|p|b1",)),
+            _step("R_leaf", "qc|p|b1", needs=("m|b1",)),
+            _step("R_goal", "vy|p1|b1", needs=("qb|p|b1", "qc|p|b1")),
+        )
+        initial_state = _state(("g", 10.0), ("m|b1", 2.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+        dag = build_dag(steps, initial_state, goal)
+
+        # All 4 rules are contributing (every produces lies on the goal chain).
+        assert dag.contributing_rules == frozenset(
+            {"R_root", "R_mid", "R_leaf", "R_goal"}
+        )
+        # Sanity: prereq layers
+        assert dag.nodes["R_root"].activation.contributing_layer_min == 0
+        assert dag.nodes["R_leaf"].activation.contributing_layer_min == 0
+        assert dag.nodes["R_mid"].activation.contributing_layer_min == 0  # only R_root, layer 0
+        # The crux: R_goal has prereqs {R_mid (layer 1), R_leaf (layer 0)}.
+        # max → 1; min would have given 0.
+        assert dag.nodes["R_goal"].activation.contributing_layer_min == 1, (
+            "Expected layer_min == 1 (max over prereq layers per §14.A:1015); "
+            "got R_goal.activation.contributing_layer_min = "
+            f"{dag.nodes['R_goal'].activation.contributing_layer_min}. "
+            "Algorithm regressed to min — this is the bug fixed in PR-DAG-1 review."
+        )
+
     def test_path_dag_json_roundtrip(self) -> None:
         # PathDAG.from_json(dag.to_json()) must equal the original DAG.
         # The `dag` field is dataclass-equal when all fields are equal,
