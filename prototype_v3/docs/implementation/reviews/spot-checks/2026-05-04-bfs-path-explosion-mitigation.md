@@ -7,7 +7,111 @@
 
 ---
 
-## §0. Addendum 2026-05-05 — design SUPERSEDED: A′+B → A′-alone
+## §0.B Phase 0 spike result (2026-05-07) — A′ hypothesis VALIDATED
+
+**Decision 0.B sealed 2026-05-07.** Empirical measurement on the current
+8-fixture acceptance set (4 saturating + 4 converging) **overwhelmingly
+validates** the A′-alone collapse-factor hypothesis.
+
+### Methodology
+
+`scripts/spike_collapse_factor.py` ran the existing BFS at `max_paths=2000`
+on each fixture, then computed:
+- `total_paths` = `len(tree.paths)` (today's BFS output)
+- `unique_cores` = `len(set(frozenset(p.dag.contributing_rules) for p in paths))`
+- `collapse_factor = total_paths / unique_cores` (the A′ benefit)
+- `cap_utilization` = `unique_cores / 20_000` (headroom at proposed cap)
+
+### Results — TRULY-SATURATED goals only (ship-blockers, n=5)
+
+| Goal                          | Today (sat) | Cores | Collapse | Cap util at 20k |
+|---|---:|---:|---:|---:|
+| free_fall_simple/alpha        | 2000 SAT    |  **2** | **1000x** | 0.01% |
+| multi_goal_simple/alpha       | 2000 SAT    |  **2** | **1000x** | 0.01% |
+| multi_goal_simple/gamma       | 2000 SAT    | **11** |  **182x** | 0.06% |
+| projectile_45deg/beta         | 2000 SAT    |  **4** |  **500x** | 0.02% |
+| projectile_45deg/gamma        | 2000 SAT    |  **4** |  **500x** | 0.02% |
+
+**Aggregate**:
+- Min collapse factor: **181.8x**
+- Max collapse factor: **1000x**
+- Mean collapse factor: **636.4x**
+- Max `unique_cores` across all saturated goals: **11**
+- Cap utilization at proposed `max_paths=20_000`: **0.055%**
+- Headroom factor: **1818x**
+
+### Bonus — non-saturated goals on saturating fixtures
+
+Some goals on the «saturating» fixtures actually converged in pre-A′ BFS
+(they don't trigger the `paths_saturated` flag):
+
+| Goal | Today | Cores | Collapse |
+|---|---:|---:|---:|
+| multi_goal_simple/beta       | 1163 | 2  | 581.5x |
+| projectile_45deg/alpha       |   16 | 16 |   1.0x |
+| two_body_contact_flat/alpha  |  120 | 1  | 120.0x |
+| two_body_contact_flat/beta   |  622 | 2  | 311.0x |
+
+`projectile_45deg/alpha` shows 1.0x collapse only because it already converges
+at 16 paths — there's no orphan permutation pressure to compress. This is
+not a pivot signal; it just means the goal is small enough that A′ has
+nothing to do.
+
+### Converging fixtures (sanity counterparts, n=4)
+
+All 4 non-saturating fixtures fit comfortably under any reasonable cap:
+
+| Fixture/goal              | Today | Cores | Collapse |
+|---|---:|---:|---:|
+| inclined_smooth/alpha      |   8 | 1 |   8.0x |
+| inclined_rough_up/alpha    |  62 | 3 |  20.7x |
+| multi_segment_friction/alpha |   2 | 2 |   1.0x |
+| encounter_simple/alpha     |   0 | 0 |    n/a (DRAFT, fallback) |
+
+### Verdict — Decision 0.B
+
+**[PASS]** — `collapse_factor > 10x` ON ALL truly-saturated goals (minimum
+observed: 181.8x; mean: 636.4x). A′-alone is empirically validated for the
+current fixture set with **overwhelming margin** (1818x headroom at
+proposed `cap=20_000`).
+
+**Sprint 3 ships as planned**: PR-BFS-1 (A′-alone at-finalization dedup) +
+PR-DAG-1 (Rich DAG model + renderer) with `max_paths=20_000` cloud-first.
+
+The empirical headroom is so large that **even cap=200 would handle the
+worst observed case** (11 cores). The 20_000 default exists to absorb
+future fixture growth without revisiting cap policy per addition.
+
+### Caveats
+
+The result is empirically strong for the current fixture set but carries
+known limitations:
+
+1. **n=8 fixtures, 5 truly-saturated goals**. Statistically thin sample.
+2. **Collapse factor is exercise-structure-dependent**. More givens reduce
+   orphan space (lower collapse); more goals × bodies × regime tags expand
+   the rule library (higher collapse). The current fixture mix is
+   intermediate-complexity.
+3. **Future fixtures may land elsewhere on the spectrum**. The 1818x headroom
+   buys substantial future-proofing but is not a guarantee.
+4. **Decision criterion is current ship-blockers**, not the general
+   problem. Higher cap, Stage 2 (B) reintroduction, or library audit
+   (Option C) remain available v3.x options if a future fixture exceeds
+   `cap=20_000` unique cores.
+
+### Cross-references
+
+- Spike script: `scripts/spike_collapse_factor.py` (throwaway — run once,
+  delete after the spot-check is sealed)
+- Machine-readable results: `scripts/spike_collapse_factor_results.json`
+- Spec: `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §3
+  Decision 0.B (the methodology this spike implements)
+- Cross-cuts: PR-A6 ✅ shipped 2026-05-07 was the prerequisite (correct
+  physics in inclined-plane fixtures); validated.
+
+---
+
+## §0.A Addendum 2026-05-05 — design SUPERSEDED: A′+B → A′-alone
 
 > **READ THIS FIRST.** The original recommendation below (Option A′+B layered fallback,
 > §4–§8) was **superseded** during planning of the unified implementation plan

@@ -138,12 +138,14 @@ group). Shipping in the same sprint avoids a refactor pass between them.
 
 Five decisions must be sealed before any code lands. Each gets a spot-check note.
 
-**Status as of 2026-05-06**: Decisions 0.A and 0.D sealed:
+**Status as of 2026-05-07**: Decisions 0.A, 0.B, and 0.D sealed:
 - 0.A — slope-frame convention (Option A; full audit in spot-check §6.A)
+- 0.B — Phase 0 collapse-factor spike (validated; 181.8x min, 1818x headroom)
 - 0.D — generic CorrectionStore deletion (Option b; full caller audit in spot-check §6)
 
-Decisions 0.B, 0.C, 0.E pending (0.C is recorded NO-for-v3.0; 0.B gated on PR-A6;
-0.E is timing-flexible).
+Decisions 0.C and 0.E pending (0.C is recorded NO-for-v3.0; 0.E is
+timing-flexible). Sprint 0 design phase is **effectively complete** — only
+0.E (model ablation) can run in parallel with Sprint 2/3 work.
 
 ### Decision 0.A — Slope-frame sign convention (closes 1.7 design phase) — **SEALED 2026-05-06**
 
@@ -160,7 +162,18 @@ finalized in spot-check §5.
 
 **Status**: ✅ unblocks Sprint 1 PR-A6 + Phase 0 spike + Decision 0.E ablation prerequisites.
 
-### Decision 0.B — Phase 0 BFS diagnostic spike (confirms A′ collapse-factor hypothesis)
+### Decision 0.B — Phase 0 BFS diagnostic spike — ✅ **SEALED 2026-05-07**
+
+**Result**: empirical measurement on the 8-fixture acceptance set **overwhelmingly
+validates** the A′-alone hypothesis. Min collapse factor (across 5 truly-saturated
+goals): **181.8x**. Max `unique_cores` observed: **11** (vs proposed cap=20_000 → 0.055%
+utilization → **1818x headroom**). Sprint 3 ships as planned.
+
+Full spike output appended to `reviews/spot-checks/2026-05-04-bfs-path-explosion-mitigation.md`
+§0.B. Throwaway script lives at `scripts/spike_collapse_factor.py` (delete after this
+spot-check is reviewed).
+
+#### Original methodology spec (preserved for audit trail) — confirms A′ collapse-factor hypothesis
 
 **Required artifact**: spike output appended to
 `reviews/spot-checks/2026-05-04-bfs-path-explosion-mitigation.md` as a Phase 0 amendment
