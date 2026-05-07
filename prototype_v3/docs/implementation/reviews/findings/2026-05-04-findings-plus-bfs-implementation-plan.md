@@ -547,6 +547,20 @@ for goal in exercise.goals:
 is correct (the fixture genuinely has an unreachable goal) and add a `plan-deviations.md` entry
 explaining the change.
 
+**Blocker reporting strategy**: union of **root blockers** (recursive backward chain) — render
+strings of the givens that are missing AND cannot be derived from any rule chain. Pseudocode:
+`_find_root_blockers(target, rules, post_closure_known)` recurses on producer rules' needs;
+returns target's render string only if `target ∉ known` AND no producer's needs are all
+satisfiable. Strategy A from §4.A of design analysis (chosen over min-set / per-rule alternatives
+because it preserves the existing `tuple[str, ...]` API contract AND surfaces **root cause** —
+what the teacher needs to add — rather than proximate cause).
+
+**UI surface deferred**: today the CLI already prints `blocking_fields` (per
+`interfaces/cli/generate_path_trees.py:103-104`) but the **Streamlit teacher tab does NOT
+surface them**. PR-B1 wires the diagnostic logic; the Streamlit surface (Diagnostics panel
+showing `blocking_fields` + `warning_codes` + `issues` from `PreconditionReport`) is
+**owned by PR-C1 of Sprint 4** — see §7 PR-C1 entry below.
+
 ### Phase 0 BFS diagnostic spike (Decision 0.B execution)
 
 **Pre-requisites**: PR-A6 (correct physics).
@@ -686,10 +700,11 @@ is dropped, (c) two incomparable routes both retained.
 
 Three independent PRs; can ship in parallel.
 
-### PR-C1 — Streamlit + adapter hardening (2.6 + 2.7 + 2.8 + 8.4)
+### PR-C1 — Streamlit + adapter hardening (2.6 + 2.7 + 2.8 + 8.4 + PR-B1 UI surface)
 
 **Files**: `interfaces/streamlit/app.py`, `interfaces/streamlit/_render_dag.py`,
-`interfaces/streamlit/_render_llm.py`, `llm_core/anthropic_adapter.py`.
+`interfaces/streamlit/_render_llm.py`, `interfaces/streamlit/_render_teacher.py`,
+`llm_core/anthropic_adapter.py`.
 
 **Changes**:
 1. `app.py:41-44` — split `@st.cache_resource` into:
@@ -704,9 +719,21 @@ Three independent PRs; can ship in parallel.
    `st.warning` for debugging instead of silent degradation.
 5. `anthropic_adapter.py:208-216` — add `assert len(system_msgs) <= 1` (or raise `ValueError`)
    to prevent mixed-shape `system_blocks` accumulator.
+6. **NEW: `_render_teacher.py` — Diagnostics panel** (carried over from PR-B1 — Sprint 2 wired
+   the logic, Sprint 4 surfaces it in the UI). Add a collapsible «📋 Diagnostics» section above
+   the goal selector when `outcome_code != "ready"`:
+   - `blocking_fields[goal_id]` per goal (root blockers from PR-B1's reachability walk)
+   - `warning_codes` (e.g. `collision_out_of_scope_v3`)
+   - `issues` (Stage 1/2 ingestion issues) — already-shipped DTO fields surfaced for the
+     first time in the teacher tab
+   - Format: per-goal collapsible, each blocker as a code-styled list item, link/anchor to the
+     corresponding goal panel below. UX cue: «Add the following to the exercise statement so
+     the goal becomes reachable: \<list\>».
+   - Shows nothing when `outcome_code == "ready"` (no diagnostic noise on healthy exercises).
 
 **Risk**: medium. Test under live Streamlit before merge; verify no regression on the existing
-single-teacher flow.
+single-teacher flow. The Diagnostics panel surfaces existing DTO fields; risk is purely UI
+(layout, formatting), no logic change.
 
 ### PR-C2 — Dead code + cosmetic + spec drift (2.4 + 2.5 + 3.4 + 3.5 + 8.5)
 
@@ -813,7 +840,7 @@ container wires the correct model.
 |---|---|---|---|
 | 1.1 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
 | 1.2 | PR-A1 | 1 | ✅ **shipped 2026-05-06 (`7c69e8a`)** |
-| 1.3 | PR-B1 | 2 | ✅ |
+| 1.3 | PR-B1 | 2 | ✅ **shipped 2026-05-07** |
 | 1.4 | PR-A2 | 1 | ✅ **shipped 2026-05-07** |
 | 1.5 | PR-A2 | 1 | ✅ **shipped 2026-05-07** |
 | 1.6 | PR-A3 | 1 | ✅ **shipped 2026-05-06 (`a011e7c`)** |

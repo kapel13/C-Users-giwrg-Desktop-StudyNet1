@@ -1171,3 +1171,56 @@ Plus 3 NEW non-degenerate tests pinning the corrected convention:
 **Net diff**: −20 LOC production (deleted 2 helpers + the trap), +18 LOC docstring expansion, +1 net test (replaced one with a more correct one).
 
 **Spec sanction**: explicit — ARCHITECTURE.md:597-601 explicitly mandated the deletion («not kept as no-ops»). PR-A2 brings the code into compliance with the spec it was already supposed to follow.
+
+## PR-B1 — Stage 3 reachability wiring (closes finding 1.3)
+
+**Spec source**: `findings/2026-05-04-post-implementation-review.md` §1.3 + unified implementation plan §5 (Sprint 2 PR-B1) + the original `plan-deviations.md` PR-05 entry («Stage 3 stub — wiring delegated to PR-12, not honoured»). PR-B1 closes the residual debt 14 commits stale.
+
+**Defect closed (1.3)**: `check_solve_preconditions` (Stage 3 of the ingestion pipeline) was a stub that hard-coded every goal to `"ready"` regardless of whether the goal quantity was actually derivable from the rule library. The framework around the stub (per-goal outcome dict, blocking_fields, aggregate `ok` flag) was production-ready since PR-05 — only the reachability walk itself was missing.
+
+**Why latent until PR-B1**: the eight v3.0 acceptance fixtures all have reachable goals (the rule-library + Stage-3-stubbed-ready combination produced the expected outcome), and the `_DRAFT_FIXTURES` set marks the one DRAFT fixture (`encounter_simple`) explicitly as expected-fallback. So Stage 3 «working correctly» wasn't visibly broken in the test suite; it just wasn't actually checking.
+
+**Fix**:
+
+1. **Reachability oracle** — `_walk_reachable_closure(initial, rules)`: fixed-point closure over the rule library. For each rule, if all `needs ⊆ known`, add `produces` to `known`. Iterate until nothing new is added. Returns the maximal set of derivable quantities. O(|rules|² × max_chain_depth) worst case; <1 ms per goal in practice.
+
+2. **Root-blocker reporting** — `_find_root_blockers(target, producers_by_target, known)`: **iterative** backward BFS over need-graph + forward derivability closure + leaf collection. Implements **Strategy A — root-cause backward chain** from PR-B1 design analysis. Three passes:
+   - Pass 1: backward BFS from `target` over the need-graph; collect all transitively-needed quantities into `visited`.
+   - Pass 2: forward fixed-point closure of `derivable[q]` within `visited` — `q` is derivable iff `q ∈ known` OR some producer has all needs derivable.
+   - Pass 3: leaf root blockers are quantities that are unmet, not derivable, AND have no producer rule. Surfaces these as render strings.
+   - Pre-indexed `producers_by_target: dict[QuantityRef, list]` built once per exercise; reused across all goals.
+   - **Critical optimization vs an initial recursive draft**: the recursive variant explored the same (unmet) subtree once per sibling branch (immutable-frozenset visited does not propagate sideways), producing exponential blowup that took 42+ min CPU on the physics test suite before being killed. The iterative variant runs in <1 ms per goal even for the saturating fixtures (sub-millisecond cost dominates by `producers_by_target` indexing + small `visited` set ≤ |rules|).
+
+3. **Per-goal walk semantics** — each `GoalSpec` may carry `extra_known` (parameter-variation sub-questions). The walk runs per-goal with `known = base_known ∪ goal.extra_known`, so a goal not reachable from `exercise.known` alone may become reachable once its `extra_known` is layered in. Honored by per-goal closure invocation rather than exercise-level union.
+
+4. **Defensive failure modes** — `preload_constants(exercise)` and `all_rules_for_exercise_resolved(exercise)` are wrapped in try/except. Synthetic / under-specified exercises (e.g. unit-test fixtures missing `g`) that crash the regime preloader's expression evaluator now degrade gracefully: skip implied givens, fall back to explicit-only reachability. Malformed `goal.quantity` strings (Stage 2 should have caught) yield `"fallback"` with a parse-error blocker rather than crashing.
+
+5. **Lazy imports** — `all_rules_for_exercise_resolved` and `preload_constants` are imported inside the function body, not at module top. Required to avoid a circular import: `skill_rules.py` imports from `parsed_exercise.py` (this module), and `givens_preloader.py` does too transitively. Top-level inverse imports would cycle. Matches existing project pattern (the same module's `all_rules_for_exercise_resolved` already lazy-imports `regime_rule_registry`).
+
+**Tests** (1691 → 1698 expected):
+
+- New test file `tests/physics/domain/test_stage3_reachability.py` with 7 tests:
+  - `TestReachableGoal::test_reachable_goal_marked_ready` — green path, all givens present, goal `vy|impact_1|b1` derivable via kinematic chain.
+  - `TestUnreachableGoal::test_unreachable_goal_marked_fallback_with_blockers` — missing `g`, goal not derivable, fallback with non-empty blockers.
+  - `TestPerGoalGranularity::test_mixed_goals_have_per_goal_outcome` — 2 goals, one reachable one phantom, per-goal outcomes verified.
+  - `TestExtraKnownPromotion::test_extra_known_promotes_unreachable_goal_to_ready` — pins per-goal walk semantic via `extra_known` layering.
+  - `TestGoalAlreadyKnown::test_zero_blockers_when_goal_already_in_known` — degenerate trivial case.
+  - `TestDefensiveParse::test_unparseable_goal_quantity_yields_fallback` — malformed input via `model_construct` bypass.
+  - `TestRootBlockerBackwardChain::test_blockers_are_root_causes_not_proximate` — pins root-cause reporting semantic.
+
+**Test changes** (existing tests):
+
+- `tests/architecture/test_validate_fixtures.py` (via `scripts/validate_fixtures.py`) — added `_STAGE3_FALLBACK_ALLOWED = frozenset({"encounter_simple"})` allowlist for fixtures whose Stage 3 reachability is intentionally a fallback (DRAFT). The validator now actually runs the reachability walk; encounter_simple's goal is unreachable per current rule library and that is expected.
+- `tests/physics/test_ingest_statement.py::TestStage3OutcomeWiring::test_collision_extraction_yields_needs_review` — switched fixture from `encounter_simple` (whose post-PR-B1 reachability is fallback, masking the collision warning we want to test) to `encounter_simple` + extra_known injection of the goal target. With the goal artificially «known», Stage 3 reports «ready», so the only Stage 3 effect is the collision warning → outcome remains `needs_review`. Test purpose unchanged: collision interaction triggers `collision_out_of_scope_v3` warning.
+
+**Acceptance impact**:
+
+- All 8 acceptance fixtures continue to have their goals classified as `"ready"` (no flips) per the PR's pre-merge run.
+- `encounter_simple` (already DRAFT) is the sole fixture whose goal is `"fallback"` post-PR-B1; explicitly allowlisted in the offline validator.
+- Path tree counts unchanged (Stage 3 doesn't drive BFS execution; it only annotates the outcome).
+
+**UI surface deferred**: today the CLI prints `blocking_fields` (`interfaces/cli/generate_path_trees.py:103-104`) but the **Streamlit teacher tab does NOT surface them**. PR-B1 wires the diagnostic logic; the Streamlit Diagnostics panel (showing `blocking_fields` + `warning_codes` + `issues` from `PreconditionReport`) is owned by **PR-C1 of Sprint 4** — see unified plan §7 PR-C1 entry.
+
+**Sprint 2 status**: ✅ complete — PR-B1 + Phase 0 BFS spike both done. Ready for Sprint 3 (PR-BFS-1 + PR-DAG-1).
+
+**Spec sanction**: explicit — `plan-deviations.md` PR-05 entry «Stage 3 per-goal reachability is a stub» promised PR-12 wiring; PR-12 didn't deliver; PR-B1 finally does it 14 commits stale per the post-implementation review's scheduling.

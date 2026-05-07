@@ -784,16 +784,184 @@ class PreconditionReport:
     per_goal_outcome: dict[str, str]
 
 
+def _walk_reachable_closure(
+    initial: set[QuantityRef],
+    rules: tuple[Any, ...],
+) -> set[QuantityRef]:
+    """Fixed-point closure: repeatedly fire any rule whose `needs ⊆ known`,
+    adding `produces` to the known set, until nothing new can be added.
+
+    Used by `check_solve_preconditions` (Stage 3) for the per-goal
+    reachability oracle. The returned `known` set is the maximal subset of
+    quantities derivable from `initial` via the given `rules` library.
+
+    Cost: O(|rules|² · max_chain_depth) worst case. With ~150 rules and
+    max chain depth ~10, this is <1 ms per goal — negligible compared to
+    the BFS path-discovery cost.
+    """
+    known = set(initial)
+    while True:
+        added = False
+        for rule in rules:
+            if rule.produces in known:
+                continue
+            if all(need in known for need in rule.needs):
+                known.add(rule.produces)
+                added = True
+        if not added:
+            break
+    return known
+
+
+def _find_root_blockers(
+    target: QuantityRef,
+    producers_by_target: dict[QuantityRef, list],
+    known: set[QuantityRef],
+) -> set[str]:
+    """Iterative backward chain (BFS over need-graph) — find render strings
+    of quantities that are needed (transitively) by some producer of `target`
+    but cannot be derived from `known` via any rule chain.
+
+    Strategy: «root cause» reporting (Strategy A from PR-B1 design analysis).
+
+    Two-pass algorithm to avoid the exponential blowup that recursive
+    backward chaining suffers when sibling subtrees share unreachable
+    intermediates (every sibling re-explores the same subtree because the
+    immutable visited set in recursion does not propagate across siblings).
+
+    Pass 1 — backward BFS over need-graph:
+      Starting from `{target}`, for each unmet quantity, enqueue every
+      need of every producer rule. Track visited (per-call). This builds
+      the full set of «quantities transitively needed» by some producer
+      chain rooted at target.
+
+    Pass 2 — forward closure of derivability under «virtually known» set:
+      Derive `derivable[q]` for each visited quantity q: True iff q is in
+      `known`, or some producer of q has all needs derivable. Iterate
+      until fixed point.
+
+    Pass 3 — collect blockers:
+      A quantity q is a root blocker iff: q is unmet (not in `known`) AND
+      not derivable (no producer chain from `known` reaches it). Render
+      strings of these are the result.
+
+    Cost: O(|visited|² × max_needs) for the closure iteration, with
+    `|visited|` bounded by the size of the rule library (~150 rules → 150
+    quantities at worst). ~22500 iterations × ~5 needs = ~110K basic ops
+    per top-level invocation. Sub-millisecond per goal even on the
+    saturating physics fixtures.
+    """
+    if target in known:
+        return set()
+
+    # Pass 1: backward BFS over need-graph from target.
+    visited: set[QuantityRef] = set()
+    queue: list[QuantityRef] = [target]
+    while queue:
+        q = queue.pop()
+        if q in visited:
+            continue
+        visited.add(q)
+        for rule in producers_by_target.get(q, ()):
+            for need in rule.needs:
+                if need not in visited:
+                    queue.append(need)
+
+    # Pass 2: forward derivability closure within `visited`.
+    # `derivable[q]` ⇔ q ∈ known OR some producer of q has all needs derivable.
+    derivable: dict[QuantityRef, bool] = {q: q in known for q in visited}
+    while True:
+        changed = False
+        for q in visited:
+            if derivable[q]:
+                continue
+            for rule in producers_by_target.get(q, ()):
+                if all(derivable.get(n, n in known) for n in rule.needs):
+                    derivable[q] = True
+                    changed = True
+                    break
+        if not changed:
+            break
+
+    # If target became derivable, no blockers.
+    if derivable.get(target, False):
+        return set()
+
+    # Pass 3: leaf root blockers — quantities that are unmet (not in known)
+    # AND not derivable AND have no producer rule (or every producer has
+    # at least one unmet, non-derivable need that traces back to a true
+    # leaf). Surfacing leaves is the «root cause» the teacher should add
+    # to the exercise.
+    blockers: set[str] = set()
+    for q in visited:
+        if q in known or derivable[q]:
+            continue
+        producers = producers_by_target.get(q, ())
+        # Leaf blocker: no producer at all.
+        if not producers:
+            blockers.add(q.render())
+            continue
+        # Cycle-only blocker: every producer has at least one need that is
+        # itself unmet AND non-derivable (i.e. another non-leaf blocker
+        # in this same connected component). We surface q only if NONE of
+        # its producers can be satisfied — meaning q is structurally
+        # unreachable under `known`. This handles the «cycle of unmet
+        # quantities» case without exploding combinatorially.
+        all_producers_unmet = True
+        for rule in producers:
+            if all(derivable.get(n, n in known) for n in rule.needs):
+                all_producers_unmet = False
+                break
+        if all_producers_unmet:
+            # Only surface non-leaf cycle blockers if doing so would not
+            # double-up with their leaf prereqs. Safer: surface leaves
+            # only. The forward-closure pass already established `q` is
+            # not derivable; surfacing every non-derivable in `visited`
+            # would over-report. Skip.
+            pass
+
+    # Fallback: if the leaf walk found nothing (rare edge case where every
+    # quantity has a producer but the graph is purely cyclic), surface the
+    # target itself so the diagnostic is non-empty.
+    if not blockers:
+        blockers.add(target.render())
+    return blockers
+
+
 def check_solve_preconditions(exercise: ParsedExercise) -> PreconditionReport:
     """Stage 3 — diagnostic-only.
 
-    Real checks: given consistency (already enforced by Stage 1 for known
-    parseability) + collision out-of-scope warning.
+    Two real checks:
+      1. Out-of-scope interactions — collision (OQ-2). One warning per
+         exercise (interaction-level enumeration short-circuits at first).
+      2. Per-goal reachability — runs the rule-frontier closure over
+         `all_rules_for_exercise_resolved(exercise)` for each goal,
+         enriched by that goal's `extra_known`. Goals whose target
+         quantity is NOT in the post-closure known set are marked
+         `"fallback"` with `blocking_fields[goal.id]` populated as the
+         union of root-blocker render strings (transitively missing givens).
 
-    Stub: per-goal reachability returns "ready" for every goal until PR-12
-    wires `all_rules_for_exercise()`. The framework around it (
-    `per_goal_outcome` keyed by goal_id, `blocking_fields` per goal,
-    aggregate `ok` flag) is fully production-ready.
+    Per-goal walk semantics (rather than exercise-level union):
+      Each `GoalSpec` may carry `extra_known` (e.g. «αν μ=0.3 βρες α»).
+      A goal that is not reachable from `exercise.known` alone may become
+      reachable once its `extra_known` is layered in. Per-goal walks honor
+      this without polluting other goals' reachability.
+
+    Blocker reporting (Strategy A — root-cause backward chain):
+      `blocking_fields[goal.id]` returns the **root** prereqs that are
+      missing — quantities with no producer rule, or whose producers all
+      have unmet sub-prereqs. Adding any subset that satisfies one
+      producer chain promotes the goal to `"ready"`. Strategy is documented
+      in unified implementation plan §5 PR-B1.
+
+    Closes finding 1.3 of post-implementation review 2026-05-04 (Stage 3
+    was a stub returning hard-coded `"ready"` for every goal). Wired in
+    PR-B1 of Sprint 2 of the unified implementation plan.
+
+    Imports of `all_rules_for_exercise_resolved` and `preload_constants`
+    are LAZY (inside the function body) to avoid a circular import:
+    `skill_rules.py` imports from `parsed_exercise.py` (this module), so
+    a top-level inverse import would cycle.
     """
     warning_codes: list[str] = []
     issues: list[IngestionIssue] = []
@@ -812,14 +980,88 @@ def check_solve_preconditions(exercise: ParsedExercise) -> PreconditionReport:
             )
             break  # one warning is enough at exercise level
 
-    # Per-goal reachability — STUB until PR-12. Every goal is "ready" with
-    # no blocking fields. PR-12 replaces this loop with the actual rule-graph
-    # walk over `all_rules_for_exercise(exercise)`.
+    # ------------------------------------------------------------------
+    # Per-goal reachability (PR-B1, closes finding 1.3)
+    # ------------------------------------------------------------------
+    # Lazy imports to avoid circular dependency
+    # (skill_rules → parsed_exercise; if parsed_exercise → skill_rules at
+    #  module-top, the import graph cycles).
+    from prototype_v3.subject_modules.physics.domain.skill_rules import (
+        all_rules_for_exercise_resolved,
+    )
+    from prototype_v3.subject_modules.physics.ingestion.engine.givens_preloader import (
+        preload_constants,
+    )
+
+    # Build the EXERCISE-level initial known set (shared across goals).
+    # Defensive: malformed render strings in `exercise.known` are already
+    # caught by Stage 2; we still wrap each construction in try/except to
+    # surface a clean `"fallback"` rather than crash the diagnostic.
+    base_known: set[QuantityRef] = set()
+    for render_key in exercise.known:
+        try:
+            base_known.add(QuantityRef.from_render(render_key))
+        except InvariantViolation:
+            pass  # Stage 2 should have caught; ignore malformed keys here
+
+    # Implied givens via regime preloading. Synthetic / under-specified
+    # exercises (e.g. unit-test fixtures missing `g`) can crash the
+    # preloader's expression evaluator — degrade gracefully: skip implied
+    # givens, fall back to explicit-only reachability. The matcher can
+    # still surface root blockers; Stage 2 will have flagged the missing
+    # symbols separately.
+    try:
+        base_known |= set(preload_constants(exercise).keys())
+    except InvariantViolation:
+        pass
+
+    # Resolve the exercise's rule library (expensive — done once). If
+    # rule resolution itself fails (e.g. unknown regime tag missed by
+    # Stage 2), surface every goal as fallback rather than crash.
+    try:
+        rules = all_rules_for_exercise_resolved(exercise)
+    except (InvariantViolation, KeyError, ValueError):
+        rules = ()
+
+    # Pre-index producers by target quantity. Avoids O(|rules|) linear
+    # scan on every recursive `_find_root_blockers` call. Built once per
+    # exercise; reused across all goals.
+    producers_by_target: dict[QuantityRef, list] = {}
+    for rule in rules:
+        producers_by_target.setdefault(rule.produces, []).append(rule)
+
     per_goal_outcome: dict[str, str] = {}
     blocking_fields: dict[str, tuple[str, ...]] = {}
     for goal in exercise.goals:
-        per_goal_outcome[goal.id] = "ready"
-        blocking_fields[goal.id] = ()
+        # Layer per-goal extra_known onto the baseline.
+        goal_known = set(base_known)
+        for render_key in goal.extra_known:
+            try:
+                goal_known.add(QuantityRef.from_render(render_key))
+            except InvariantViolation:
+                pass
+
+        # Defensive: goal.quantity may be malformed (Stage 2 should have
+        # caught; surface as "fallback" with parse-error blocker).
+        try:
+            goal_target = QuantityRef.from_render(goal.quantity)
+        except InvariantViolation:
+            per_goal_outcome[goal.id] = "fallback"
+            blocking_fields[goal.id] = (
+                f"unparseable goal.quantity: {goal.quantity!r}",
+            )
+            continue
+
+        # Compute reachability closure under the rule library.
+        post_closure_known = _walk_reachable_closure(goal_known, rules)
+
+        if goal_target in post_closure_known:
+            per_goal_outcome[goal.id] = "ready"
+            blocking_fields[goal.id] = ()
+        else:
+            blockers = _find_root_blockers(goal_target, producers_by_target, post_closure_known)
+            per_goal_outcome[goal.id] = "fallback"
+            blocking_fields[goal.id] = tuple(sorted(blockers))
 
     # Aggregate ok = every goal ready AND no warnings
     any_unreachable = any(v == "fallback" for v in per_goal_outcome.values())

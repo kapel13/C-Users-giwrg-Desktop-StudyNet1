@@ -22,6 +22,14 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FIXTURES_DIR = _REPO_ROOT / "prototype_v3" / "tests" / "fixtures" / "acceptance"
 
+# Fixtures whose Stage 3 reachability is intentionally a fallback (DRAFT
+# fixtures, encounter scenarios deferred to v3.x, etc.). Per
+# `tests/physics/test_acceptance.py::_DRAFT_FIXTURES` and PR-B1 of unified
+# implementation plan (Stage 3 reachability wiring, closes finding 1.3) —
+# the validator now actually runs the reachability walk, so these
+# legitimate-fallback fixtures must be excluded from Stage 3 enforcement.
+_STAGE3_FALLBACK_ALLOWED: frozenset[str] = frozenset({"encounter_simple"})
+
 sys.path.insert(0, str(_REPO_ROOT))
 
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (  # noqa: E402
@@ -51,10 +59,14 @@ def validate_one(fixture_path: Path) -> list[str]:
 
     # Stage 3: solve preconditions per goal
     report = check_solve_preconditions(parsed)
-    for goal_id, outcome in report.per_goal_outcome.items():
-        if outcome == "fallback":
-            blocked = report.blocking_fields.get(goal_id, ())
-            errors.append(f"{name}: Stage 3: goal {goal_id!r} unreachable (blocking_fields={list(blocked)})")
+    if name not in _STAGE3_FALLBACK_ALLOWED:
+        for goal_id, outcome in report.per_goal_outcome.items():
+            if outcome == "fallback":
+                blocked = report.blocking_fields.get(goal_id, ())
+                errors.append(
+                    f"{name}: Stage 3: goal {goal_id!r} unreachable "
+                    f"(blocking_fields={list(blocked)})"
+                )
 
     # Stage 4: expected_paths.json keys cover every goal
     expected_path = fixture_path.with_name(f"{name}.expected_paths.json")

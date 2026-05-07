@@ -528,6 +528,20 @@ class TestStage3OutcomeWiring:
     def test_collision_extraction_yields_needs_review(self, tmp_path: Path) -> None:
         # Build an extraction with a collision interaction. Stage 3 emits
         # `collision_out_of_scope_v3` warning → outcome=needs_review.
+        #
+        # PR-B1 (closes finding 1.3) wired Stage 3 reachability — for
+        # `encounter_simple` the goal `dt|drop_0|meet_1|b1` is unreachable
+        # via the current rule library. Without intervention the outcome
+        # would become `fallback` (unreachability dominates warnings per
+        # `_classify_outcome` order), masking the «collision warning»
+        # contract this test checks.
+        #
+        # Fix: change the fixture to (collision interaction) by mutating
+        # in place AND inject the goal target as `extra_known` so Stage 3
+        # reachability says «goal already in known set, ready». This
+        # keeps the test's invariant (collision → warning → needs_review)
+        # without depending on rule-library completeness for encounter
+        # solving (which is v3.x scope per `_DRAFT_FIXTURES`).
         ex = _load_fixture("encounter_simple")
         with_collision = ex.model_dump()
         with_collision["interactions"] = [
@@ -538,6 +552,11 @@ class TestStage3OutcomeWiring:
                 "shared_time_from": {},
             }
         ]
+        # Add goal target to the goal's extra_known so Stage 3 reachability
+        # treats it as already known (avoid the encounter_simple draft
+        # fallback masking the collision warning we want to test).
+        for goal_dict in with_collision["goals"]:
+            goal_dict["extra_known"] = {**goal_dict.get("extra_known", {}), goal_dict["quantity"]: 0.0}
         ex_collision = ParsedExercise.model_validate(with_collision)
         stub = RetryingStubLLMAdapter([_cot(), ex_collision])
         result = ingest_statement(
