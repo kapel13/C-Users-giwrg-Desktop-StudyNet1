@@ -154,14 +154,15 @@ class TestRoundTrip:
         tree = PathTree(paths=(path_with_dag,))
         blob = dump_path_trees(exercise_id="ex_dag", path_trees={"alpha": tree})
 
-        # Wire-level: per-path `dag` block is present with all five v3 fields.
+        # Wire-level: per-path `dag` block is present with the v4 fields
+        # (PR-DAG-1: `rules` + `dependencies` replaced by `nodes` + `consumes_from`).
         path_blob = blob["path_trees"]["alpha"]["paths"][0]
         assert "dag" in path_blob
         dag_blob = path_blob["dag"]
         assert set(dag_blob.keys()) == {
-            "rules",
+            "nodes",
             "contributing_rules",
-            "dependencies",
+            "consumes_from",
             "explicit_inputs",
             "implied_inputs",
         }
@@ -343,12 +344,13 @@ class TestForwardCompat:
 # Schema v3 — explicit_inputs + implied_inputs (PR-13e)
 # ----------------------------------------------------------------------
 class TestSchemaV3:
-    def test_dump_emits_v3_schema_version(self) -> None:
+    def test_dump_emits_current_schema_version(self) -> None:
+        # PR-DAG-1: bumped 3 → 4 (rich nodes + consumes_from per-edge labels).
         from prototype_v3.path_discovery.domain import CURRENT_SCHEMA_VERSION
 
-        assert CURRENT_SCHEMA_VERSION == 3
+        assert CURRENT_SCHEMA_VERSION == 4
         blob = dump_path_trees(exercise_id="ex", path_trees={})
-        assert blob["schema_version"] == 3
+        assert blob["schema_version"] == 4
 
     def test_dag_dump_includes_explicit_and_implied_inputs(self) -> None:
         # Build a Path with a DAG carrying both explicit and implied inputs.

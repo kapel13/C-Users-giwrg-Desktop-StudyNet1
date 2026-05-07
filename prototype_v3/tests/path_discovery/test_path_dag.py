@@ -18,7 +18,12 @@ Patterns tested:
 
 from __future__ import annotations
 
-from prototype_v3.path_discovery.domain.path_dag import PathDAG, build_dag
+from prototype_v3.path_discovery.domain.path_dag import (
+    ActivationContext,
+    PathDAG,
+    RuleNode,
+    build_dag,
+)
 from prototype_v3.path_discovery.domain.path_step import PathStep
 from prototype_v3.shared_kernel.domain import QuantityRef, SolverState
 
@@ -42,36 +47,67 @@ def _step(variant_id: str, produced: str, needs: tuple[str, ...] = (), value: fl
     )
 
 
+def _empty_activation() -> ActivationContext:
+    return ActivationContext(
+        contributing_prereqs=frozenset(),
+        orphan_prereqs=frozenset(),
+        explicit_inputs_needed=frozenset(),
+        implied_inputs_needed=frozenset(),
+        contributing_layer_min=0,
+    )
+
+
+def _stub_node(rule_id: str, *, role: str = "contributing") -> RuleNode:
+    """Skeleton RuleNode for shape-only tests (no semantics asserted)."""
+    return RuleNode(
+        rule_id=rule_id,
+        family="",
+        formula_text="",
+        role="contributing" if role == "contributing" else "orphan",
+        produces=f"q_{rule_id}|p|b1",
+        consumes=(),
+        activation=_empty_activation(),
+        alternative_activations=(),
+        feeds_into=frozenset(),
+    )
+
+
 # ======================================================================
 # PathDAG dataclass — frozen, fields, derived properties
 # ======================================================================
 class TestPathDAGDataclass:
     def test_default_empty(self) -> None:
-        dag = PathDAG(
-            rules=frozenset(),
-            contributing_rules=frozenset(),
-            dependencies={},
-            explicit_inputs=frozenset(),
-            implied_inputs=frozenset(),
-        )
+        # Default-constructed PathDAG has no nodes; all derived properties
+        # report 0 / empty. The default_factory fields make the no-arg
+        # constructor valid.
+        dag = PathDAG()
         assert dag.depth == 0
         assert dag.contributing_count == 0
         assert dag.orphan_count == 0
         assert dag.orphan_rules == frozenset()
         assert dag.initial_inputs == frozenset()  # derived property
+        # Backward-compat properties: rules/dependencies derive from nodes.
+        assert dag.rules == frozenset()
+        assert dag.dependencies == {}
 
     def test_orphan_separation(self) -> None:
+        # Three rules in `nodes`, two in `contributing_rules` → 1 orphan.
+        # Derived properties (depth, contributing_count, orphan_count,
+        # orphan_rules) work off the new shape.
         dag = PathDAG(
-            rules=frozenset({"A", "B", "C"}),
+            nodes={
+                "A": _stub_node("A"),
+                "B": _stub_node("B"),
+                "C": _stub_node("C", role="orphan"),
+            },
             contributing_rules=frozenset({"A", "B"}),
-            dependencies={},
-            explicit_inputs=frozenset(),
-            implied_inputs=frozenset(),
         )
         assert dag.depth == 3
         assert dag.contributing_count == 2
         assert dag.orphan_count == 1
         assert dag.orphan_rules == frozenset({"C"})
+        # Backward-compat: `rules` matches `nodes.keys()`.
+        assert dag.rules == frozenset({"A", "B", "C"})
 
 
 # ======================================================================
@@ -324,3 +360,212 @@ class TestPathFromSteps:
 
         path = Path(steps=(_step("R1", "x|p0|b1"),))
         assert path.dag is None
+
+
+# ======================================================================
+# PR-DAG-1 — Rich DAG model (RuleNode + ActivationContext + merge_dags)
+# ======================================================================
+class TestRichDAGModel:
+    """Pins the Sprint 3 PR-DAG-1 binding spec (§14 of unified plan).
+
+    Coverage:
+      - `RuleNode.role` classification (contributing vs orphan)
+      - `RuleNode.all_routes` disjunction iteration
+      - `_dedupe_routes` keeps only pairwise-incomparable routes
+      - `merge_dags` preserves contributing core, unions orphans, accumulates
+        alternative ActivationContext routes
+      - `consumes_from` carries quantity-level edge labels
+      - Backward-compat `rules` / `dependencies` properties
+      - JSON round-trip via path_tree_io
+    """
+
+    def test_rulenode_role_contributing_vs_orphan(self) -> None:
+        # R1 produces wy (orphan — nothing consumes it). R2 produces the goal.
+        steps = (
+            _step("R1", "wy|p0|p1|b1", needs=("m|b1", "g")),
+            _step("R2", "vy|p1|b1", needs=("vy|p0|b1",)),
+        )
+        initial_state = _state(("m|b1", 2.0), ("g", 10.0), ("vy|p0|b1", 0.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+
+        dag = build_dag(steps, initial_state, goal)
+
+        assert dag.nodes["R1"].role == "orphan"
+        assert dag.nodes["R2"].role == "contributing"
+        # Orphan rules separated by role match orphan_rules property.
+        assert dag.orphan_rules == frozenset({"R1"})
+
+    def test_activation_context_disjunction_evaluation(self) -> None:
+        # Hand-craft a RuleNode with 2 alternative routes; verify all_routes
+        # returns the canonical + alternatives concatenated. Disjunction is
+        # the *interpretation* of all_routes — any one satisfying its
+        # conjunction activates the rule (matcher contract).
+        route_a = ActivationContext(
+            contributing_prereqs=frozenset({"R_a"}),
+            orphan_prereqs=frozenset(),
+            explicit_inputs_needed=frozenset({"g"}),
+            implied_inputs_needed=frozenset(),
+            contributing_layer_min=0,
+        )
+        route_b = ActivationContext(
+            contributing_prereqs=frozenset({"R_b"}),
+            orphan_prereqs=frozenset(),
+            explicit_inputs_needed=frozenset({"m|b1"}),
+            implied_inputs_needed=frozenset(),
+            contributing_layer_min=0,
+        )
+        node = RuleNode(
+            rule_id="R_target",
+            family="kinematics.uniform",
+            formula_text="x = v·t",
+            role="contributing",
+            produces="x|p1|b1",
+            consumes=("v|p0|b1",),
+            activation=route_a,
+            alternative_activations=(route_b,),
+            feeds_into=frozenset(),
+        )
+        # Disjunction iteration: matcher iterates all_routes.
+        assert node.all_routes == (route_a, route_b)
+        # Pinned binding: alternative_activations is a tuple, not a list.
+        assert isinstance(node.alternative_activations, tuple)
+
+    def test_dedupe_routes_keeps_only_incomparable(self) -> None:
+        # Three routes:
+        #   A: prereqs {r1}
+        #   B: prereqs {r1, r2}      → dominated by A (A is the minimal route)
+        #   C: prereqs {r3}          → disjoint from A and B
+        # _dedupe_routes should keep {A, C} and drop B.
+        from prototype_v3.path_discovery.domain.path_dag import _dedupe_routes
+
+        a = ActivationContext(frozenset({"r1"}), frozenset(), frozenset(), frozenset(), 0)
+        b = ActivationContext(frozenset({"r1", "r2"}), frozenset(), frozenset(), frozenset(), 0)
+        c = ActivationContext(frozenset({"r3"}), frozenset(), frozenset(), frozenset(), 0)
+
+        deduped = _dedupe_routes((a, b, c))
+
+        assert len(deduped) == 2
+        assert a in deduped
+        assert c in deduped
+        assert b not in deduped
+
+    def test_merge_dags_preserves_contributing_core(self) -> None:
+        # Two PathDAGs with same contributing_rules but different orphans.
+        # merge_dags(A, B).contributing_rules must equal A.contributing_rules.
+        from prototype_v3.path_discovery.domain.path_dag import merge_dags
+
+        # DAG A — contributing R1, no orphans.
+        steps_a = (_step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),)
+        state = _state(("vy|p0|b1", 0.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+        dag_a = build_dag(steps_a, state, goal)
+
+        # DAG B — same contributing core (R1) plus a different orphan (R_orphan).
+        steps_b = (
+            _step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),
+            _step("R_orphan", "wy|p0|p1|b1", needs=("vy|p0|b1",)),
+        )
+        dag_b = build_dag(steps_b, state, goal)
+
+        merged = merge_dags(dag_a, dag_b)
+
+        assert merged.contributing_rules == dag_a.contributing_rules
+        assert merged.contributing_rules == frozenset({"R1"})
+
+    def test_merge_dags_unions_orphans(self) -> None:
+        # Two DAGs with same contributing core but different orphan rules.
+        # The merged DAG must contain orphan nodes from BOTH DAGs.
+        from prototype_v3.path_discovery.domain.path_dag import merge_dags
+
+        state = _state(("vy|p0|b1", 0.0), ("m|b1", 2.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+
+        steps_a = (
+            _step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),
+            _step("R_orphan_a", "qa|p0|p1|b1", needs=("m|b1",)),
+        )
+        dag_a = build_dag(steps_a, state, goal)
+
+        steps_b = (
+            _step("R1", "vy|p1|b1", needs=("vy|p0|b1",)),
+            _step("R_orphan_b", "qb|p0|p1|b1", needs=("m|b1",)),
+        )
+        dag_b = build_dag(steps_b, state, goal)
+
+        merged = merge_dags(dag_a, dag_b)
+
+        assert "R1" in merged.nodes
+        assert "R_orphan_a" in merged.nodes
+        assert "R_orphan_b" in merged.nodes
+        assert merged.nodes["R_orphan_a"].role == "orphan"
+        assert merged.nodes["R_orphan_b"].role == "orphan"
+
+    def test_consumes_from_quantity_level_edges(self) -> None:
+        # R1 produces wy. R2 consumes wy → consumes_from[R2]["wy|..."] == "R1".
+        steps = (
+            _step("R1", "wy|p0|p1|b1", needs=("m|b1", "g")),
+            _step("R2", "vy|p1|b1", needs=("wy|p0|p1|b1",)),
+        )
+        initial_state = _state(("m|b1", 2.0), ("g", 10.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+
+        dag = build_dag(steps, initial_state, goal)
+
+        # R2's edge is labeled with the quantity render string.
+        assert dag.consumes_from["R2"]["wy|p0|p1|b1"] == "R1"
+        # R1 has no producer-edges (its needs are all initial inputs).
+        assert dag.consumes_from["R1"] == {}
+        # feeds_into is the inverse: R1 feeds R2.
+        assert dag.nodes["R1"].feeds_into == frozenset({"R2"})
+
+    def test_path_dag_backward_compat_rules_property(self) -> None:
+        # Pre-PR-DAG-1 callers used `dag.rules` (set of variant_ids) and
+        # `dag.dependencies[rid]` (frozenset of producer rule_ids). Both
+        # must continue to work as @property derivations.
+        steps = (
+            _step("R1", "wy|p0|p1|b1", needs=("m|b1",)),
+            _step("R2", "vy|p1|b1", needs=("wy|p0|p1|b1",)),
+        )
+        initial_state = _state(("m|b1", 2.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+        dag = build_dag(steps, initial_state, goal)
+
+        # `rules` returns nodes.keys() as frozenset.
+        assert dag.rules == frozenset({"R1", "R2"})
+        # `dependencies` returns flat producer-rule sets per consumer.
+        assert dag.dependencies["R1"] == frozenset()  # R1 has only initial-input needs
+        assert dag.dependencies["R2"] == frozenset({"R1"})  # R2 consumes wy from R1
+
+    def test_path_dag_json_roundtrip(self) -> None:
+        # PathDAG.from_json(dag.to_json()) must equal the original DAG.
+        # The `dag` field is dataclass-equal when all fields are equal,
+        # so this test pins both the dump and load halves of v4 schema.
+        import json
+
+        from prototype_v3.path_discovery.domain.path import Path
+        from prototype_v3.path_discovery.domain.path_tree import PathTree
+        from prototype_v3.path_discovery.domain.path_tree_io import (
+            dump_path_trees,
+            load_path_trees,
+        )
+
+        # Build a non-trivial DAG via build_dag — exercises every passes 1-6.
+        steps = (
+            _step("R1", "wy|p0|p1|b1", needs=("m|b1", "g")),
+            _step("R2", "vy|p1|b1", needs=("vy|p0|b1", "wy|p0|p1|b1")),
+        )
+        initial_state = _state(("m|b1", 2.0), ("g", 10.0), ("vy|p0|b1", 0.0))
+        goal = QuantityRef.from_render("vy|p1|b1")
+        path = Path.from_steps(steps, initial_state, goal)
+        tree = PathTree(paths=(path,))
+
+        blob = dump_path_trees(exercise_id="rt", path_trees={"alpha": tree})
+        # Round-trip through actual JSON serialization (covers Greek + ints
+        # + nested dicts).
+        json_str = json.dumps(blob, ensure_ascii=False)
+        loaded = load_path_trees(json.loads(json_str))
+
+        assert loaded["alpha"] == tree
+        loaded_dag = loaded["alpha"].paths[0].dag
+        assert loaded_dag is not None
+        assert loaded_dag == path.dag
