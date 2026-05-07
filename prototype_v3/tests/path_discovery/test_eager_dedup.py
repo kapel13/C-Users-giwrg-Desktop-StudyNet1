@@ -48,9 +48,11 @@ class TestDiscoveryConfigShape:
         with pytest.raises(TypeError):
             DiscoveryConfig(max_queue_size=500)  # type: ignore[call-arg]
 
-    def test_default_max_paths_400(self) -> None:
+    def test_default_max_paths(self) -> None:
+        # PR-BFS-1: raised 400 → 20_000 (cap=20_000 single value cloud-first
+        # per §3 sealed plan). Counts unique contributing-cores post-A′.
         cfg = DiscoveryConfig()
-        assert cfg.max_paths == 400
+        assert cfg.max_paths == 20_000
 
     def test_default_max_depth_10(self) -> None:
         cfg = DiscoveryConfig()

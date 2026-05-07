@@ -55,8 +55,10 @@ class TestBuildContainerAnthropic:
         s = BootstrapSettings(llm_api_key="k")
         c = build_container(s)
         assert isinstance(c["discovery_config"], DiscoveryConfig)
-        # Default v3.0 values per ARCH:4239-4242
-        assert c["discovery_config"].max_paths == 400
+        # Default v3.0 values per ARCH §"DiscoveryConfig" (post-PR-BFS-1).
+        # max_paths counts UNIQUE contributing-cores (post-A′); raised
+        # 400 → 20_000 in PR-BFS-1 per §3 sealed plan.
+        assert c["discovery_config"].max_paths == 20_000
         assert c["discovery_config"].max_depth == 10
 
     def test_correction_store_present(self, stub_anthropic: None) -> None:

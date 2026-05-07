@@ -640,11 +640,15 @@ Lives in `discovery_engine.py` (co-located with the BFS, per RQ-12):
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 400              # raised from v2's 80 in PR-13b for multi-body coupling
+    max_paths: int = 20_000           # PR-BFS-1: raised 400 → 20_000 (cap counts UNIQUE
+                                      # contributing-cores post-A′; Phase 0 spike
+                                      # validated 1818× headroom — biggest observed
+                                      # collapse factor was 4833× on projectile_45deg/gamma).
+                                      # History: v2=80, PR-13b=400, PR-BFS-1=20_000.
     max_total_states: int = 1_000_000 # PR-13c: adversarial-input safety cap on visited
 ```
 
-`max_queue_size` was **dropped** in PR-13c (was the lazy-dedup activation threshold). With eager dedup the queue size is naturally bounded; no separate threshold is needed. `max_total_states` is the visited-set safety cap for adversarial inputs and should never trigger in production.
+`max_queue_size` was **dropped** in PR-13c (was the lazy-dedup activation threshold). With eager dedup the queue size is naturally bounded; no separate threshold is needed. `max_total_states` is the visited-set safety cap for adversarial inputs and should never trigger in production — surfaces via `PathTree.states_saturated` (PR-BFS-1).
 
 PR-13d adds **no new config field**: goal-relevance pruning is unconditional (correctness-preserving and pure win on reachable-goal scenarios; on unreachable goals it returns 0 paths faster). Eager dedup followed the same pattern in PR-13c.
 
@@ -688,10 +692,17 @@ class Path:
 class PathTree:
     paths: tuple[Path, ...] = field(default_factory=tuple)
     paths_saturated: bool = False                         # PR-02: True if max_paths hit and BFS queue non-empty
+    unique_cores_count: int = 0                           # ← NEW PR-BFS-1: distinct frozenset(contributing_rules) count == len(paths)
+    total_path_permutations_collapsed: int = 0            # ← NEW PR-BFS-1: telemetry — finalizations merged via merge_dags()
+    states_saturated: bool = False                        # ← NEW PR-BFS-1: surfaces max_total_states cap event (independent of paths_saturated)
     # PR-13c: `dedup_activated` field DROPPED — eager dedup is unconditional now.
 ```
 
-**`paths_saturated` semantics**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit (i.e. there were more candidate paths to explore but the cap stopped enumeration). Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested.
+**`paths_saturated` semantics (post-PR-BFS-1)**: set to `True` when `len(paths) == config.max_paths` AND the BFS queue was non-empty at exit. Post-PR-BFS-1 `len(paths)` counts UNIQUE CONTRIBUTING-CORES (orphan permutations collapse via A′ at-finalization dedup); the cap thus expresses a strategic-diversity ceiling, not a raw enumeration ceiling. Set to `False` when the BFS exited because the queue emptied (complete enumeration up to `max_depth`) or the goal was reached and no further exploration was requested.
+
+**`states_saturated` semantics (PR-BFS-1)**: set to `True` when `len(visited_partial) >= config.max_total_states` triggered the adversarial-input safety break. Independent of `paths_saturated` — can fire even when the goal is not reached (path-explosion bypassed by partial-state cycle).
+
+**`unique_cores_count` semantics (PR-BFS-1)**: distinct `frozenset(contributing_rules)` fingerprint count. Equals `len(paths)` post-A′. Useful for telemetry alongside `total_path_permutations_collapsed` (count of finalizations that merged into an existing core).
 
 `PathStep` propagation rules:
 - `tags`: copied verbatim from `RuleVariant.tags` — no transformation, no filtering. v3.0 always produces `tags=()`. Unconditional so future tagged rules flow through without engine changes.
@@ -4235,17 +4246,18 @@ class BootstrapSettings:
 **`DiscoveryConfig`** — BFS algorithmic params (already resolved in RQ-12, lives in `discovery_engine.py`). Authoritative definition is in the `path_discovery/engines/numerical_bfs/` section above; reproduced here for the bootstrap reader:
 
 ```python
-# Post-PR-13c shape:
+# Post-PR-BFS-1 shape:
 @dataclass(frozen=True)
 class DiscoveryConfig:
     max_depth: int = 10
-    max_paths: int = 400            # raised from 200 in PR-13b for multi-body coupling
+    max_paths: int = 20_000             # PR-BFS-1: cap counts UNIQUE contributing-cores
+                                        # post-A′. History: v2=80, PR-13b=400, PR-BFS-1=20_000.
     max_total_states: int = 1_000_000   # adversarial-input safety cap on visited-set size
 ```
 
 `max_queue_size` was dropped in PR-13c (it was the lazy-dedup activation threshold; eager dedup makes it obsolete).
 
-**`max_paths` calibration note**: 400 is calibrated against the acceptance fixtures (RQ-11) — single-body kinematic problems land at 5-15 paths, single-body inclined-with-energy at 30-60, two-body composite-with-all-strategies at 100-250, and compound multi-segment multi-body at 200-400. The cap covers realistic Greek high-school exercises with headroom for outliers; the `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits it. The number is a default — not a contract. Bumps are local changes to one default.
+**`max_paths` calibration note (post-PR-BFS-1)**: counts UNIQUE CONTRIBUTING-CORES — the orphan-permutation explosion is collapsed via at-finalization A′ dedup (`merge_dags()`), so the cap expresses strategic-diversity, not raw enumeration. Empirical measurements at HEAD: max observed unique_cores across acceptance fixtures is 16 (`projectile_45deg/alpha`); cap=20_000 = 1250× headroom. The biggest collapse factor observed was 4833× on `projectile_45deg/gamma` (28_995 finalizations → 6 cores). The `paths_saturated` flag on `PathTree` surfaces the rare exercise that hits the cap; the new `total_path_permutations_collapsed` and `states_saturated` fields surface telemetry alongside.
 
 `BootstrapSettings` does **not** hold BFS params — `DiscoveryConfig` owns them with sensible defaults. `container.py` constructs a `DiscoveryConfig` with those defaults; override is possible by passing a different config at call site.
 
@@ -4720,7 +4732,7 @@ If we forced linear dependency, the matcher would only have Path 1 in its β-tre
 
 ### Path explosion is bounded per-goal — no combinatorial blowup
 
-Each `path_trees[goal_id]` is bounded by `config.max_paths` (default 200). Total paths across all goals scales **linearly** with `len(goals)`, not exponentially. A 3-sub-question exercise has at most 3 × 200 = 600 paths cumulatively, distributed across 3 independent trees. `paths_saturated` is per-tree (per-goal); a saturated α-tree does not affect the matcher's confidence in β-tree.
+Each `path_trees[goal_id]` is bounded by `config.max_paths` (default 20_000 post-PR-BFS-1, counting unique contributing-cores). Total paths across all goals scales **linearly** with `len(goals)`, not exponentially. A 3-sub-question exercise has at most 3 × 20_000 = 60_000 cores cumulatively, distributed across 3 independent trees — but realistic exercises produce 1–16 cores per goal (Phase 0 baseline at HEAD). `paths_saturated` is per-tree (per-goal); a saturated α-tree does not affect the matcher's confidence in β-tree.
 
 ### When a sub-question introduces a parameter change — `extra_known`
 

@@ -97,15 +97,17 @@ class TestTrivialChain:
 class TestDiamond:
     """Diamond: `a → b1, a → b2, b1 → c, b2 → c` — exhaustive BFS.
 
-    The engine finds ALL pedagogically distinct paths to the goal. With
-    a diamond, that includes both the direct routes (a→b1→c, a→b2→c) AND
-    the routes that compute the second intermediate before reaching the
-    goal (a→b1→a→b2→c with both orderings). This is the «find every valid
-    student-style solution» semantics — a student can legitimately compute
-    b1 first, then b2, then c from either, even though b2 isn't needed.
+    The engine finds ALL pedagogically distinct contributing-cores.
+    Post-PR-BFS-1 (A′ at-finalization dedup): a diamond with 4 raw
+    finalizations collapses to 2 unique cores ({ab1, b1c} and {ab2, b2c});
+    the «via both» routes share a core with their direct counterpart and
+    merge in as orphan-augmented DAGs. The pedagogical semantics
+    («student computed the unused intermediate») is preserved in the
+    merged DAG's `nodes` (orphan rules + alternative ActivationContext
+    routes), NOT in separate `tree.paths` entries.
     """
 
-    def test_diamond_finds_both_direct_paths(self) -> None:
+    def test_diamond_finds_both_direct_cores(self) -> None:
         rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
         rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
         rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
@@ -115,21 +117,28 @@ class TestDiamond:
             goal=_q("c"),
             rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
         )
+        # Both direct cores MUST appear as separate PathTree entries.
         signatures = {p.signature for p in tree.paths}
-        # Both direct routes MUST appear
         assert "a_to_b1 -> b1_to_c" in signatures
         assert "a_to_b2 -> b2_to_c" in signatures
-        # And at least one «via both intermediates» route appears
-        assert any("a_to_b1 -> a_to_b2" in sig for sig in signatures) or any(
-            "a_to_b2 -> a_to_b1" in sig for sig in signatures
+        # «Via both» routes preserved as ORPHANS in the merged DAGs (not as
+        # separate paths). At least one path's DAG should carry the unused
+        # intermediate as an orphan node (pedagogical-semantics preservation).
+        all_orphans: set[str] = set()
+        for p in tree.paths:
+            assert p.dag is not None
+            all_orphans |= p.dag.orphan_rules
+        assert "a_to_b1" in all_orphans or "a_to_b2" in all_orphans, (
+            "Expected at least one «via both» route to merge in as an orphan; "
+            f"got orphans={sorted(all_orphans)!r}"
         )
 
-    def test_diamond_path_count_with_eager_dedup(self) -> None:
-        # Post-PR-13c: eager dedup is unconditional. Diamond emits:
-        #   2 direct routes (ab1→b1c and ab2→b2c)
-        #   2 «via both» routes — fingerprint-distinct pairs (ab1,ab2,b1c)
-        #     and (ab1,ab2,b2c) — orderings collapse to one entry each.
-        # Total: 4 distinct fingerprints.
+    def test_diamond_path_count_with_a_prime_dedup(self) -> None:
+        # Post-PR-BFS-1 (A′): the diamond emits 4 raw finalizations but
+        # collapses to 2 unique contributing cores. Two finalizations
+        # (the «via both» orderings) are merged into the existing direct
+        # routes' cores via `merge_dags()`, surfacing as
+        # `total_path_permutations_collapsed == 2`.
         rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
         rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
         rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
@@ -139,7 +148,11 @@ class TestDiamond:
             goal=_q("c"),
             rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
         )
-        assert len(tree.paths) == 4
+        assert len(tree.paths) == 2  # post-A′: unique cores
+        assert tree.unique_cores_count == 2
+        assert tree.total_path_permutations_collapsed == 2  # «via both» orderings
+        assert tree.paths_saturated is False
+        assert tree.states_saturated is False
 
 
 # ----------------------------------------------------------------------
@@ -523,7 +536,9 @@ class TestDiscoveryConfigDefaults:
     def test_defaults(self) -> None:
         cfg = DiscoveryConfig()
         assert cfg.max_depth == 10
-        assert cfg.max_paths == 400  # PR-13b: raised from 200 for two_body_contact_flat
+        # PR-13b: 200 → 400. PR-BFS-1: 400 → 20_000 (cap counts unique
+        # contributing-cores post-A′; Phase 0 spike validated 1818× headroom).
+        assert cfg.max_paths == 20_000
         assert cfg.max_total_states == 1_000_000  # PR-13c: replaces max_queue_size
 
     def test_is_frozen(self) -> None:
@@ -550,3 +565,145 @@ class TestSubjectAgnostic:
         )
         assert isinstance(tree, PathTree)
         assert all(isinstance(p, Path) for p in tree.paths)
+
+
+# ----------------------------------------------------------------------
+# PR-BFS-1 — A′ at-finalization dedup
+# ----------------------------------------------------------------------
+class TestAtFinalizationDedup:
+    """Pins PR-BFS-1 of unified implementation plan §6 + §14.E binding spec.
+
+    Closes findings 2.1 (paths_saturated semantic redefined to count unique
+    cores) and 2.2 (states_saturated explicit field) of post-implementation
+    review 2026-05-04.
+
+    Coverage:
+      - orphan permutation collapse (same core, different orphans → 1 entry)
+      - distinct cores stay distinct (no over-merging)
+      - merged DAG carries orphan rules from both source paths
+      - `unique_cores_count` field populated
+      - `total_path_permutations_collapsed` counter increments correctly
+      - `states_saturated` flag fires under adversarial visited-set cap
+    """
+
+    def test_orphan_permutations_collapse_to_unique_cores(self) -> None:
+        # Diamond rule library: 4 raw finalizations possible
+        # (2 direct + 2 «via both» orderings), but only 2 distinct
+        # contributing cores ({ab1, b1c} and {ab2, b2c}).
+        rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
+        rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
+        rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
+        rule_b2c = _rule("b2_to_c", ("b2",), "c", lambda b2: b2 * 100)
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("c"),
+            rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
+        )
+        # 2 cores, NOT 4.
+        assert tree.unique_cores_count == 2
+        assert len(tree.paths) == 2
+        # Each `tree.paths` entry's contributing_rules is a distinct fingerprint.
+        cores = {frozenset(p.dag.contributing_rules) for p in tree.paths if p.dag}
+        assert len(cores) == 2
+        assert frozenset({"a_to_b1", "b1_to_c"}) in cores
+        assert frozenset({"a_to_b2", "b2_to_c"}) in cores
+
+    def test_distinct_cores_stay_distinct(self) -> None:
+        # Two genuinely independent strategies → 2 cores. The cores must
+        # NOT merge into each other (no over-merging of distinct cores).
+        # Strategy A: a → b → goal (chain of length 2; core {ab, bc})
+        # Strategy B: a → goal (direct, single-step; core {ac})
+        rule_ab = _rule("ab", ("a",), "b", lambda a: a + 1)
+        rule_bc = _rule("bc", ("b",), "c", lambda b: b * 2)
+        rule_ac = _rule("ac", ("a",), "c", lambda a: a * 100)  # direct
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("c"),
+            rules=(rule_ab, rule_bc, rule_ac),
+        )
+        # 2 distinct cores preserved post-A′.
+        assert tree.unique_cores_count == 2
+        cores = {frozenset(p.dag.contributing_rules) for p in tree.paths if p.dag}
+        # The two cores remain genuinely different — neither collapsed into the other.
+        assert frozenset({"ab", "bc"}) in cores
+        assert frozenset({"ac"}) in cores
+        # The «compute b but use ac directly» path [ab, ac] DOES collapse
+        # INTO the {ac} core (with `ab` becoming an orphan), bumping the
+        # counter — that is correct A′ behaviour. The pin: at least one
+        # collapse occurred, demonstrating that the dedup mechanism fires
+        # while still keeping the 2 distinct cores from each other.
+        assert tree.total_path_permutations_collapsed >= 1
+
+    def test_merged_dag_unions_orphans_from_both_paths(self) -> None:
+        # Diamond — when «via both» path collapses into a direct-route core,
+        # the merged DAG must carry the orphan rule (the unused intermediate)
+        # from the «via both» path.
+        rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
+        rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
+        rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
+        rule_b2c = _rule("b2_to_c", ("b2",), "c", lambda b2: b2 * 100)
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("c"),
+            rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
+        )
+        # Find the {ab1, b1c} core — its merged DAG should carry `a_to_b2`
+        # as an orphan (from the «via both» path that landed on this core).
+        target_core = frozenset({"a_to_b1", "b1_to_c"})
+        matching = [p for p in tree.paths if p.dag and frozenset(p.dag.contributing_rules) == target_core]
+        assert len(matching) == 1
+        merged = matching[0].dag
+        assert merged is not None
+        assert "a_to_b2" in merged.nodes, (
+            f"Expected `a_to_b2` orphan merged into core {sorted(target_core)!r}; "
+            f"got nodes={sorted(merged.nodes.keys())!r}. merge_dags() failed to "
+            "union orphans from the «via both» finalization."
+        )
+        assert merged.nodes["a_to_b2"].role == "orphan"
+
+    def test_unique_cores_count_field_populated(self) -> None:
+        # The new field must be populated by the BFS (not left at 0).
+        rule_ab = _rule("ab", ("a",), "b", lambda a: a + 10)
+        rule_bc = _rule("bc", ("b",), "c", lambda b: b * 2)
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("c"),
+            rules=(rule_ab, rule_bc),
+        )
+        assert tree.unique_cores_count == 1  # single chain
+        # Field is monotone with len(paths) post-A′.
+        assert tree.unique_cores_count == len(tree.paths)
+
+    def test_total_permutations_collapsed_counter(self) -> None:
+        # Diamond exercises 2 collapses (the «via both» orderings each merge
+        # into one of the direct routes' cores).
+        rule_ab1 = _rule("a_to_b1", ("a",), "b1", lambda a: a + 1)
+        rule_ab2 = _rule("a_to_b2", ("a",), "b2", lambda a: a + 2)
+        rule_b1c = _rule("b1_to_c", ("b1",), "c", lambda b1: b1 * 10)
+        rule_b2c = _rule("b2_to_c", ("b2",), "c", lambda b2: b2 * 100)
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("c"),
+            rules=(rule_ab1, rule_ab2, rule_b1c, rule_b2c),
+        )
+        # 2 collapses (one «via both» ordering → core 1; another → core 2).
+        assert tree.total_path_permutations_collapsed == 2
+
+    def test_states_saturated_flag_fires_under_adversarial_cap(self) -> None:
+        # Force `len(visited_partial) >= max_total_states` by setting an
+        # extremely tight visited-set cap. The BFS must surface the cap event
+        # via `states_saturated=True`.
+        rule_ab = _rule("ab", ("a",), "b", lambda a: a + 1)
+        rule_bc = _rule("bc", ("b",), "c", lambda b: b + 1)
+        rule_cd = _rule("cd", ("c",), "d", lambda c: c + 1)
+        tree = discover_paths(
+            initial_state=_state(a=1.0),
+            goal=_q("d"),  # 3-step chain
+            rules=(rule_ab, rule_bc, rule_cd),
+            # max_total_states=1 → visited_partial seeded with {frozenset()}
+            # already; the very next iteration trips the cap.
+            config=DiscoveryConfig(max_total_states=1),
+        )
+        assert tree.states_saturated is True
+        # No paths were finalized (BFS broke before reaching goal).
+        assert len(tree.paths) == 0

@@ -2,7 +2,8 @@
 
 Per ARCHITECTURE.md §"path_discovery/engines/numerical_bfs/" + §RQ-2 +
 §RQ-12 + §"Cycle detection — derivation fingerprint, not state signature"
-+ §"Eager dedup (post-PR-13c)" + §"Goal-relevance pruning (post-PR-13d)".
++ §"Eager dedup (post-PR-13c)" + §"Goal-relevance pruning (post-PR-13d)"
++ §"A′ at-finalization dedup (post-PR-BFS-1)".
 
 Algorithm:
   - **Goal-relevance pruning (PR-13d)**: before BFS, a one-time backward
@@ -15,10 +16,21 @@ Algorithm:
   - Expand each RuleVariant whose `needs` are all in the current state and
     whose `produces` is NOT already known (avoids loop expansion).
   - Goal check: `state.has(goal)` (primitive QuantityRef membership).
-  - **Eager** derivation-fingerprint dedup (PR-13c): every successor's
-    fingerprint is checked before enqueueing; duplicates are skipped. The
-    visited set is seeded with the empty path's fingerprint at startup.
-  - Limits: `DiscoveryConfig(max_depth=10, max_paths=400, max_total_states=1_000_000)`.
+  - **Two-level dedup**:
+      1. **Partial-path fingerprint dedup (PR-13c)** — eager, pre-enqueue:
+         every successor's `derivation_fingerprint` is checked before
+         enqueueing; duplicates are skipped. Bounds the queue size.
+      2. **A′ at-finalization dedup (PR-BFS-1)** — when a path reaches the
+         goal, its `frozenset(contributing_rules)` fingerprint is the
+         "core" identity. Distinct partial-path fingerprints can share
+         the same core (orphan permutations differ) — these collapse via
+         `merge_dags()` into one enriched DAG with `alternative_activations`
+         routes per shared rule. Closes findings 2.1 + 2.2 of post-impl
+         review 2026-05-04.
+  - Limits: `DiscoveryConfig(max_depth=10, max_paths=20_000, max_total_states=1_000_000)`.
+    `max_paths` counts UNIQUE CORES (post-A′), not partial-path expansions.
+    Raised 400 → 20_000 in PR-BFS-1 per §3 sealed plan (cap=20_000 single
+    value cloud-first); Phase 0 spike validated 1818× headroom at this cap.
   - Numerical guards: `try/except (ArithmeticError, RuleSkipped)` and
     `is_finite_number(produced_value)` skip the step. Other exception
     types — including a stray `ValueError` from a buggy `compute_fn`
@@ -26,18 +38,19 @@ Algorithm:
     silent rule skip. Per finding 3.2 of post-implementation review
     2026-05-04.
 
-Out-of-tree fallback for residual M2 gap (`projectile_45deg.alpha`,
-chain depth 16+) is **deferred** to a future smart-givens preloading PR.
-That refactor will move regime constants (ax=0, ay=-g for free_flight)
-and phase-event constants (vy=0 at apex, Δy=0 across same_level) from
-BFS-emitted steps into the initial state, dramatically reducing chain
-depth and making forward BFS sufficient. See plan-deviations.md
-"PR-13e — deferred" for context.
+PR-BFS-1 changes vs PR-13c:
+  1. **At-finalization A′ dedup**: finalized paths grouped by
+     `frozenset(contributing_rules)`. Same-core paths collapse into one
+     PathTree entry via `merge_dags()` (PR-DAG-1). Closes the orphan-
+     permutation explosion that previously saturated `max_paths` at 400.
+  2. **PathTree telemetry**: `unique_cores_count`,
+     `total_path_permutations_collapsed`, `states_saturated` surface the
+     algorithm's behaviour to teacher inspector + matcher diagnostics.
+  3. **`max_paths` default** raised 400 → 20_000 per §3 sealed plan.
 
 PR-13c changes vs v2 (RQ-2 already in PR-03):
-  1. **Eager dedup** replaces lazy-on-overflow. The fingerprint set is
-     consulted on every fire, not on queue overflow. Bounds the queue to
-     one entry per unique rule subset, removes path-explosion mode.
+  1. **Eager dedup** replaces lazy-on-overflow. The partial-path
+     fingerprint set is consulted on every fire, not on queue overflow.
   2. **`PathStep.rule_needs`** propagation: copied verbatim from
      `rule.needs` so `Path.from_steps` can build the DAG without
      re-looking-up rules.
@@ -55,12 +68,19 @@ PR-13c changes vs v2 (RQ-2 already in PR-03):
     Fallback used by multi-body rules (`composite_system_newton_rules`)
     where flat keyword names would collide.
 
-`paths_saturated` semantics: True iff `len(paths) == config.max_paths`
-AND the BFS queue was non-empty at exit. False when the queue emptied
-naturally or `max_paths == 0`.
+`paths_saturated` semantics: True iff `len(finalized) == config.max_paths`
+(unique-core count, not partial expansions) AND the BFS queue was non-empty
+at exit. False when the queue emptied naturally or `max_paths == 0`.
+
+`states_saturated` semantics: True iff `len(visited_partial) >=
+config.max_total_states` triggered the adversarial-input safety break.
+Independent of `paths_saturated` — can fire even when the goal is not
+reached (path-explosion bypassed by partial-state cycle).
 
 Subject-agnostic invariant (CI-enforced via `test_import_graph.py` Guard 1):
-  Imports only `shared_kernel.domain` + Python stdlib. No physics imports.
+  Imports only `shared_kernel.domain` + `path_discovery.domain` (the
+  `merge_dags`/`build_dag` helpers from `path_dag.py` are subject-agnostic
+  by construction). No physics imports.
 """
 
 from __future__ import annotations
@@ -69,6 +89,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from prototype_v3.path_discovery.domain import Path, PathStep, PathTree
+from prototype_v3.path_discovery.domain.path_dag import merge_dags
 from prototype_v3.path_discovery.engines.numerical_bfs.cycle_detection import (
     derivation_fingerprint,
 )
@@ -89,17 +110,27 @@ from prototype_v3.shared_kernel.domain import (
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DiscoveryConfig:
-    """BFS limits (post-PR-13c shape).
+    """BFS limits (post-PR-BFS-1 shape).
 
-    `max_paths` raised from 200 to 400 in PR-13b for multi-body coupling
-    fixtures (two_body_contact_flat). `max_queue_size` dropped in PR-13c
-    (was the lazy-dedup activation threshold; eager dedup makes it
-    obsolete). `max_total_states` is a safety cap on the visited-set
-    size for adversarial inputs — should never trigger in production.
+    `max_paths` history:
+      - PR-13b: 200 → 400 (multi-body coupling fixtures e.g. two_body_contact_flat)
+      - PR-BFS-1: 400 → 20_000 per §3 sealed plan (cap=20_000 single value
+        cloud-first). Phase 0 spike validated 1818× headroom: max observed
+        unique_cores across all acceptance fixtures is 16; 20_000 = 1250×
+        margin for future fixture growth.
+      - Semantic: counts UNIQUE CONTRIBUTING-CORES (post-A′), not partial-
+        path expansions. The partial-path fingerprint set bounds enumeration.
+
+    `max_queue_size` dropped in PR-13c (was the lazy-dedup activation
+    threshold; eager dedup makes it obsolete).
+
+    `max_total_states` is a safety cap on the visited-set size for
+    adversarial inputs — surfaces via `PathTree.states_saturated`.
+    Should never trigger in production.
     """
 
     max_depth: int = 10
-    max_paths: int = 400
+    max_paths: int = 20_000
     max_total_states: int = 1_000_000
 
 
@@ -164,20 +195,46 @@ def discover_paths(
     cfg = config or DiscoveryConfig()
     rules = _compute_goal_relevant_rules(rules, goal)  # PR-13d
     queue: deque[tuple[SolverState, tuple[PathStep, ...]]] = deque([(initial_state, ())])
-    discovered: list[Path] = []
-    visited: set[frozenset[str]] = {frozenset()}  # eager dedup, seeded with empty path
+    # Partial-path fingerprint dedup (PR-13c) — eager, pre-enqueue.
+    visited_partial: set[frozenset[str]] = {frozenset()}
+    # At-finalization dedup (PR-BFS-1) — paths grouped by contributing-core
+    # fingerprint. Same-core finalizations collapse via `merge_dags()`.
+    # Note: `frozenset()` is a legitimate finalized fingerprint when the
+    # goal is already in `initial_state` (zero-step path; contributing_rules
+    # is empty by construction). The seed of `visited_partial` shares the
+    # same value but lives in a different namespace, so there is no
+    # collision. Multiple zero-step paths (impossible in practice — only
+    # one such path exists per (state, goal) pair) would correctly collapse.
+    finalized: dict[frozenset[str], Path] = {}
+    permutations_collapsed = 0
+    states_saturated = False
 
-    while queue and len(discovered) < cfg.max_paths:
-        if len(visited) >= cfg.max_total_states:
+    while queue and len(finalized) < cfg.max_paths:
+        if len(visited_partial) >= cfg.max_total_states:
             # Adversarial-input safety cap. Production runs should never reach
             # this; if they do, it signals a rule library that produces
             # exponential combinatorial expansion under a non-converging goal.
+            states_saturated = True
             break
 
         state, steps = queue.popleft()
 
         if state.has(goal):
-            discovered.append(Path.from_steps(steps, initial_state, goal))
+            new_path = Path.from_steps(steps, initial_state, goal)
+            assert new_path.dag is not None  # Path.from_steps always builds it
+            fingerprint = frozenset(new_path.dag.contributing_rules)
+            existing = finalized.get(fingerprint)
+            if existing is None:
+                finalized[fingerprint] = new_path
+            else:
+                # A′ collapse — same contributing-core, different orphan
+                # permutation. Merge DAGs (preserves first-seen `steps`
+                # as the canonical sequence; merges orphans + accumulates
+                # alternative ActivationContext routes per shared rule).
+                assert existing.dag is not None
+                merged_dag = merge_dags(existing.dag, new_path.dag)
+                finalized[fingerprint] = Path(steps=existing.steps, dag=merged_dag)
+                permutations_collapsed += 1
             continue
 
         if len(steps) >= cfg.max_depth:
@@ -210,19 +267,22 @@ def discover_paths(
             )
             next_steps = (*steps, next_step)
 
-            # Eager dedup — check before enqueueing.
+            # Partial-path fingerprint dedup (PR-13c) — pre-enqueue.
             fingerprint = derivation_fingerprint(next_steps)
-            if fingerprint in visited:
+            if fingerprint in visited_partial:
                 continue
-            visited.add(fingerprint)
+            visited_partial.add(fingerprint)
 
             next_state = state.with_quantity(rule.produces, produced_value)
             queue.append((next_state, next_steps))
 
-    paths_saturated = len(discovered) == cfg.max_paths and bool(queue)
+    paths_saturated = len(finalized) == cfg.max_paths and bool(queue)
     return build_path_tree(
-        discovered,
+        list(finalized.values()),
         paths_saturated=paths_saturated,
+        unique_cores_count=len(finalized),
+        total_path_permutations_collapsed=permutations_collapsed,
+        states_saturated=states_saturated,
     )
 
 

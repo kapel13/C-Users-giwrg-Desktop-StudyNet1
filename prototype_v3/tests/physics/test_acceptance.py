@@ -49,16 +49,14 @@ _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "acceptance"
 # in fixtures with multi-body coupling. Saturation at 2000 = real design issue.
 _ACCEPTANCE_MAX_PATHS = 2000
 
-# Fixtures known to saturate even at the elevated cap (real path explosion).
-# Tracked as xfail; resolution requires rule-library tightening (future PR).
-_SATURATION_XFAIL: frozenset[str] = frozenset(
-    {
-        "free_fall_simple",
-        "multi_goal_simple",
-        "projectile_45deg",
-        "two_body_contact_flat",
-    }
-)
+# Fixtures previously known to saturate at the elevated cap.
+# Closed by PR-BFS-1 (A′ at-finalization dedup, 2026-05-08): orphan permutation
+# explosion collapses via merge_dags() on `frozenset(contributing_rules)`
+# fingerprint, dropping unique-cores-count below the cap for all 4 ex-saturating
+# fixtures (Phase 0 spike confirmed 181×–1000× collapse factor).
+# Set retained as empty frozenset for forward-compat — re-introducing entries
+# is the canonical way to xfail a future fixture that breaks A′.
+_SATURATION_XFAIL: frozenset[str] = frozenset()
 
 # Fixtures + goal_id known to be DRAFT (per fixtures/NOTES.md).
 # `encounter_simple` produces fallback (no paths) by design.
@@ -130,12 +128,44 @@ def _build_trees(exercise: ParsedExercise) -> dict:
 
 
 def _path_belongs_to_strategy(path, strategy: str) -> bool:
+    """Check whether `path` represents `strategy` post-PR-BFS-1.
+
+    Pre-PR-BFS-1, a path's `steps` was its full enumeration (contributing
+    + orphan rules in firing order). Each enumeration was a separate
+    `tree.paths` entry, so checking `step.family` across `path.steps`
+    correctly counted strategies.
+
+    Post-PR-BFS-1, A′ collapses orphan-permutation variants into the
+    merged DAG's orphan nodes; `path.steps` is now the FIRST-SEEN
+    canonical sequence (contributing rules only, in most cases). To
+    preserve the «at least one path uses strategy X» semantic, check
+    BOTH `path.steps` (canonical) AND `path.dag.nodes` (which carries
+    orphans accumulated from collapsed variants).
+
+    Caveat (over-counting potential): a single core whose merged DAG
+    carries an orphan rule from strategy Y now counts toward strategy Y
+    even if no path's contributing chain uses Y as a primary strategy.
+    Pre-A′, the equivalent enumeration was a separate path entry; post-A′
+    it is folded into another core's DAG. The `>= min_count` semantic of
+    `test_fixture_min_paths_per_strategy` tolerates this. A future test
+    asserting *exact* per-strategy counts would need to distinguish
+    contributing-only from any-node membership.
+    """
     prefixes = _STRATEGY_FAMILY_PREFIXES.get(strategy, ())
     if not prefixes:
         return False
-    return any(
+    # Canonical steps check — fast path, covers the common case.
+    if any(
         any(step.family.startswith(prefix) for prefix in prefixes) for step in path.steps
-    )
+    ):
+        return True
+    # Merged-DAG orphan check — recovers strategies represented only via
+    # collapsed orphan-augmented variants (PR-BFS-1 A′ semantic).
+    if path.dag is not None:
+        for node in path.dag.nodes.values():
+            if any(node.family.startswith(prefix) for prefix in prefixes):
+                return True
+    return False
 
 
 @pytest.mark.parametrize("fixture_id", _fixture_ids())
@@ -150,6 +180,51 @@ def test_fixture_no_saturation(fixture_id: str) -> None:
         assert not tree.paths_saturated, (
             f"{fixture_id}/{goal_id}: tree saturated at max_paths={_ACCEPTANCE_MAX_PATHS}. "
             f"Either raise the cap or tighten the rule library."
+        )
+
+
+# Per-goal `unique_cores_count` baseline pinned post-PR-BFS-1 (2026-05-08).
+# Without this baseline, `test_fixture_no_saturation` only checks that the
+# cap (2000 for acceptance) was not hit — a future rule-library change that
+# explodes cores back to e.g. 18 000 would still pass that gate silently.
+# This baseline asserts the empirically-measured count at HEAD.
+#
+# Note: Phase 0 spike predictions (spot-check 2026-05-04) under-counted
+# free_fall_simple/alpha (predicted 2, actual 8) and multi_goal_simple/alpha
+# (predicted 2, actual 8) — the post-PR-A6 slope-frame-convention rules and
+# additional kinematic decompositions add cores the spike methodology did
+# not enumerate. Other 7 goals are within ±2 of spike predictions.
+_UNIQUE_CORES_BASELINE: dict[str, dict[str, int]] = {
+    "free_fall_simple": {"alpha": 8},
+    "multi_goal_simple": {"alpha": 8, "beta": 2, "gamma": 11},
+    "projectile_45deg": {"alpha": 16, "beta": 5, "gamma": 6},
+    "two_body_contact_flat": {"alpha": 1, "beta": 2},
+}
+
+
+@pytest.mark.parametrize("fixture_id", sorted(_UNIQUE_CORES_BASELINE.keys()))
+def test_fixture_unique_cores_baseline(fixture_id: str) -> None:
+    """Pin per-fixture/goal `unique_cores_count` post-PR-BFS-1.
+
+    Closes Critical #1 of PR-BFS-1 post-implementation review (2026-05-08):
+    `test_fixture_no_saturation` only asserts `paths_saturated == False`
+    and would pass silently if a regression re-exploded cores while
+    staying under cap. This test pins the empirical count at HEAD as a
+    regression baseline. A drift forces an explicit accept (update the
+    baseline value with reasoning), preventing silent rule-library
+    pathology.
+    """
+    expected_per_goal = _UNIQUE_CORES_BASELINE[fixture_id]
+    exercise = _load_exercise(fixture_id)
+    trees = _build_trees(exercise)
+    for goal_id, expected_count in expected_per_goal.items():
+        tree = trees.get(goal_id)
+        assert tree is not None, f"{fixture_id}: missing goal {goal_id!r}"
+        assert tree.unique_cores_count == expected_count, (
+            f"{fixture_id}/{goal_id}: unique_cores_count={tree.unique_cores_count}, "
+            f"expected {expected_count}. Either the rule library evolved "
+            "(update baseline + document why), or A′ dedup regressed "
+            "(investigate `merge_dags`/fingerprint logic)."
         )
 
 

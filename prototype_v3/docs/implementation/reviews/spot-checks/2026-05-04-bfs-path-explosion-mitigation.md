@@ -1154,3 +1154,29 @@ This evolved into **Option A′+B (layered fallback με flag-based merge + tota
 - **100% orphan-rate ban criterion** ← preserved from initial Option B refinement
 
 The 100% threshold is reaffirmed in A′+B as the **non-negotiable soundness anchor**: a rule is banned ONLY if it appeared as orphan in EVERY path where it appeared during Stage 1. Any weaker threshold risks false-banning rules που are critical in the minority of paths where they contribute.
+
+---
+
+## §POST — PR-BFS-1 ship results (2026-05-08)
+
+PR-BFS-1 shipped the A′-alone at-finalization dedup. **Empirical actuals at HEAD diverge from spike predictions for 4 of 9 goals**:
+
+| fixture/goal | spike predicted | actual at HEAD | drift | collapsed permutations |
+|---|---:|---:|---:|---:|
+| free_fall_simple/alpha | 2 | **8** | +6 | 7716 |
+| multi_goal_simple/alpha | 2 | **8** | +6 | 7716 |
+| multi_goal_simple/beta | 2 | 2 | 0 | 1161 |
+| multi_goal_simple/gamma | 11 | 11 | 0 | 2564 |
+| projectile_45deg/alpha | 16 | 16 | 0 | 0 |
+| projectile_45deg/beta | 4 | **5** | +1 | 4026 |
+| projectile_45deg/gamma | 4 | **6** | +2 | 28995 |
+| two_body_contact_flat/alpha | 1 | 1 | 0 | 119 |
+| two_body_contact_flat/beta | 2 | 2 | 0 | 620 |
+
+**Why the divergence**: the spike was run pre-PR-A6 (slope-frame-convention fix) and pre-PR-DAG-1 (rich DAG model). Newer rule firings — kinematic decomposition variants + slope-frame symmetric formulas — add cores the spike's `.contributing_rules` extraction did not enumerate (the spike used a simplified DAG model without the post-PR-DAG-1 layer assignment, causing some boundary cases to merge that should have stayed distinct).
+
+**Collapse-factor envelope holds**: empirical 181× (`free_fall_simple/alpha`: 7716 collapsed → 8 cores) up to **4833×** (`projectile_45deg/gamma`: 28995 → 6 cores). Far exceeds the spike's predicted 1000× ceiling.
+
+**Cap=20_000 still has 1250× headroom** at the new max core count of 16 (`projectile_45deg/alpha`).
+
+**Pinned in tests**: `prototype_v3/tests/physics/test_acceptance.py::_UNIQUE_CORES_BASELINE` regression-pin — a future drift forces an explicit accept (preventing silent rule-library pathology that re-explodes cores back to thousands).

@@ -1224,3 +1224,52 @@ Plus 3 NEW non-degenerate tests pinning the corrected convention:
 **Sprint 2 status**: ✅ complete — PR-B1 + Phase 0 BFS spike both done. Ready for Sprint 3 (PR-BFS-1 + PR-DAG-1).
 
 **Spec sanction**: explicit — `plan-deviations.md` PR-05 entry «Stage 3 per-goal reachability is a stub» promised PR-12 wiring; PR-12 didn't deliver; PR-B1 finally does it 14 commits stale per the post-implementation review's scheduling.
+
+
+---
+
+## PR-BFS-1 — A′-alone at-finalization dedup ships (2026-05-08, Sprint 3 Session 2)
+
+**Closes findings 2.1 + 2.2** of post-implementation review 2026-05-04.
+
+**Spec source**: §6 PR-BFS-1 + §1.A rationale + §11 (B/F deferred) of `findings/2026-05-04-findings-plus-bfs-implementation-plan.md`. Execution plan §5 Steps 1-10 of `findings/2026-05-08-sprint3-execution-plan.md`. Empirical baseline: spot-check `2026-05-04-bfs-path-explosion-mitigation.md`.
+
+**Algorithm**: when the BFS finalizes a path (`state.has(goal)`), its `frozenset(contributing_rules)` becomes the «core fingerprint». Same-fingerprint paths collapse via `merge_dags()` (PR-DAG-1) — preserving first-seen `steps` as canonical, unioning orphans, accumulating alternative `ActivationContext` routes per shared rule. The `max_paths` cap now counts UNIQUE CORES (post-A′), not partial-path expansions. Default raised 400 → 20_000 per §3 sealed plan.
+
+**Decision sealed in §3 honored**: A′-alone (no Stage-2 fallback, no banned-rules pass, no `provenance` flag); `cap=20_000` cloud-first single value; `RuleNode.alternative_activations` disjunction semantic; `_dedupe_routes` pairwise-incomparable invariant.
+
+**Files changed** (uncommitted at time of writing — single PR-BFS-1 commit):
+- `path_discovery/domain/path_tree.py` — 3 new fields with defaults (`unique_cores_count`, `total_path_permutations_collapsed`, `states_saturated`)
+- `path_discovery/engines/numerical_bfs/discovery_engine.py` — BFS loop rewrite: `discovered: list[Path]` → `finalized: dict[fingerprint, Path]`; `merge_dags()` on collision; `states_saturated` cap surface; default `max_paths` 400 → 20_000
+- `path_discovery/engines/numerical_bfs/path_tree_builder.py` — accepts 3 new kwargs with defaults
+- `tests/path_discovery/test_discover_paths.py` — modified diamond tests + new `TestAtFinalizationDedup` class with 6 tests
+- `tests/path_discovery/test_eager_dedup.py` — updated default-cap assertion
+- `tests/physics/test_acceptance.py` — `_SATURATION_XFAIL = frozenset()` (was 4 entries); `_path_belongs_to_strategy` semantic-preserving update; new `_UNIQUE_CORES_BASELINE` regression-pin per Critical #1 of post-impl review
+- Doc updates: `ARCHITECTURE.md` (DiscoveryConfig + PathTree shapes + max_paths calibration note + multi-goal cap math), this `plan-deviations.md`, master plan §6 status flip, spot-check actuals
+
+**Empirical baseline at HEAD** (pinned in `_UNIQUE_CORES_BASELINE` + this entry):
+
+| fixture/goal | Phase 0 spike | actual at HEAD | drift | collapsed |
+|---|---:|---:|---:|---:|
+| free_fall_simple/alpha | 2 | 8 | +6 | 7716 |
+| multi_goal_simple/alpha | 2 | 8 | +6 | 7716 |
+| multi_goal_simple/beta | 2 | 2 | 0 | 1161 |
+| multi_goal_simple/gamma | 11 | 11 | 0 | 2564 |
+| projectile_45deg/alpha | 16 | 16 | 0 | 0 |
+| projectile_45deg/beta | 4 | 5 | +1 | 4026 |
+| projectile_45deg/gamma | 4 | 6 | +2 | 28995 |
+| two_body_contact_flat/alpha | 1 | 1 | 0 | 119 |
+| two_body_contact_flat/beta | 2 | 2 | 0 | 620 |
+
+**Phase 0 spike prediction divergence (4/9 goals)**: the spike was run pre-PR-A6 (slope-frame-convention fix) and pre-PR-DAG-1 (rich DAG). Newer rule firings (kinematic decomposition + slope-frame variants) add cores the spike methodology did not enumerate. The collapse-factor envelope still holds (181×–4833×, with biggest observed on `projectile_45deg/gamma`). Cap=20_000 maintains 1250× headroom even at the new max core count of 16.
+
+**Acceptance impact**:
+- All 4 ex-saturating fixtures now pass `test_fixture_no_saturation` (`_SATURATION_XFAIL` set is empty).
+- Goal numerical values bit-identical pre/post (rule library not touched; `expected_paths.json` files unchanged).
+- 26 acceptance tests passing (was 22 + 4 xfailed) + 4 new `test_fixture_unique_cores_baseline` regression-pins.
+
+**Tests** (1708 → expected ~1715 with 6 TestAtFinalizationDedup + 4 baseline + 1 modified diamond + 1 newly-passing-via-saturation = roughly).
+
+**Spec sanction**: explicit — `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §6 PR-BFS-1 names this as the canonical Sprint 3 ship-pair with PR-DAG-1.
+
+**Sprint 3 status**: ✅ COMPLETE — PR-DAG-1 (a280911 + 86b0421) shipped earlier; PR-BFS-1 ships in this commit.

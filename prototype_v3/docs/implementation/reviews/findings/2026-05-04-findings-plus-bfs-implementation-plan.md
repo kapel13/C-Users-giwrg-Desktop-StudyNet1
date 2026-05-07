@@ -581,10 +581,10 @@ Sprint 3 ships **two PRs in lockstep**: PR-BFS-1 (A′-alone BFS engine change) 
 (Rich DAG model + renderer). PR-BFS-1's `merge_dags()` consumes the `RuleNode` /
 `ActivationContext` data shapes defined in PR-DAG-1 — they merge cleanly only if shipped together.
 
-### PR-BFS-1 (a.k.a. PR-27) — A′-alone (DAG-merge dedup at finalization)
+### PR-BFS-1 (a.k.a. PR-27) — A′-alone (DAG-merge dedup at finalization) ✅ SHIPPED 2026-05-08
 
 **Pre-requisites**: PR-A3 (correct `implied_keys`), PR-A4 (`RuleSkipped` exception model),
-Phase 0 spike result, PR-DAG-1 (Rich DAG model — same sprint).
+Phase 0 spike result, PR-DAG-1 (Rich DAG model — same sprint, shipped a280911 + 86b0421).
 
 **Files**:
 - `path_discovery/engines/numerical_bfs/discovery_engine.py` (~120 LOC, augmented
@@ -651,7 +651,7 @@ contributing core produce same matcher behavior, hence equivalent).
 - Architecture guards 8/8 green
 - Phase 0 collapse-factor measurements appended to spot-check
 
-### PR-DAG-1 — Rich DAG model + renderer
+### PR-DAG-1 — Rich DAG model + renderer ✅ SHIPPED 2026-05-08 (a280911 + 86b0421)
 
 **Pre-requisites**: independent of PR-BFS-1's logic, but shipped same sprint so PR-BFS-1's
 `merge_dags()` can consume the new shapes.
