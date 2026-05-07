@@ -41,6 +41,10 @@ from enum import StrEnum
 from prototype_v3.shared_kernel.domain import RuleSkipped, RuleVariant
 from prototype_v3.subject_modules.physics.domain.quantities import state
 
+# TODO(finding 3.1): rename to SIGN_NOISE_TOLERANCE — only used for
+# discriminant sign tolerance in `_signed_vy` (vm² < vx² produces a
+# small negative discriminant from numerical noise, not a real domain
+# error). NOT a division guard.
 _ZERO_GUARD = 1e-12
 
 

@@ -74,9 +74,10 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     state,
 )
 
-# Module-local zero guard for sign-direction checks (e.g. `fs_friction > +_ZERO_GUARD`
-# contradicting `sliding_down`). NOT a division guard — those use `safe_div` from
-# shared_kernel.numeric. Same numeric value (1e-12).
+# TODO(finding 3.1): rename to SIGN_NOISE_TOLERANCE. Module-local zero
+# guard for sign-direction checks (e.g. `fs_friction > +_ZERO_GUARD`
+# contradicting `sliding_down`). NOT a division guard — those use
+# `safe_div` from shared_kernel.numeric. Same numeric value (1e-12).
 _ZERO_GUARD = 1e-12
 
 

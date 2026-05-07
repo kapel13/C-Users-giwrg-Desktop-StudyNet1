@@ -45,6 +45,12 @@ from prototype_v3.subject_modules.physics.domain.quantities import segment, stat
 # `safe_div` lives in shared_kernel.domain.numeric (PR-09b refactor).
 # The two solver helpers below are kinematic-specific (quadratic root
 # selection, time-from-velocity-update) so they stay here.
+#
+# TODO(finding 3.1): split into DIVISION_ZERO_GUARD (existing in
+# shared_kernel.numeric) and SIGN_NOISE_TOLERANCE per call-site —
+# this constant is overloaded for both purposes here:
+#   - division guards: `_vm_from_*`, `_th_from_*` (~lines 480-499)
+#   - sign tolerance: `_solve_forward_time`, `_solve_time_from_velocity`
 # ----------------------------------------------------------------------
 _ZERO_GUARD = 1e-12
 

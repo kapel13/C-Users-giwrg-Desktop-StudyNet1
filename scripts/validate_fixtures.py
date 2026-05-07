@@ -28,6 +28,10 @@ _FIXTURES_DIR = _REPO_ROOT / "prototype_v3" / "tests" / "fixtures" / "acceptance
 # implementation plan (Stage 3 reachability wiring, closes finding 1.3) —
 # the validator now actually runs the reachability walk, so these
 # legitimate-fallback fixtures must be excluded from Stage 3 enforcement.
+#
+# TODO(v3.x): remove `encounter_simple` when collision rules ship.
+# Adding any new fixture here without a tracked v3.x follow-up issue
+# silently masks reachability regressions — don't.
 _STAGE3_FALLBACK_ALLOWED: frozenset[str] = frozenset({"encounter_simple"})
 
 sys.path.insert(0, str(_REPO_ROOT))

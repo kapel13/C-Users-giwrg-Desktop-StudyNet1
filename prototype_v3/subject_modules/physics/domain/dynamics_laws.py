@@ -56,8 +56,9 @@ from prototype_v3.subject_modules.physics.domain.quantities import (
     segment,
 )
 
-# Module-local zero guard kept for sign-direction guards (fx_friction sign
-# checks against ±_ZERO_GUARD); not a division guard, so it does NOT use
+# TODO(finding 3.1): rename to SIGN_NOISE_TOLERANCE. Module-local zero
+# guard kept for sign-direction guards (fx_friction sign checks against
+# ±_ZERO_GUARD); not a division guard, so it does NOT use
 # shared_kernel.numeric.DIVISION_ZERO_GUARD by name. Same numeric value.
 _ZERO_GUARD = 1e-12
 
