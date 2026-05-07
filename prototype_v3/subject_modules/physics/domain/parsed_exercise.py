@@ -35,6 +35,7 @@ for every goal until PR-12 wires it.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -901,24 +902,13 @@ def _find_root_blockers(
         if not producers:
             blockers.add(q.render())
             continue
-        # Cycle-only blocker: every producer has at least one need that is
-        # itself unmet AND non-derivable (i.e. another non-leaf blocker
-        # in this same connected component). We surface q only if NONE of
-        # its producers can be satisfied — meaning q is structurally
-        # unreachable under `known`. This handles the «cycle of unmet
-        # quantities» case without exploding combinatorially.
-        all_producers_unmet = True
-        for rule in producers:
-            if all(derivable.get(n, n in known) for n in rule.needs):
-                all_producers_unmet = False
-                break
-        if all_producers_unmet:
-            # Only surface non-leaf cycle blockers if doing so would not
-            # double-up with their leaf prereqs. Safer: surface leaves
-            # only. The forward-closure pass already established `q` is
-            # not derivable; surfacing every non-derivable in `visited`
-            # would over-report. Skip.
-            pass
+        # Non-leaf, non-derivable quantities (cycle-stuck or composite-
+        # derivation intermediates) are intentionally NOT surfaced here:
+        # leaves alone form the «root cause» the teacher should add to
+        # the exercise. Surfacing every non-derivable in `visited` would
+        # over-report and double-up with their leaf prereqs. The fallback
+        # below covers the rare pure-cycle case (every quantity has a
+        # producer but the graph is fully cyclic).
 
     # Fallback: if the leaf walk found nothing (rare edge case where every
     # quantity has a producer but the graph is purely cyclic), surface the
@@ -999,10 +989,9 @@ def check_solve_preconditions(exercise: ParsedExercise) -> PreconditionReport:
     # surface a clean `"fallback"` rather than crash the diagnostic.
     base_known: set[QuantityRef] = set()
     for render_key in exercise.known:
-        try:
+        # Stage 2 should have caught malformed renders; ignore them here.
+        with contextlib.suppress(InvariantViolation):
             base_known.add(QuantityRef.from_render(render_key))
-        except InvariantViolation:
-            pass  # Stage 2 should have caught; ignore malformed keys here
 
     # Implied givens via regime preloading. Synthetic / under-specified
     # exercises (e.g. unit-test fixtures missing `g`) can crash the
@@ -1010,10 +999,8 @@ def check_solve_preconditions(exercise: ParsedExercise) -> PreconditionReport:
     # givens, fall back to explicit-only reachability. The matcher can
     # still surface root blockers; Stage 2 will have flagged the missing
     # symbols separately.
-    try:
+    with contextlib.suppress(InvariantViolation):
         base_known |= set(preload_constants(exercise).keys())
-    except InvariantViolation:
-        pass
 
     # Resolve the exercise's rule library (expensive — done once). If
     # rule resolution itself fails (e.g. unknown regime tag missed by
@@ -1036,10 +1023,8 @@ def check_solve_preconditions(exercise: ParsedExercise) -> PreconditionReport:
         # Layer per-goal extra_known onto the baseline.
         goal_known = set(base_known)
         for render_key in goal.extra_known:
-            try:
+            with contextlib.suppress(InvariantViolation):
                 goal_known.add(QuantityRef.from_render(render_key))
-            except InvariantViolation:
-                pass
 
         # Defensive: goal.quantity may be malformed (Stage 2 should have
         # caught; surface as "fallback" with parse-error blocker).
