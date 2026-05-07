@@ -13,8 +13,6 @@ producer prereqs. See unified implementation plan §5 PR-B1.
 
 from __future__ import annotations
 
-import pytest
-
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     BodyTimeline,
     GoalSpec,
@@ -233,8 +231,26 @@ class TestRootBlockerBackwardChain:
         blockers = report.blocking_fields["alpha"]
         # All blockers are render strings (sanity).
         assert all(isinstance(b, str) for b in blockers)
-        # At least one blocker is a recognisable «leaf given» — i.e.
-        # something simple like `g` or `y|drop_0|b1` rather than a
-        # composite-derivation intermediate. The exact set depends on
-        # rule library evolution; we just pin that SOMETHING is reported.
-        assert len(blockers) >= 1
+        # Root-vs-proximate property — the spec'd contract:
+        #   1. A concrete leaf-given (no producer rule) is reported.
+        #      `vx|drop_0|b1` is the only missing leaf the kinematic
+        #      chain demands once free_flight preloads g, ay, etc. and
+        #      events.ground_impact derives the rest.
+        assert "vx|drop_0|b1" in blockers, (
+            f"Expected leaf-given `vx|drop_0|b1` in blockers; got "
+            f"{sorted(blockers)!r}. Algorithm regressed to proximate-only "
+            "reporting, OR rule library evolved (update the expected leaf)."
+        )
+        #   2. The goal target itself MUST NOT leak in as its own blocker
+        #      — that only happens for pure-cycle graphs (fallback path),
+        #      and this exercise has leaves so the fallback shouldn't fire.
+        assert "vy|impact_1|b1" not in blockers, (
+            f"Goal target leaked into blockers as proximate; got "
+            f"{sorted(blockers)!r}. Algorithm regressed: surfacing the "
+            "goal as its own blocker means the leaf walk failed."
+        )
+        #   3. Sanity bound — shouldn't surface 30+ proximate intermediates.
+        assert 1 <= len(blockers) <= 6, (
+            f"Blocker count {len(blockers)} outside sanity range; got "
+            f"{sorted(blockers)!r}. Algorithm regressed to over-reporting."
+        )
