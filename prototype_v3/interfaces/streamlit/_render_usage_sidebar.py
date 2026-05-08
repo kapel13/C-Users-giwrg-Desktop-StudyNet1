@@ -14,11 +14,14 @@ from typing import Any
 
 import streamlit as st
 
-# Anthropic Opus 4.7 pricing (per ARCH:4295) — USD per 1M tokens.
-_INPUT_USD_PER_M = 15.0
-_OUTPUT_USD_PER_M = 75.0
-_CACHE_WRITE_USD_PER_M = 18.75  # 25% premium over input
-_CACHE_READ_USD_PER_M = 1.50  # 10% of input cost
+# Anthropic Opus 4.7 pricing — USD per 1M tokens.
+# Verified empirically 2026-05-08 against Anthropic Console pricing page:
+# base input $5/M, output $25/M. Pre-2026-05 ARCH:4309 documented $15/$75
+# (3× higher) which was outdated; corrected here per LT-2 finding.
+_INPUT_USD_PER_M = 5.0
+_OUTPUT_USD_PER_M = 25.0
+_CACHE_WRITE_USD_PER_M = 6.25  # 25% premium over input (1.25× of $5)
+_CACHE_READ_USD_PER_M = 0.50  # 10% of input cost (0.10× of $5)
 
 
 def _estimate_cost_usd(stats: Any) -> float:

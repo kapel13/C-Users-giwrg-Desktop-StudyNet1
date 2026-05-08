@@ -91,3 +91,43 @@ Real free-fall composes BOTH; helicopter case uses only activation. Legacy `free
 
 **Status**: open — PR α queued, PR β deferred-pending-evidence
 **Related PRs / findings**: none (genuinely new gap; not covered by master plan §6 or §7)
+
+---
+
+## LT-2 — Sidebar cost calculator 3× over-estimates Opus 4.7 pricing
+
+**Date**: 2026-05-08
+**Severity**: 🟡 **Medium** — UX confusion, not functional bug. Tracking
+because cost-monitoring is critical for budget-conscious solo workflow + the
+upcoming 0.E ablation will rely on these numbers.
+
+**Observed**: Single Live LLM call (helicopter exercise — see LT-1) showed
+$0.49 in Streamlit sidebar `cumulative_usage` widget but Anthropic Console
+billed only $0.16 for the same call. Consistent **3.06× over-estimate**.
+
+**Root cause**: `_render_usage_sidebar.py:18-21` constants used 2026-04
+Opus 4.7 pricing ($15/M input, $75/M output) per ARCH:4309. Anthropic
+reduced Opus 4.7 prices ~3× sometime between 2026-04 and 2026-05; current
+rates verified by user against Anthropic pricing page: **$5/M input,
+$25/M output**.
+
+The cost calculation logic itself is correct (disjoint-set summation per
+Anthropic's `usage` API contract). The data inputs (token counts) match
+between sidebar and Console. Only the per-token-rate constants drifted
+from reality.
+
+**Fix applied 2026-05-08**:
+  - `_render_usage_sidebar.py:17-23` — 4 constants updated: input $5,
+    output $25, cache write $6.25 (1.25× input), cache read $0.50 (0.10× input)
+  - `ARCHITECTURE.md:4309` — token-budget note updated to reflect new pricing
+  - This entry in `live-testing-findings.md`
+
+**Validation**: re-run any Live call post-fix; sidebar should match Console
+within ±5% (rounding tolerance).
+
+**Status**: ✅ fixed in this commit
+**Related PRs / findings**: none — independent of master plan
+**Lesson learned**: external pricing constants need a verification cadence
+(quarterly?) since they drift independent of code changes. Consider
+auto-fetch via Anthropic API if it becomes available, or document a
+quarterly check in `methodology` doc.

@@ -4306,7 +4306,7 @@ The field `llm_api_key` is intentionally named generically — the provider dete
 
 **Layering note**: `bootstrap/container.py` deliberately imports from `subject_modules/physics/` (for `PhysicsCorrectionStore`). This is the one allowed top-down coupling in the dependency graph — the bootstrap layer's job is to wire concrete subject implementations into the generic interfaces. The architecture invariant tests in `tests/architecture/test_import_graph.py` exempt `bootstrap/` from the «no `subject_modules.physics` imports» rule that applies to `path_discovery/`, `llm_core/`, and `shared_kernel/`.
 
-**Token / cost budget per exercise** (back-of-envelope, **Anthropic Claude Opus 4.7** pricing as of 2026-04: $15/1M input, $75/1M output, ~4 chars per token for mixed Greek/English):
+**Token / cost budget per exercise** (back-of-envelope, **Anthropic Claude Opus 4.7** pricing as of 2026-05-08, verified empirically via Console: $5/1M input, $25/1M output — Anthropic reduced prices ~3× since 2026-04 spec write; cache write 1.25× input = $6.25/M, cache read 0.10× input = $0.50/M; ~4 chars per token for mixed Greek/English):
 
 > **Provider note**: v3.0 production target is Anthropic Claude (`claude-opus-4-7`), not OpenAI. The `LLMAdapter` Protocol stays provider-agnostic; the implementation lives in `llm_core/anthropic_adapter.py` (PR-04). OpenAI/Gemini adapters can be added later without spec changes. See `implementation/reviews/plan-deviations.md` PR-04 entries.
 
