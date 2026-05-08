@@ -111,13 +111,24 @@ def _render_issues(result: TeacherStatementPathFlowResult) -> None:
 
 
 def _render_raw_payload(result: TeacherStatementPathFlowResult) -> None:
+    """Pretty-print raw extraction payload as JSON; fall back to code block
+    on parse failure with a visible warning.
+
+    PR-C1 (closes finding 2.8): exception narrowed from bare `except` to
+    `json.JSONDecodeError` so non-parse-related failures (e.g., Streamlit
+    rendering bug) propagate visibly. The previous silent fallback masked
+    debug signal — now a malformed payload triggers `st.warning` with the
+    parse error, plus a code-block fallback so the teacher still sees the
+    raw text.
+    """
     payload = result.ingestion.raw_extraction_payload
     if not payload:
         return
     with st.expander("Raw extraction payload", expanded=False):
         try:
             st.json(json.loads(payload))
-        except Exception:
+        except json.JSONDecodeError as exc:
+            st.warning(f"Raw payload is not valid JSON ({exc.msg} at line {exc.lineno}, col {exc.colno})")
             st.code(payload, language="json")
 
 

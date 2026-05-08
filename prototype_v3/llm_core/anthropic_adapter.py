@@ -205,6 +205,23 @@ class AnthropicAdapter:
             or `None` if no system message was present.
           - remaining_messages: messages with system entries removed.
         """
+        system_msgs = [msg for msg in messages if msg.get("role") == "system"]
+        # PR-C1 invariant: callers MUST construct at most one `role: system`
+        # entry. Anthropic's API supports a single top-level `system` value
+        # (string OR list of blocks for cache_control). Accumulating across
+        # multiple `role: system` entries silently mixes shapes (e.g., one
+        # str + one list) — the resulting payload is still accepted by the
+        # API but the cache-control markers from the second-and-later
+        # blocks may collide with the first message's plain text. This
+        # assertion catches the prompt-builder bug at construction time.
+        if len(system_msgs) > 1:
+            raise ValueError(
+                f"Multiple `role: system` messages ({len(system_msgs)}) — "
+                "Anthropic API expects at most one. Concatenate the system "
+                "content into a single message (use list-of-blocks for "
+                "cache_control segments) before calling parse_structured."
+            )
+
         system_blocks: list[Any] = []
         remaining: list[dict] = []
         for msg in messages:

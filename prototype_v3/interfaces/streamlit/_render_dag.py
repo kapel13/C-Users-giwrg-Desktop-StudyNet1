@@ -140,10 +140,22 @@ def render_dag_table(dag: PathDAG) -> None:
 
 
 def render_path_dag(dag: PathDAG) -> None:
-    """Render a PathDAG: graphviz primary, table fallback."""
+    """Render a PathDAG: graphviz primary, table fallback.
+
+    PR-C1 (closes finding 2.7): exception narrowed from bare `except` to
+    the specific failure modes — graphviz binary not on PATH, or the
+    `graphviz` Python package not installed. Other exceptions (e.g., a
+    bug in `_build_dot` itself) propagate for visible debugging instead
+    of being silenced as «graphviz unavailable».
+    """
     try:
         dot = _build_dot(dag)
         st.graphviz_chart(dot)
-    except Exception:
+    except (ImportError, FileNotFoundError):
+        # ImportError: `graphviz` Python package missing.
+        # FileNotFoundError: defensive — current Streamlit renders DOT
+        # client-side via vis.js (no subprocess), but kept for future-
+        # proofing against pygraphviz fallbacks or version changes that
+        # may shell out.
         st.info("Graphviz unavailable — showing table view.")
         render_dag_table(dag)
