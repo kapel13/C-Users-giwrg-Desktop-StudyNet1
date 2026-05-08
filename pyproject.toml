@@ -59,8 +59,10 @@ omit = [
     # Student-side modules deferred to v3.x (recognizer/matcher cycle)
     "prototype_v3/student_input_parser/*",
     "prototype_v3/submission_evaluation/*",
-    # UI surfaces — covered by smoke tests, not unit-level coverage
-    "prototype_v3/interfaces/streamlit/*",
+    # UI surfaces — covered by smoke tests, not unit-level coverage.
+    # `**` ensures recursion into `pages/` (PR-UI-1) regardless of coverage.py
+    # version-dependent single-`*` glob semantics.
+    "prototype_v3/interfaces/streamlit/**",
     "prototype_v3/interfaces/cli/*",
     # Symbolic engine placeholder (future sympy work)
     "prototype_v3/path_discovery/engines/symbolic/*",
