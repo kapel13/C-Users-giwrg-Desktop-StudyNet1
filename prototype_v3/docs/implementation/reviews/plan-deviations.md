@@ -1273,3 +1273,37 @@ Plus 3 NEW non-degenerate tests pinning the corrected convention:
 **Spec sanction**: explicit — `findings/2026-05-04-findings-plus-bfs-implementation-plan.md` §6 PR-BFS-1 names this as the canonical Sprint 3 ship-pair with PR-DAG-1.
 
 **Sprint 3 status**: ✅ COMPLETE — PR-DAG-1 (a280911 + 86b0421) shipped earlier; PR-BFS-1 ships in this commit.
+
+---
+
+## Decision 0.E sealed — PR-A7 SKIPPED (2026-05-09)
+
+**Sealed by ablation report**: `spot-checks/2026-05-09-model-ablation-results.md`
+
+**Outcome**: REJECT model switch. Opus 4.7 retained as default.
+
+**Per Sprint 4 execution plan §6 decision tree**:
+- Sonnet 4.6 regresses in 2 critical categories (`multi_goal_simple` 1.00→0.83,
+  `multi_segment_friction` 1.00→0.83) with only 8% cost saving + 2× latency.
+  Hybrid PR-A7 wouldn't help (regressions are in the same use case being
+  routed). → REJECT.
+- Haiku 4.5 fails catastrophically (guarded outcome) on `multi_segment_friction`
+  + hallucinates 5 extra quantities on `two_body_contact_flat` that would break
+  the BFS. 74% cost saving doesn't offset production-blocking failure modes. →
+  REJECT.
+
+**`bootstrap/settings.py:50`** unchanged (`llm_model: str = "claude-opus-4-7"`).
+
+**Empirical baseline** (24 live calls, $0.586 cost):
+- Opus 4.7: 0.958 acc, $0.269, 9.9s avg latency
+- Sonnet 4.6: 0.917 acc, $0.248, 19.3s avg latency
+- Haiku 4.5: 0.812 acc (incl. 1 guarded), $0.070, 12.1s avg latency
+
+**Side observation** — Anthropic prompt cache reduced full-run cost from
+projected $1.80 to actual $0.59 (-67%). Confirms PR-21 caching strategy
+delivers material savings on bulk operations.
+
+**Future scope (v3.x)**: per-fixture-complexity routing (Haiku for simple,
+Opus for complex) requires upstream difficulty classification — out of v3.0.
+Encounter fixture spec issue (all 3 models autogenerate `relations`) flagged
+for PR-C3 or v3.x cleanup.
