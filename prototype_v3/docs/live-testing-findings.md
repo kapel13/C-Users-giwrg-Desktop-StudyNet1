@@ -131,3 +131,107 @@ within ±5% (rounding tolerance).
 (quarterly?) since they drift independent of code changes. Consider
 auto-fetch via Anthropic API if it becomes available, or document a
 quarterly check in `methodology` doc.
+
+---
+
+## LT-3 — Cliff projectile (asymmetric multi-segment) goal δ unreachable
+
+**Date**: 2026-05-08
+**Severity**: 🟠 **High** — common physics topic (κατακόρυφη ρίψη από γκρεμό
+με γωνία) silently produces 0 paths for the «οριζόντια απόσταση» (range)
+goal, even though the rule library APPEARS to support it.
+
+**Exercise** (LLM-extracted via Live mode, parsed_exercise OK):
+> «Από την κορυφή κατακόρυφου γκρεμού ύψους H=80 m, εκτοξεύεται βλήμα
+> m=2 kg με v₀=25 m/s υπό φ=37° πάνω από το οριζόντιο. Δίνεται g=10,
+> ημ37°=0.6, συν37°=0.8. Να βρεθεί: α) χρόνος ανόδου, β) μέγιστο ύψος,
+> γ) συνολικός χρόνος πτήσης, δ) οριζόντια απόσταση μέχρι πρόσκρουση,
+> ε) ταχύτητα στην πρόσκρουση.»
+
+3 phases: `launch_0` (y=80) → `apex_1` (apex event) → `impact_2`
+(ground_impact event, y=0). Asymmetric flight (launch ≠ impact level).
+
+**Observed** at default `max_paths=20_000`:
+
+| Goal | Quantity | Result |
+|---|---|---|
+| α (χρόνος ανόδου) | `dt\|launch_0\|apex_1\|b1` | ✅ ready |
+| β (μέγιστο ύψος) | `y\|apex_1\|b1` | ✅ ready |
+| γ (συνολικός χρόνος) | `dt\|launch_0\|impact_2\|b1` | ✅ ready |
+| **δ (οριζόντια απόσταση)** | `dx\|launch_0\|impact_2\|b1` | ❌ **fallback, 0 paths** |
+| ε (ταχύτητα impact) | `vm\|impact_2\|b1` | ✅ ready |
+
+Verified empirically with depth scan (test script run at HEAD):
+```
+depth=13: cores=0  -- FAIL NO PATH
+depth=14: cores=0  -- FAIL NO PATH
+depth=15: cores=0  -- FAIL NO PATH
+```
+
+→ **NOT a depth issue**.
+
+**Initial wrong diagnosis** (corrected by user's sharp review):
+
+First read suggested «missing linkage rules» (state ↔ segment + multi-segment
+composition). User pushed back: *«these rules already exist in many
+families»*. **They do.** Confirmed in:
+
+- `subject_modules/physics/domain/structural_laws.py::structural_x_composition_rules`
+  (3 variants: `dx = x_end - x_start`, `x_end = x_start + dx`, `x_start = x_end - dx`)
+- `structural_y_composition_rules` (analogous for y axis)
+- `structural_segment_composition_rules` (multi-segment additive composition
+  for `dt`, `dx`, `dy`, `ds`)
+- Called from `skill_rules.py:404-416` for ALL ordered phase pairs (i, j)
+  with j > i — including the (launch_0, impact_2) span
+
+**True root cause: TBD — requires deeper investigation**.
+
+Hypotheses to test:
+1. **Goal-relevance pruning** (PR-13d backward sweep) excluding a needed
+   rule. The `_compute_goal_relevant_rules` filters rules to only those
+   transitively contributing to the goal — verify it includes
+   `structural_segment_composition` for `dx|launch_0|impact_2`.
+2. **vx-constant linking** missing across phases. `vx|launch_0|b1`,
+   `vx|apex_1|b1`, `vx|impact_2|b1` are 3 distinct state quantities;
+   `ax=0` preload makes them numerically equal but no rule explicitly
+   links them. Check if `constant_segment_quantity_linking_rules` is
+   emitted for vx.
+3. **Numerical guard** (`RuleSkipped` from `safe_div`) failing for
+   intermediate division at `dy=0` or `vy=0` boundaries. Apex has
+   `vy=0` which could trip kinematic rules using `dt = (v_end - v_start)/a`
+   with `a=0` (oh wait, ax=0 in horizontal direction; v_end=v_start
+   means dt=0/0 = RuleSkipped). This could break `dx_apex_impact`
+   chain via uniform-x kinematics.
+4. **Sign convention** — symmetric kinematic rule `v² = v0² + 2as`
+   admits 2 solutions; rule may produce wrong sign for `vy_impact`,
+   then break downstream `dt_apex_impact = (vy_impact - 0) / -g`.
+5. **Multi-segment rule activation gating** — maybe
+   `structural_segment_composition_rules` only emits for `dt/dy/ds` but
+   silently skips `dx` for asymmetric flights. Check
+   `ADDITIVE_SEGMENT_NAMES` policy.
+
+**Why other goals work**:
+- α, β, γ, ε use chains that don't transit `dx|launch_0|impact_2`
+- α uses single-segment `dt|launch_0|apex_1`
+- β uses `y_apex = y_launch + dy_launch_apex` (forward y-composition direct)
+- γ probably uses `dt_total = dt_launch_apex + dt_apex_impact` (segment
+  composition for dt)
+- ε likely uses energy approach: `Em_impact = Em_launch` with `W_grav =
+  m·g·(y_launch - y_impact) = m·g·80`
+
+Only δ requires the full `dx_total` chain through 3-phase kinematics.
+
+**Recommended fix**: TBD — need investigation first. Could be:
+- **Quick fix** if hypothesis 2 (add vx-constant linking via
+  `constant_segment_quantity_linking_rules` for vx in projectile-x regime)
+- **Algorithmic fix** if hypothesis 1 (rework goal-relevance pruning)
+- **Numerical fix** if hypothesis 3 (handle apex boundary specially)
+- **Spec fix** if hypothesis 4 (add sign convention rule for vertical
+  square-root)
+
+**Effort**: investigation ~30-60min; fix depends on root cause.
+
+**Status**: open — investigation deferred to next session
+**Related**: LT-1 (different rule library gap, same family of «multi-segment
+projectile with non-trivial coordinates»). Both unblocked once their root
+causes are isolated.
