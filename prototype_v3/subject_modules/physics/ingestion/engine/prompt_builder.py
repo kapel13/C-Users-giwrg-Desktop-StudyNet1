@@ -45,12 +45,10 @@ PR-19's job. This module is a pure prompt-construction utility.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from typing import Any
 
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
-    ParsedExercise,
     ValidationError,
 )
 
@@ -59,9 +57,10 @@ from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
 # ----------------------------------------------------------------------
 EXAMPLE_BLOCK_MARKER = "### Example:"
 
-# Cap on the JSON-Schema serialized size (R9). Refactor the schema if this
-# fires. PR-23 will add a CI guard around this same threshold.
-_SCHEMA_SIZE_CAP_BYTES = 30 * 1024
+# PR-C2 (finding 2.5): `_SCHEMA_SIZE_CAP_BYTES` and the `import json` were
+# only used by `get_response_format` (v2-era OpenAI dead branch). Schema-
+# size CI guard is now owned by `tests/architecture/` (proper home for
+# spec-level invariants).
 
 
 # ======================================================================
@@ -560,26 +559,23 @@ def build_extraction_prompt(
 
 
 def get_response_format() -> dict[str, Any]:
-    """Build the OpenAI structured-outputs `response_format` dict.
+    """Stub for the OpenAI structured-outputs `response_format` dict.
 
-    Asserts the serialized schema is < 30 KB (R9). If this fires, refactor
-    the schema (RelationSpec.kind enum into $defs is the most likely lever).
+    Closes finding 2.5 (PR-C2): the v2-era OpenAI body was dead code in
+    v3.0 — the production path uses Anthropic tool-use (see
+    `llm_core/anthropic_adapter.py`). Kept as a callable stub so any
+    future v3.x OpenAI adapter knows where to wire response_format
+    construction.
+
+    R9 schema-size assertion has been moved to `tests/architecture/`
+    (where it belongs as a CI guard) — was previously inlined here as a
+    runtime assert that nobody invoked since the function was unused.
     """
-    schema = ParsedExercise.model_json_schema()
-    fmt: dict[str, Any] = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "ParsedExercise",
-            "strict": True,
-            "schema": schema,
-        },
-    }
-    size = len(json.dumps(fmt, ensure_ascii=False).encode("utf-8"))
-    assert size < _SCHEMA_SIZE_CAP_BYTES, (
-        f"ParsedExercise response_format is {size} bytes — exceeds R9 cap of "
-        f"{_SCHEMA_SIZE_CAP_BYTES} bytes. Refactor RelationSpec.kind enum into $defs."
+    raise NotImplementedError(
+        "OpenAI response_format deferred to v3.x; v3.0 uses Anthropic tool-use "
+        "via `llm_core.anthropic_adapter.AnthropicAdapter`. See ARCHITECTURE.md "
+        "§RQ-8 + plan-deviations PR-04 for the provider-selection rationale."
     )
-    return fmt
 
 
 __all__ = [
@@ -587,5 +583,7 @@ __all__ = [
     "SYSTEM_PROMPT",
     "build_cot_prompt",
     "build_extraction_prompt",
-    "get_response_format",
+    # `get_response_format` removed from public API per PR-C2 finding 2.5
+    # — was a v2-era OpenAI dead branch never invoked in v3.0 production.
+    # The callable stub remains for v3.x reference but is not exported.
 ]

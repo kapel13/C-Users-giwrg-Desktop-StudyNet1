@@ -1020,9 +1020,9 @@ class OpenAIAdapter:
 
 `container.py` instantiates the correct adapter based on `BootstrapSettings.llm_provider` (see RQ-8). The physics ingestion layer (`prompt_builder`, `ingest_statement`) only ever sees `LLMAdapter` — never the concrete class.
 
-**`correction_store.py`** — generic correction lookup store. Holds `(key: frozenset[str], wrong: str, correct: str)` triples. The key is an opaque `frozenset[str]` — the store does not know or care what the key represents. Returns correction pairs for exact key match; no subject-specific logic here.
+**`correction_store.py` — DELETED in PR-C2 (Decision 0.D Option b sealed 2026-05-06).** The generic `(key: frozenset[str], wrong: str, correct: str)` store had a single concrete consumer (`physics/ingestion/correction_store.py::PhysicsCorrectionStore`) that didn't actually import the generic — the wrapper was always standalone. The generic abstraction was YAGNI for v3.0; if a future v3.x subject (e.g., chemistry) needs a parallel store, fork the physics implementation rather than reintroduce a single-consumer abstraction. See `reviews/spot-checks/2026-05-05-correction-store-disposition.md` §5 for the full rationale.
 
-Physics-specific key construction (`regime_tags + phase_counts + phase_events → frozenset[str]`) and the `CorrectionExample` dataclass live in `physics/ingestion/correction_store.py`, which wraps this generic store. See OD-4 for the full resolution.
+The canonical correction store in v3.0 is `physics/ingestion/correction_store.py` (sole implementation, no llm_core dependency).
 
 ### `subject_modules/physics/domain/`
 
@@ -2965,7 +2965,7 @@ Parses the raw OpenAI API response into a `ParsedExercise`. With structured outp
 
 #### `correction_store.py`
 
-Physics-specific wrapper over `llm_core/correction_store.py`. `scenario_id` is never used. See OD-4 for the module-placement decision.
+Physics-specific correction store with JSON persistence + auto-harvest hook. PR-C2 (Decision 0.D Option b sealed 2026-05-06): formerly described as a «wrapper over llm_core/correction_store.py», but the wrapper was always standalone (no llm_core import) and the generic was deleted. This module is the canonical correction store in v3.0. `scenario_id` is never used.
 
 **Backend: JSON file** (`corrections.json`). Chosen over SQLite because the v3.0 corrections collection is small (< 100 entries), commit-friendly (diffs reviewable in PRs), and zero-ops (no DB migration story). Migration to SQLite is trivial when scale warrants.
 
@@ -3636,7 +3636,8 @@ FORBIDDEN_FROM_LLM_CORE = {"prototype_v3.subject_modules.physics"}
 LLM_CORE_MODULES = [
     "prototype_v3.llm_core.llm_adapter",
     "prototype_v3.llm_core.openai_adapter",
-    "prototype_v3.llm_core.correction_store",
+    "prototype_v3.llm_core.anthropic_adapter",
+    # `llm_core.correction_store` deleted in PR-C2 (Decision 0.D Option b).
 ]
 
 # Guard 3: solve-path teacher modules never import scenario.py or the student-side stubs.
@@ -3978,22 +3979,15 @@ inclined_plane.newton_perp:       fnn = m·an_perp  (+ inverses)
 
 ---
 
-### OD-4: `correction_store.py` module placement — RESOLVED
+### OD-4: `correction_store.py` module placement — REVISED 2026-05-06 (Decision 0.D)
 
-**Decision**: Option (b) — split into a generic store in `llm_core/` and a physics-specific wrapper in `physics/ingestion/`.
+**Original v3.0 decision**: split into a generic store in `llm_core/` and a physics-specific wrapper in `physics/ingestion/`.
 
-**`llm_core/correction_store.py`** (generic, no physics knowledge):
-- Holds `(key: frozenset[str], wrong: str, correct: str)` triples.
-- The key is an opaque `frozenset[str]`. The store does not interpret it.
-- Exposes `lookup(key: frozenset[str]) -> list[tuple[str, str]]` and `store(key, wrong, correct)`.
-- No concept of exercises, regimes, phases, or events.
+**Revised decision (Decision 0.D Option b sealed 2026-05-06, shipped PR-C2)**: collapse the split. Generic `llm_core/correction_store.py` was DELETED. The `physics/ingestion/correction_store.py` was always standalone (didn't import the generic) — the wrapper was YAGNI for v3.0.
 
-**`physics/ingestion/correction_store.py`** (physics-specific wrapper):
-- Defines `CorrectionExample` dataclass: `regime_tags`, `phase_events`, `phase_counts`, `statement`, `wrong_output`, `correct_output`, `correction_reason`.
-- Defines `build_lookup_key(exercise: ParsedExercise) -> frozenset[str]` — builds the opaque key from regime tags + sorted phase counts + phase event names.
-- Wraps the generic store: `query(exercise: ParsedExercise) -> list[CorrectionExample]` calls `build_lookup_key`, then delegates to the generic store. Falls back to tags-only key if no exact match.
+**Rationale for revision**: the generic store had a single concrete consumer that didn't actually use it as a backend. The «reusable for a future math module» argument never materialized — and if it does in v3.x, the right move is to fork the working physics implementation rather than reintroduce a single-consumer abstraction. See `reviews/spot-checks/2026-05-05-correction-store-disposition.md` for the full disposition spec.
 
-**Rationale**: `llm_core` stays fully generic and reusable for a future math module. Physics-specific key construction and `CorrectionExample` schema live entirely in the physics layer. The generic store is a pure key→value lookup with no subject awareness.
+**v3.0 reality**: `physics/ingestion/correction_store.py` is the canonical correction store. It defines `CorrectionExample` + `PhysicsCorrectionStore` + JSON persistence + auto-harvest hooks — all in one module, no llm_core dependency.
 
 ---
 

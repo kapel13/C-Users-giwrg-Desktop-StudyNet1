@@ -1307,3 +1307,37 @@ delivers material savings on bulk operations.
 Opus for complex) requires upstream difficulty classification — out of v3.0.
 Encounter fixture spec issue (all 3 models autogenerate `relations`) flagged
 for PR-C3 or v3.x cleanup.
+
+---
+
+## PR-C2 — Generic CorrectionStore deletion (Decision 0.D Option b sealed) — shipped 2026-05-09
+
+**Closes findings**: 3.4 (CorrectionStore wrapper redundancy), 8.2 final (was interim PR-A5).
+
+**Spec source**: `reviews/spot-checks/2026-05-05-correction-store-disposition.md` §5 disposition spec + Sprint 4 execution plan §8 Step 3.
+
+**WHY**: the v3.0-era OD-4 split (generic store in `llm_core/`, physics wrapper in `subject_modules/`) was a planned abstraction for «future cross-subject reuse». Empirically, the wrapper never imported the generic — `PhysicsCorrectionStore` was always standalone. The generic had a single non-consumer. YAGNI for v3.0; if v3.x adds a chemistry/math module, fork the working physics implementation rather than reintroduce a single-consumer abstraction.
+
+**Changes**:
+- **Deleted**: `prototype_v3/llm_core/correction_store.py` (47 LOC)
+- **Deleted**: `prototype_v3/tests/llm_core/test_correction_store.py` (129 LOC)
+- **Edited**: `llm_core/__init__.py` — removed `CorrectionStore` import + `__all__` entry; updated docstring
+- **Edited docs** (5 sites):
+  - `ARCHITECTURE.md` (§"correction_store.py" L1023, §"physics/ingestion/correction_store.py" L2966, §test_import_graph LLM_CORE_MODULES list L3636-3640, §OD-4 entire L3982-3997)
+  - `migration-and-risks.md` (correction_store row in migration table + bullet in §"Detailed module-by-module migration")
+  - `pr-details.md` PR-17 entry (clarified standalone status)
+  - `physics/ingestion/correction_store.py` self-misdescription L1-9
+  - `physics/ingestion/__init__.py` stale dep comment L31
+
+**Verification**:
+- pytest: physics correction_store tests still pass (no llm_core dep removed from physics).
+- Architecture guards: `LLM_CORE_MODULES` list updated; no module references the deleted file.
+- mypy --strict: clean on touched files.
+
+**Side note — also in PR-C2**:
+- finding 2.4 — `dynamics_laws.py` g-rule emit fix (once per body, not per segment). Expected to shift `_UNIQUE_CORES_BASELINE` per regression-pin contract.
+- finding 2.5 — `prompt_builder.get_response_format()` v2-era OpenAI dead branch replaced with `NotImplementedError` stub.
+- finding 3.5 — `generate_path_trees.py` CLI try/except + exit 3.
+- finding 8.5 — `evaluate_submission.py` defer pattern aligned with `openai_adapter.py`.
+
+**Status**: ✅ shipped in PR-C2 commit (this same commit).

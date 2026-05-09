@@ -1,12 +1,18 @@
-"""physics/ingestion/correction_store.py — physics-specific wrapper over
-the generic `llm_core.correction_store`, plus JSON persistence + auto-
-harvest hook (PR-17).
+"""physics/ingestion/correction_store.py — physics-specific correction
+store with JSON persistence + auto-harvest hook (PR-17, refined PR-C2).
 
 Per ARCHITECTURE.md §"correction_store.py" (under physics/ingestion) +
-§OD-4 (split policy: generic store stays in llm_core, physics-specific
-key construction lives here) + §DF-3 (sequential schema-version
-migration policy — v3.0 ships at schema_version=1; future bumps are
-deferred to v3.x) + pr-details PR-17.
+§DF-3 (sequential schema-version migration policy — v3.0 ships at
+schema_version=1; future bumps are deferred to v3.x) + pr-details PR-17.
+
+PR-C2 (Decision 0.D Option b sealed 2026-05-06): the v3.0-era split
+between a generic `llm_core.correction_store.CorrectionStore` and this
+physics-specific wrapper has been collapsed — the generic store was
+never imported by this module (always standalone) and had no other
+consumers. The generic was deleted in PR-C2. This module is the sole
+correction-store implementation in v3.0; future v3.x subjects (e.g.,
+chemistry) can fork and rename if a generic abstraction becomes useful
+when there's actual reuse.
 
 Public API
 ----------

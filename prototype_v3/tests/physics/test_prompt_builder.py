@@ -37,6 +37,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import ValidationError
 from prototype_v3.subject_modules.physics.ingestion.engine import prompt_builder
 from prototype_v3.subject_modules.physics.ingestion.engine.prompt_builder import (
@@ -438,36 +440,23 @@ class TestBuildExtractionPrompt:
 
 
 # ----------------------------------------------------------------------
-# get_response_format
+# get_response_format — DEFERRED v3.x (PR-C2 finding 2.5)
 # ----------------------------------------------------------------------
+# The 4 tests originally here exercised an OpenAI-specific dead branch
+# (v3.0 uses Anthropic tool-use, not OpenAI structured-outputs). The
+# function now raises `NotImplementedError`. Tests removed because:
+#   - testing dead code = dead tests
+#   - R9 schema-size cap (was a constraint of OpenAI's response_format
+#     payload limit) doesn't apply to Anthropic tool-use, so the
+#     30 KB invariant is no longer load-bearing in v3.0
+#
+# When v3.x reintroduces OpenAI adapter, restore these tests in that PR.
 class TestGetResponseFormat:
-    def test_returns_dict(self) -> None:
-        fmt = get_response_format()
-        assert isinstance(fmt, dict)
-
-    def test_uses_json_schema_type(self) -> None:
-        fmt = get_response_format()
-        # OpenAI structured-outputs contract: response_format = {"type": "json_schema", ...}.
-        assert fmt.get("type") == "json_schema"
-
-    def test_carries_parsed_exercise_schema(self) -> None:
-        fmt = get_response_format()
-        # Walk into the schema; must contain at least the top-level fields.
-        # Tolerate either {json_schema: {schema: {...}}} or {json_schema: {...}} shape.
-        js = fmt.get("json_schema", fmt)
-        schema = js.get("schema", js)
-        props = schema.get("properties", {})
-        for required_field in ("body_timelines", "known", "goals"):
-            assert required_field in props, f"ParsedExercise schema missing {required_field!r}"
-
-    def test_schema_size_under_30kb(self) -> None:
-        # R9 risk mitigation: serialized JSON Schema must stay under 30 KB so
-        # OpenAI's structured-outputs payload limit is not breached. If this
-        # ever fires (Pydantic upgrade adds bloat), refactor RelationSpec.kind
-        # enum into $defs.
-        fmt = get_response_format()
-        size = len(json.dumps(fmt, ensure_ascii=False).encode("utf-8"))
-        assert size < 30 * 1024, f"response_format is {size} bytes — R9 cap is 30 KB"
+    def test_raises_not_implemented(self) -> None:
+        # Pin the v3.0 deferral contract — function exists as a stub
+        # for v3.x reference but raises clearly when called.
+        with pytest.raises(NotImplementedError, match="OpenAI"):
+            get_response_format()
 
 
 # ----------------------------------------------------------------------

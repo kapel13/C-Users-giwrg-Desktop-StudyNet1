@@ -166,10 +166,41 @@ def weight_magnitude_laws(
     phases: tuple[str, ...],
     body: int = 1,
 ) -> tuple[RuleVariant, ...]:
-    """Weight magnitude (`w = m·g`) over each ordered phase pair, with both inverses."""
+    """Weight magnitude (`w = m·g`) per ordered phase pair, with both inverses.
+
+    PR-C2 (finding 2.4): the `g`-producing inverse rule is emitted ONCE
+    per body using the first-segment's `w` as input — pre-PR-C2 emitted
+    one copy per (start, end) pair. Since `g` is a global constant
+    (`gravity()` returns the same QuantityRef regardless of segment),
+    those copies were redundant — only the first one could ever fire at
+    runtime (subsequent blocked by BFS `state.has(produces)` precondition).
+    Cleanup reduces rule-library size for typical multi-segment exercises
+    by ~`3·(n_pairs - 1)` rules per body, where `n_pairs = C(n_phases, 2)`.
+
+    Note: `m`-producing inverse remains per-pair (finding 2.4 was scoped
+    to `g`). Tracked as a v3.x cleanup if the same redundancy pattern
+    becomes worth eliminating.
+    """
     mass = body_constant("m", body)
     grav = gravity()
     rules: list[RuleVariant] = []
+
+    # PR-C2 finding 2.4: emit `g`-derivation ONCE per body using the
+    # first segment's `w` as input.
+    if len(phases) >= 2:
+        first_start, first_end = phases[0], phases[1]
+        first_w = segment("w", first_start, first_end, body)
+        rules.append(
+            RuleVariant(
+                id=f"dynamics.weight_magnitude::g::{first_start}::{first_end}::b{body}",
+                family="dynamics.weight_magnitude",
+                needs=(first_w, mass),
+                input_names=("w", "m"),
+                produces=grav,
+                formula_text=f"{grav.render()} = {first_w.render()}/{mass.render()}",
+                compute_fn=lambda *, w, m: safe_div(w, m),
+            )
+        )
 
     for start_index in range(len(phases) - 1):
         for end_index in range(start_index + 1, len(phases)):
@@ -197,15 +228,8 @@ def weight_magnitude_laws(
                         formula_text=f"{mass.render()} = {w.render()}/{grav.render()}",
                         compute_fn=lambda *, w, g: safe_div(w, g),
                     ),
-                    RuleVariant(
-                        id=f"dynamics.weight_magnitude::g::{start}::{end}::b{body}",
-                        family="dynamics.weight_magnitude",
-                        needs=(w, mass),
-                        input_names=("w", "m"),
-                        produces=grav,
-                        formula_text=f"{grav.render()} = {w.render()}/{mass.render()}",
-                        compute_fn=lambda *, w, m: safe_div(w, m),
-                    ),
+                    # `g`-producing rule moved out of this loop — emitted
+                    # once per body above (PR-C2 finding 2.4).
                 )
             )
 

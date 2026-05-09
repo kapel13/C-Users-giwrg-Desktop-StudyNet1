@@ -1,20 +1,22 @@
 """llm_core — Subject-agnostic LLM infrastructure.
 
 NEW package in v3. Provides a provider-agnostic LLM Protocol plus the
-production adapter (Anthropic Claude — current target) and a generic
-correction-pair store.
+production adapter (Anthropic Claude — current target).
 
 Files:
   llm_adapter.py        — LLMAdapter Protocol (runtime_checkable)
   anthropic_adapter.py  — AnthropicAdapter implementation (tool-use mechanism)
-  correction_store.py   — Generic key→pairs store (frozenset[str] keys)
 
-NOT here (moved to subject modules):
-  prompt_builder.py        → subject_modules/physics/ingestion/engine/
-  response_parser.py       → subject_modules/physics/ingestion/engine/
-  regime_rule_registry.py  → subject_modules/physics/ingestion/engine/
-  scoped_quantity_builder.py → subject_modules/physics/ingestion/engine/
-  mappers.py               → subject_modules/physics/ingestion/engine/
+NOT here:
+  - prompt_builder.py / response_parser.py / regime_rule_registry.py /
+    scoped_quantity_builder.py / mappers.py
+    → subject_modules/physics/ingestion/engine/
+  - correction_store.py — DELETED in PR-C2 (Decision 0.D Option b sealed
+    2026-05-06). The generic key→pairs store had a single concrete
+    consumer (PhysicsCorrectionStore in subject_modules/) that didn't
+    actually import the generic — the wrapper was always standalone. The
+    abstraction was YAGNI for v3.0; future v3.x subjects (chemistry?)
+    can reintroduce a generic if needed.
 
 Design principle:
   llm_core knows HOW to call an LLM.
@@ -22,16 +24,13 @@ Design principle:
 
 Dependency invariant (CI-enforced via tests/architecture/test_import_graph.py
 Guard 2, ships in PR-04b): nothing under `llm_core/` imports from
-`subject_modules/`. The store is generic; physics-specific keys are
-constructed in PR-17's wrapper.
+`subject_modules/`.
 """
 
 from prototype_v3.llm_core.anthropic_adapter import AnthropicAdapter
-from prototype_v3.llm_core.correction_store import CorrectionStore
 from prototype_v3.llm_core.llm_adapter import LLMAdapter
 
 __all__ = [
     "AnthropicAdapter",
-    "CorrectionStore",
     "LLMAdapter",
 ]

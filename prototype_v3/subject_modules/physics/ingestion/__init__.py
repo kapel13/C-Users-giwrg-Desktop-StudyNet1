@@ -27,8 +27,10 @@ Structure:
       generate_paths_from_live_statement.py  Live (real OpenAI) variant
 
 Depends on:
-  llm_core.openai_adapter          (for live API calls)
-  llm_core.correction_store        (for few-shot corrections)
+  llm_core.anthropic_adapter       (for live API calls — v3.0 production)
+  physics.ingestion.correction_store  (for few-shot corrections — PR-C2:
+                                       generic llm_core.correction_store
+                                       deleted, this module is canonical)
   physics.domain.*                 (for scenario resolution, QuantityRef building)
   path_discovery.application.*     (for teacher path generation)
   shared_kernel.*                  (for QuantityRef, contracts)

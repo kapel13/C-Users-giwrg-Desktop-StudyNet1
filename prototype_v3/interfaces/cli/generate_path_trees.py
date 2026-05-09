@@ -135,43 +135,58 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: extraction file not found: {args.extraction_file}", file=sys.stderr)
         return 2
 
-    discovery_config = (
-        DiscoveryConfig(max_paths=args.config_max_paths) if args.config_max_paths is not None else None
-    )
-
-    settings = BootstrapSettings.from_env()
-    container = build_container(settings)
-
-    if cached_mode:
-        extraction_payload = args.extraction_file.read_text(encoding="utf-8")
-        result = generate_paths_from_statement(
-            statement_text=statement_text,
-            extraction_payload=extraction_payload,
-            container=container,
-            discovery_config=discovery_config,
-        )
-    else:
-        result = generate_paths_from_live_statement(
-            statement_text=statement_text,
-            container=container,
-            discovery_config=discovery_config,
+    # PR-C2 finding 3.5: wrap orchestration in try/except so programmer
+    # errors (e.g., a bug bubbling up from path discovery) exit with code
+    # 3 instead of an uncaught traceback. Distinct from exit 2 (input
+    # file missing) so CI / shell scripts can distinguish.
+    try:
+        discovery_config = (
+            DiscoveryConfig(max_paths=args.config_max_paths) if args.config_max_paths is not None else None
         )
 
-    out_payload = {
-        "contract_version": result.contract_version,
-        "outcome_code": result.outcome_code,
-        "summary": result.summary,
-        "path_generation_executed": result.path_generation_executed,
-        "path_trees": _serialize_path_trees(result.path_trees),
-    }
-    args.output_file.parent.mkdir(parents=True, exist_ok=True)
-    args.output_file.write_text(json.dumps(out_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        settings = BootstrapSettings.from_env()
+        container = build_container(settings)
 
-    _print_summary(result)
-    if args.diagnostic_report:
-        _print_diagnostic(result)
-    if args.report_usage:
-        _print_usage(container)
+        if cached_mode:
+            extraction_payload = args.extraction_file.read_text(encoding="utf-8")
+            result = generate_paths_from_statement(
+                statement_text=statement_text,
+                extraction_payload=extraction_payload,
+                container=container,
+                discovery_config=discovery_config,
+            )
+        else:
+            result = generate_paths_from_live_statement(
+                statement_text=statement_text,
+                container=container,
+                discovery_config=discovery_config,
+            )
+
+        out_payload = {
+            "contract_version": result.contract_version,
+            "outcome_code": result.outcome_code,
+            "summary": result.summary,
+            "path_generation_executed": result.path_generation_executed,
+            "path_trees": _serialize_path_trees(result.path_trees),
+        }
+        args.output_file.parent.mkdir(parents=True, exist_ok=True)
+        args.output_file.write_text(json.dumps(out_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        _print_summary(result)
+        if args.diagnostic_report:
+            _print_diagnostic(result)
+        if args.report_usage:
+            _print_usage(container)
+    except Exception as exc:
+        print(
+            f"ERROR: orchestration crashed — {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        # Re-raise as traceback to stderr for debug visibility, but exit 3
+        # so wrappers can distinguish programmer-error from input-error.
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        return 3
 
     return 0
 

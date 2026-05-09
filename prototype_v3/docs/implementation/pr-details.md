@@ -1351,7 +1351,9 @@ prototype_v3/subject_modules/physics/ingestion/engine/
 
 ### PR-17 — `physics/ingestion/correction_store.py` + `corrections.json`
 
-**Goal**: ship the physics-specific wrapper over the generic `llm_core.correction_store`. Includes the `CorrectionExample` schema, `build_lookup_key`, `query`, `query_by_text`, and the `harvest` hook.
+**Goal**: ship the physics-specific correction store. Includes the `CorrectionExample` schema, `build_lookup_key`, `query`, `query_by_text`, and the `harvest` hook.
+
+**PR-C2 amendment 2026-05-09 (Decision 0.D Option b)**: this module was originally described as a «wrapper over the generic `llm_core.correction_store`», but in practice it never imported the generic — implementation was always standalone. PR-C2 deleted the unused generic and clarified this module as the canonical (sole) correction store in v3.0.
 
 **Files**:
 ```
@@ -1372,7 +1374,7 @@ prototype_v3/subject_modules/physics/ingestion/
    - Sorted phase counts per body, encoded as `phase_count:N` strings
    - All phase event names (sorted, dedup)
    Returns one opaque `frozenset[str]`.
-3. **`query(exercise) -> list[CorrectionExample]`** — calls `build_lookup_key` then `llm_core.correction_store.lookup(key)`. **Tags-only fallback** if exact-match returns 0 entries: build `frozenset(all_regime_tags)` only, retry.
+3. **`query(exercise) -> list[CorrectionExample]`** — calls `build_lookup_key` then performs in-memory exact-key lookup against the loaded `corrections.json` entries (PR-C2: was originally `llm_core.correction_store.lookup(key)` per OD-4 split, now standalone after Decision 0.D collapsed the split). **Tags-only fallback** if exact-match returns 0 entries: build `frozenset(all_regime_tags)` only, retry.
 4. **`query_by_text(statement_text, top_k=2) -> list[CorrectionExample]`** — Jaccard similarity ≥ 0.3, tokenize on whitespace + punctuation. Used by Step 1 (CoT) injection per RQ-15 (where no `ParsedExercise` exists yet — only the statement text).
 5. **`harvest(statement_text, wrong_extraction, correct_extraction, *, reason, stage)`** — auto-harvest hook called by `ingest_statement` after a successful Stage 2 retry. Constructs a `CorrectionExample` with `source="auto_harvest"`, `confidence=0.6`, `harvested_at=datetime.now(timezone.utc).isoformat()`, computes the lookup key from the **correct** extraction, appends to `corrections.json`. Deduplicates: if `(statement, wrong_output, correct_output)` already exists, no-op.
 6. **Capacity cap with LRU eviction** (§"Auto-harvest data quality controls"): `MAX_CORRECTIONS = 500`. When `len(corrections) >= MAX_CORRECTIONS` and a new auto-harvest entry arrives, evict the oldest entry whose `source == "auto_harvest"` (by `harvested_at`); `manual` entries are NEVER evicted. If all 500 entries are `manual`, raise `CorrectionStoreFull` rather than silently dropping (defensive — should not happen in practice, but explicit failure beats silent loss).
