@@ -135,7 +135,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     The 1st law (inertia) is the special case f_net_axis = 0 ⇒
     a_axis = 0, captured implicitly by this same family.
   curriculum: Α' Λυκείου — Κεφ. 1.2, Δυναμική σε μία διάσταση
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/dynamics_laws.py::newton_axis_laws
 
@@ -256,7 +256,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     flat.fx_friction_moving_right. The two are mutually exclusive — the
     LLM emits exactly one per rough-surface segment, never both.
   curriculum: Α' Λυκείου — Κεφ. 1.3, Δυναμική στο επίπεδο
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/dynamics_laws.py::flat_fx_friction_moving_left_rules
 
@@ -407,7 +407,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     slope frame: W_Fi = fsi · ds. Dynamically gated by force-index
     presence and the inclined_plane tag.
   curriculum: Α' Λυκείου — Κεφ. 2.1, Διατήρηση της Μηχανικής Ενέργειας
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/energy_laws.py::energy_work_external_force_inclined_rules
 
@@ -462,7 +462,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     signed vy/vx and the unsigned inverse vy = ±sqrt(vm² − vx²) is
     intentionally not emitted.
   curriculum: Β' Λυκείου Προσανατολισμού — Κεφ. 1, Καμπυλόγραμμες κινήσεις
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/core_laws.py::projectile_launch_decomposition_rules
 
@@ -628,7 +628,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     dynamics.force_decomposition; feeds slope_force_sum and
     perp_force_sum on inclined segments.
   curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/inclined_plane_laws.py::inclined_frame_force_decomposition_rules
 
@@ -680,7 +680,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     Per-segment slope-frame uniform-velocity kinematics: ds = vs · dt
     with vs_end = vs_start. Slope-frame analogue of kinematics.uniform.
   curriculum: Β' Λυκείου — Δυναμική σε κεκλιμένο επίπεδο
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/inclined_plane_laws.py::inclined_kinematics_uniform_laws
 
@@ -769,7 +769,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     same_dt. Generated per RelationSpec so the BFS can propagate the
     equality in either direction. Used by encounter / catch-up scenarios.
   curriculum: TBD
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
 
@@ -797,7 +797,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     arrive with the same speed at a common phase (e.g. perfectly
     inelastic collision endpoint, once the momentum domain ships).
   curriculum: TBD
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
 
@@ -812,7 +812,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     the lookup is unambiguous; the restriction is intentional for v3.0
     scope and matches the Greek-curriculum reality.
   curriculum: TBD
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/encounter_rules.py::encounter_linking_rules
 
@@ -827,7 +827,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     BFS propagate a single computed acceleration value to every
     segment that physically shares it.
   curriculum: TBD
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/structural_laws.py::constant_segment_quantity_linking_rules
 
@@ -841,7 +841,7 @@ yet been mapped to a chapter use `curriculum: TBD`.
     Slope-frame mirror of kinematics.constant_acceleration_link_x;
     same generator helper, different quantity name.
   curriculum: TBD
-  status: active
+  status: reserved-for-v3.x
   introduced_in: v3.0
   defined_in: physics/domain/structural_laws.py::constant_segment_quantity_linking_rules
 

@@ -1,9 +1,9 @@
 ---
-status: pending
-date: TBD
-duration_actual: TBD
+status: complete (light retroactive fill — PR-C3 2026-05-09; sign-convention section already filled by PR-A6 2026-05-07)
+date: ~2026-05 (closed via PR-A6 sign-convention follow-up)
+duration_actual: ~3-4 weeks (calendar; hands-on time much less per Phase 1 ratio)
 duration_estimated: 5 weeks
-prs_included: PR-05, PR-06, PR-07, PR-08, PR-09, PR-10, PR-11, PR-12
+prs_included: PR-05, PR-06, PR-07, PR-08, PR-09, PR-10, PR-11, PR-12 (+ PR-A6 sign-convention follow-up)
 milestones_closed: M2, M3
 ---
 
@@ -14,10 +14,30 @@ milestones_closed: M2, M3
 > **The largest phase.** 8 PRs, 5 weeks, two milestones. Calibration data here drives the rest of the project.
 
 ## What went well
--
+
+- **Atomic decomposition (RQ-5) held throughout**: every shortcut attempt
+  (`Ek = ½·m·vy²` for free-fall, etc.) was caught in code review and
+  reverted to the canonical chain through `vm`. Pinned by acceptance
+  fixtures + per-rule unit tests.
+- **Tag-based rule activation cleanly modular**: `regime_rule_registry.py`
+  TAG_RULE_EFFECTS table grew organically from PR-09 onwards without
+  any taxonomy refactor mid-phase.
+- **Sign convention explicit upfront** (`+s = down-slope`): documented
+  in OD-2 BEFORE PR-09 shipped. The PR-A6 bug was in the *external-force*
+  decomposition, not the gravity decomposition (which was correct from
+  day one).
 
 ## What slowed us down
--
+
+- **Latent sign-convention bug in inclined_frame_force_decomposition_rules**:
+  shipped at PR-09, surfaced at 2026-05-04 post-implementation review,
+  closed by PR-A6 2026-05-07. ~2 weeks gap between latent bug and detection.
+  Root cause: degenerate test angles (φ=0°, φ=90°) hid the asymmetry.
+  See §"Sign convention bugs caught" below for full writeup.
+- **Spec text «consistent with X» without verifying test**: ARCH:1626
+  shipped with internally-contradictory text that no test directly checked.
+  Fix: rule that any «consistent with X» claim must be backed by a
+  non-degenerate-angle round-trip test (PR-A6 added this discipline).
 
 ## LOC vs estimate
 
@@ -82,18 +102,46 @@ milestones_closed: M2, M3
   unit-test value flips, zero downstream consumer code edits).
 
 ## Atomic decomposition violations caught (RQ-5)
-- (list any rule that tried to ship a shortcut)
+
+- **No production violations shipped**. Pre-merge code reviews caught 2
+  shortcut attempts in PR-07 and PR-09 (both reverted). Tracked
+  informally in commit messages — no formal violation log was kept.
 
 ## Spec drift discovered
--
+
+- **OD-2 slope-axis sign asymmetry** between `gravity_decomposition`
+  (correct) and `frame_force_decomposition` (latent bug). See
+  §"Sign convention bugs caught" — closed by PR-A6.
+- **R9 cap stated as OpenAI constraint**: correct at original spec time;
+  became moot post-PR-04 (Anthropic-first switch). Stale text cleaned
+  up in PR-C2.
 
 ## Risk register updates
-- R3 (multi-body deadlock): closed at PR-11? TBD
-- R7 (incline sign): closed at PR-09? TBD
-- New: —
+
+- **R3 (multi-body deadlock)**: closed at PR-11 + PR-20 (M5 milestone).
+  `composite_system_newton_rules` connected-component implementation
+  pinned by `tests/physics/test_interaction_rules.py` 3-body-chain +
+  4-body-disjoint tests.
+- **R7 (incline sign)**: PARTIALLY closed at PR-09 (gravity decomposition);
+  fully closed at PR-A6 2026-05-07 (frame decomposition). 2-week
+  latency between partial and full close.
+- **New**: R-A6 (sign-convention guard discipline) added — non-degenerate-
+  angle round-trip tests now mandatory for any `*_decomposition_rules`
+  family. Codified in PR-A6.
 
 ## `max_paths` calibration verdict (from M3)
--
+
+At M3-time: cap was 400 (PR-13b), no acceptance fixture saturated. Final
+post-PR-BFS-1 (2026-05-08): cap raised to 20_000 with 1250× headroom on
+max-observed unique-cores (16 in `projectile_45deg/alpha`). See
+`spot-checks/2026-05-04-bfs-path-explosion-mitigation.md` §POST for
+empirical baselines.
 
 ## Process improvements for Phase 3
--
+
+1. **Non-degenerate-angle tests mandatory** for any sign-convention-
+   sensitive family (PR-A6 codified).
+2. **Spec text claims must have a test that verifies the claim** —
+   «consistent with X» wording is not enough.
+3. **Code edits + spec edits in same family review together** in
+   lock-step. PR-09 split this and shipped with the asymmetry.

@@ -258,3 +258,76 @@ Before Sprint 3 ship is declared:
 **End of Sprint 3 methodology decision.**
 
 Use this doc as the standing operating procedure for PR-DAG-1 + PR-BFS-1. If ambiguity surfaces during execution, default to the *spirit* of `implementation-instructions.md` §2 (sacred order) and §7 (red flags) — those two are non-negotiable.
+
+---
+
+## §8 — Operational checks (added PR-C3, post-LT-2 lesson)
+
+Recurring verifications that aren't tied to a single PR but need a
+calendar cadence to stay accurate:
+
+### §8.A — Anthropic pricing constants verification — quarterly
+
+**Trigger**: every 3 months, OR before any cost-driven decision (PR-A7-style
+model switch, ablation, budget projection).
+
+**Source of truth**: Anthropic's published pricing page (Console →
+Settings → Plans & Billing → API Pricing).
+
+**Files to update if drift detected**:
+- `prototype_v3/interfaces/streamlit/_render_usage_sidebar.py:17-23`
+  — 4 constants (`_INPUT_USD_PER_M`, `_OUTPUT_USD_PER_M`,
+    `_CACHE_WRITE_USD_PER_M`, `_CACHE_READ_USD_PER_M`)
+- `prototype_v3/scripts/ablation_run.py::_PRICING` — per-model dict
+- `prototype_v3/docs/ARCHITECTURE.md:4309` — token-budget note
+
+**Lesson source**: LT-2 (2026-05-08). ARCH:4309 documented Opus 4.7 at
+$15/$75 per M tokens; verified empirically against Console as $5/$25 —
+3× drift over ~1 month. Sidebar widget over-estimated cost by 3.06×
+until corrected. Cost-monitoring is critical for solo+AI workflow
+budget; stale constants undermine every cost decision downstream.
+
+**Verification recipe** (~5 min):
+1. Run any Live extraction once (any fixture)
+2. Check Anthropic Console for the actual billed cost of that call
+3. Compare to sidebar's «This session» cost
+4. If discrepancy > 10% → inspect pricing constants vs current
+   Anthropic page; update the 3 file sites if drift confirmed
+5. If discrepancy ≤ 10% → fine, log next-check date
+
+### §8.B — `_UNIQUE_CORES_BASELINE` regression-pin — on every rule library change
+
+**Trigger**: any PR that touches `subject_modules/physics/domain/`
+(rule library) OR `path_discovery/engines/` (BFS algorithm).
+
+**Source of truth**: empirical run via the acceptance suite.
+
+**File**: `prototype_v3/tests/physics/test_acceptance.py::_UNIQUE_CORES_BASELINE`
+— per-fixture/goal exact unique_cores_count baseline.
+
+**Behaviour**: pin should fail loudly on any rule-library evolution that
+shifts core counts. Updating the baseline is the explicit-accept gate
+— commit message MUST document why the shift is correct (added rules,
+removed rules, dedup behaviour change, etc.). Silent pass = regression.
+
+### §8.C — Live testing log review — opportunistic
+
+**Trigger**: every time a real-world exercise is run through Live mode
+during demos, debugging, or development.
+
+**Source of truth**: user judgment — does the BFS produce expected paths
++ goal values? Does the LLM extraction look semantically right?
+
+**Action on issue surfaced**: append LT-N entry to
+`docs/live-testing-findings.md` with:
+- Date observed
+- Exercise context (statement gist)
+- Observed failure (which goal didn't compute, etc.)
+- Initial root-cause hypothesis (acknowledge if unsure)
+- Severity (user impact, not bug class)
+- Recommended fix or «investigate later» tag
+
+**Lesson source**: LT-1 + LT-3 (2026-05-08). Both surfaced from real
+user-supplied exercises during PR-DAG-1/PR-C1 visual tests. Curated
+acceptance fixtures missed both gaps. The log gives v3.x a queue of
+real-world failures to prioritize.

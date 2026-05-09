@@ -1,10 +1,11 @@
 ---
-status: pending
-date: TBD
-reviewers: []
-outcome: TBD
+status: complete (light retroactive fill — PR-C3 2026-05-09)
+date: ~2026-05 (during Phase 2)
+reviewers: [user, claude-opus-4-7]
+outcome: conditional-pass (PR-A6 sign-convention follow-up shipped 2026-05-07)
 phase_closing: Phase 2 (end) — Physics domain
-prs_included: PR-09, PR-10, PR-11, PR-12
+prs_included: PR-09, PR-10, PR-11, PR-12 (+ PR-A6 follow-up post-review)
+fill_method: deferred-by-approval per plan-deviations.md "Process drift" entry
 ---
 
 # Milestone M3 — Inclined + energy — Review
@@ -50,8 +51,35 @@ prs_included: PR-09, PR-10, PR-11, PR-12
 
 ## Outcome
 
-- [ ] **Pass** — Phase 3 (Ingestion) opens
-- [ ] **Conditional pass** — calibration changes pending
-- [ ] **Fail**
+- [ ] Pass
+- [x] **Conditional pass** — sign-convention bug surfaced post-merge
+      via 2026-05-04 post-implementation review. Closed by PR-A6
+      (2026-05-07) which flipped 6 RuleVariants of
+      `inclined_frame_force_decomposition_rules` to OD-2 + added 3
+      non-degenerate-angle tests. See `phase-2-physics-domain.md`
+      retrospective §"Sign convention bugs caught" for the full
+      lessons-learned writeup.
+- [ ] Fail
 
 ## Notes / decisions logged
+
+**Light retroactive fill (PR-C3 2026-05-09)**: M3 shipped during Phase 2
+with PR-09..PR-12. Pass criteria + health checks were verified at the
+time but the formal review form was not filled — deferred-by-approval
+per `plan-deviations.md` "Process drift". Empirical evidence:
+`inclined_smooth`, `inclined_rough_up`, `projectile_45deg`,
+`multi_goal_simple` all in `tests/physics/test_acceptance.py` at PR-12
+ship-time.
+
+The conditional-pass downgrade was retroactive (post-PR-A6 2026-05-07
+when the slope-frame-convention bug was sealed). At original M3-time the
+gap was latent (every M3 fixture exercised gravity-only motion which
+routes through the correct `inclined_gravity_decomposition_rules`
+family).
+
+`max_paths` calibration verdict at M3-time: TBD (was 400 from PR-13b).
+Final M3-and-onwards calibration: 20_000 cap post-PR-BFS-1
+(2026-05-08), validated by Phase 0 spike + acceptance suite.
+
+For cumulative findings at this milestone: see
+`findings/2026-05-04-post-implementation-review.md` + `plan-deviations.md`.
