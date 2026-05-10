@@ -1,5 +1,5 @@
 ---
-status: design
+status: design (TDD-ready, methodology-bolted-on 2026-05-10)
 date: 2026-05-10
 author: Claude (Opus 4.7, 1M context)
 scope: Rule-library completeness — 3 PRs (α + β + γ) closing remaining
@@ -11,9 +11,11 @@ prerequisites:
   - PR-DAG-1 + PR-BFS-1 (Rich DAG + A′ dedup) — shipped Sprint 3
   - findings/2026-05-08-sprint4-execution-plan.md (Sprint 4 reference)
   - docs/live-testing-findings.md (LT-1, LT-3 documented; LT-4, LT-5 to be added)
-total_estimated_effort: 4-5 working hours across 1-2 sessions
+total_estimated_effort: 4-5 working hours across 1-2 sessions + ~45min methodology overhead
 findings_closed: LT-4 (force-active-per-segment), LT-5 (energy multi-segment composition)
 unblocks: v3.x recognizer/matcher cycle (Layer 4-5)
+methodology_source: docs/implementation/implementation-instructions.md §2 (workflow), §4 (daily discipline), §5 (review cadence), §6.1 (PR template)
+tdd_required: true  # tests-first per user feedback memory 2026-05-10
 ---
 
 # Rule-library completeness plan — α / β / γ
@@ -98,6 +100,25 @@ for v3.x.
 
 ---
 
+## §2.5 Per-PR ritual (applies to α, γ, β)
+
+> Compressed from `implementation-instructions.md §2 / §4 / §5.5 / §6.1`
+> for post-ship work — same discipline, no milestone forms.
+
+**5-step ritual per PR**:
+
+1. **Anchors + pre-flight** — re-read ARCHITECTURE.md anchors cited in the PR section + grep/read any existing code that defines the contract.
+2. **RED** — write failing tests from acceptance criteria. Run; confirm fail is an assertion error, not an import error. Tests BEFORE any code change (per `feedback_tdd.md` memory).
+3. **GREEN** — minimum code to pass.
+4. **Guards** — `pytest -m "not live" && ruff check`. Architecture guards (`pytest tests/architecture/`) green. Update baselines (`_UNIQUE_CORES_BASELINE`, `_SATURATION_XFAIL`) explicitly with rationale.
+5. **Commit + push** — message cites PR-α/γ/β + the ARCHITECTURE.md anchor + 1-2 sentence WHY. PR-γ only: run independent-agent post-impl review (Sprint 3 pattern) before next PR.
+
+**Escalation** — if a spec ambiguity surfaces (quantity name mismatch in grep, ambiguous segment semantics, etc.), stop. Either log an `ASSUMPTIONS:` note in commit body OR amend ARCHITECTURE.md before continuing. No autopilot.
+
+**Lessons-learned** — append within minutes to `reviews/lessons-learned.md` when something non-obvious surfaces (baseline shift you didn't predict, refactor-induced regression, naming mismatch). Don't batch at end.
+
+---
+
 ## §3. PR-α — Static `ADDITIVE_SEGMENT_NAMES` extension
 
 ### §3.1 Goal
@@ -107,11 +128,80 @@ implemented for `dt`/`dx`/`dy`/`ds`) to additionally compose
 `W_friction`, `W_gravity`, `W_total`, `W_external`, `dEk`, `dU`, `dEm`
 across multi-segment spans.
 
-### §3.2 Files & exact changes
+### §3.2 TDD-ordered execution
 
-**1. `prototype_v3/subject_modules/physics/domain/policies.py`**
+> Apply §2.5 ritual. Steps below specialize it for PR-α.
 
-Single-line constant extension:
+#### §3.2.0 Step 0 — Pre-flight grep (DISCOVERY, no test)
+
+Verify which of the 7 candidate names actually exist as rule outputs:
+
+```bash
+grep -rn 'produces.*"W_friction"\|"W_gravity"\|"W_total"\|"W_external"\|"dEk"\|"dU"\|"dEm"' \
+     prototype_v3/subject_modules/physics/domain/
+```
+
+For each name confirmed by an actually-emitted rule's `produces` (or
+similar field), record it in a working note. Names without confirming
+hits are OMITTED from this PR with a TODO note in code; defer to v3.x
+or rename per spec.
+
+**Anchors to re-read before writing tests** (§2.5 step 1 — anchors):
+- `ARCHITECTURE.md §"structural_laws.py"` — composition rules iterate
+  over `ADDITIVE_SEGMENT_NAMES`
+- `ARCHITECTURE.md §"Cross-segment shared-quantity linking"` — formal
+  composition contract `q|p_a|p_c = q|p_a|p_b + q|p_b|p_c`
+- `policies.py` current state — confirm 4-tuple and pattern
+
+#### §3.2.1 Step 1 — RED: failing tests first
+
+Create `prototype_v3/tests/physics/test_additive_quantities.py` (NEW
+file). Write the tests **before** any change to `policies.py`:
+
+```python
+"""TDD tests for PR-α — written 2026-05-10 BEFORE policies.py edit."""
+
+from prototype_v3.subject_modules.physics.domain.policies import ADDITIVE_SEGMENT_NAMES
+
+
+# Replace this list with names CONFIRMED by Step 0 grep:
+_PR_ALPHA_CONFIRMED_NAMES = ("W_friction", "W_gravity", "W_total", "W_external",
+                              "dEk", "dU", "dEm")
+
+
+def test_additive_segment_names_extends_to_path_integral_quantities():
+    """Pin: confirmed path-integral / energy-change quantities are
+    members of ADDITIVE_SEGMENT_NAMES so structural_segment_composition_rules
+    emits multi-segment composition for them.
+    """
+    missing = [n for n in _PR_ALPHA_CONFIRMED_NAMES if n not in ADDITIVE_SEGMENT_NAMES]
+    assert not missing, f"PR-α regression: {missing} dropped from ADDITIVE_SEGMENT_NAMES"
+
+
+def test_w_friction_multi_segment_composition_emits():
+    """Pin: structural_segment_composition_rules emits W_friction|p_a|p_c
+    composition rule when phase chain has 3+ phases for body 1.
+    """
+    from prototype_v3.subject_modules.physics.domain.structural_laws import (
+        structural_segment_composition_rules,
+    )
+    phase_ids = ("start_0", "stop_1", "stop_2")
+    rules = structural_segment_composition_rules(
+        phase_ids=phase_ids,
+        body=1,
+        segment_rule_families={},  # empty — composition is structural, not regime-tagged
+    )
+    composition_targets = {r.produces for r in rules}
+    assert "W_friction|start_0|stop_2|b1" in composition_targets, (
+        "Expected multi-segment W_friction composition rule to be emitted"
+    )
+```
+
+Run: `pytest prototype_v3/tests/physics/test_additive_quantities.py -x`.
+Both tests **must fail with assertion errors** (not import errors). If
+they fail with import errors → fix imports/spec before continuing.
+
+#### §3.2.2 Step 2 — GREEN: edit `policies.py`
 
 ```python
 ADDITIVE_SEGMENT_NAMES: tuple[str, ...] = (
@@ -124,29 +214,18 @@ ADDITIVE_SEGMENT_NAMES: tuple[str, ...] = (
 )
 ```
 
-**2. Pre-flight grep** — verify quantity names match library output
+Re-run the test file: both tests pass.
 
-Before adding to the list, grep `prototype_v3/subject_modules/physics/domain/`
-to confirm quantity names. If a name doesn't match an actually-emitted
-rule's `produces`, OMIT it from the list (don't add unreachable
-composition targets).
+#### §3.2.3 Step 3 — REFACTOR + GUARDS
 
-**3. Tests** (`prototype_v3/tests/path_discovery/test_path_dag.py` or
-fresh `tests/physics/test_additive_quantities.py`):
-
-```python
-def test_w_friction_multi_segment_composition():
-    """Pin: W_friction|p_a|p_c = W_friction|p_a|p_b + W_friction|p_b|p_c.
-
-    Block-on-floor 3-phase synthetic exercise. Provide per-segment
-    W_friction values; assert composition produces the multi-segment value.
-    """
-    ...
+```bash
+pytest -m "not live"            # full suite — expect _UNIQUE_CORES_BASELINE shifts
+pytest tests/architecture/      # 60+ guards green
+ruff check prototype_v3/
 ```
 
-Plus 1 acceptance regression to confirm `_UNIQUE_CORES_BASELINE`
-shifts where expected (e.g. `multi_segment_friction` fixture may now
-have more cores).
+Update baselines explicitly (NOT silently). Document each baseline
+shift in commit body with rationale.
 
 ### §3.3 Risks
 
@@ -156,13 +235,20 @@ have more cores).
 | Quantity name mismatch (e.g. `W_friction` doesn't exist verbatim) | Medium | Low | Pre-flight grep verifies; omit non-matching from the list |
 | BFS depth needs +1-2 for some fixtures | Low | Low | If saturation observed, raise `_ACCEPTANCE_MAX_PATHS` or document fixture-specific depth |
 
-### §3.4 Validation gates
+### §3.4 Acceptance criteria + self-review
 
-- [ ] pytest -m "not live": all green (baseline updates accepted explicitly)
-- [ ] ruff check on touched files: clean
-- [ ] mypy --strict on touched files: clean (likely no type changes)
-- [ ] 60+ architecture guards green (no boundary changes)
-- [ ] New test pins multi-segment W_friction composition
+**Acceptance criteria:**
+- [ ] Confirmed names from Step 0 grep are all members of `ADDITIVE_SEGMENT_NAMES`
+- [ ] `structural_segment_composition_rules` emits `W_friction|p_a|p_c` for 3+ phase chains
+- [ ] Block-on-floor d4 (W_friction total) reaches `ready`
+- [ ] Baseline shifts documented in commit body
+
+**Self-review** (5 items):
+- [ ] Tests written BEFORE implementation (verify via `git log` of test file vs `policies.py`)
+- [ ] `pytest -m "not live"` + `ruff check` clean
+- [ ] Architecture guards green
+- [ ] Commit message cites PR-α + anchor + WHY (per §2.5)
+- [ ] Baselines updated explicitly
 
 ### §3.5 Effort: 30-45min
 
@@ -197,43 +283,102 @@ segments.
 **Choice: Approach B.** Cleanest architecture, no LLM contract change,
 correct semantics by construction.
 
-### §4.3 Files & exact changes
+### §4.3 TDD-ordered execution
 
-**1. `prototype_v3/subject_modules/physics/domain/skill_rules.py`**
+> Apply §2.5 ritual. Steps below specialize it for PR-γ. **Refactor
+> caveat**: PR-γ changes existing function signature; characterization
+> tests come BEFORE behavior tests (so we don't accidentally drop
+> coverage of the body-level path).
 
-- `_extract_force_indices` (currently line 133): refactor return type from
-  `frozenset[int]` to `dict[tuple[str, str], frozenset[int]]` (per-segment
-  force indices).
-- `_segment_force_indices` (currently line 150): already does this; reuse
-  + propagate.
-- `_dispatch_flat_segment` (line ~262): use `seg_force_indices` not
-  `body_force_indices` for ALL force-related calls — `force_decomposition_rules`,
-  `flat_fy_force_sum_rules`, `flat_fx_friction_*_rules`, etc.
-- Same for `_dispatch_inclined_segment` (line ~211): already partially
-  segment-aware for friction; extend for force_decomposition + perp
-  force sum.
+#### §4.3.0 Step 0 — Pre-flight read
 
-**2. Tests** (`prototype_v3/tests/physics/test_skill_rules.py` or fresh):
+Read `skill_rules.py:133-300` (the 4 functions affected) + grep callers of `_extract_force_indices` repo-wide. Re-read ARCHITECTURE.md anchors: §"skill_rules.py — IBD-2 segment dispatch", §"flat_fy_force_sum_rules", §"force_decomposition_rules", §"Cross-segment shared-quantity linking". Record signature change + every call site. STOP and escalate if any caller is outside `skill_rules.py` without obvious update path.
+
+#### §4.3.1 Step 1 — RED (characterization first, then new behavior)
+
+Add tests BEFORE refactoring. Order matters — characterization first:
+
+**(a) Characterization tests** (lock current correct behavior):
 
 ```python
-def test_force_inactive_segment_no_force_decomposition():
+# prototype_v3/tests/physics/test_skill_rules_force_indices.py (NEW)
+
+def test_body_level_F1_present_throughout_unchanged():
+    """Characterization: when F1 appears in `known` for every segment,
+    rule emission is identical pre- and post-PR-γ refactor.
+
+    This is the body-level fixture path — PR-γ MUST NOT regress it.
+    """
+    # Use existing canonical fixture (e.g. flat_smooth_pull) where F1
+    # is present in all segments. Assert rule set is unchanged vs
+    # pre-refactor snapshot.
+    ...
+```
+
+**(b) New behavior tests** (drive the refactor):
+
+```python
+def test_F1_inactive_in_second_segment_omits_force_decomposition():
     """Pin: F1 declared only in segment 0→1 emits force_decomposition
     rules ONLY for that segment, NOT for segment 1→2.
     """
     ...
 
-def test_force_inactive_segment_no_fy_requirement():
-    """Pin: flat_fy_force_sum_rules for segment 1→2 does NOT need fy1
-    when F1 is absent from that segment.
+
+def test_F1_inactive_in_second_segment_omits_fy1_requirement():
+    """Pin: flat_fy_force_sum_rules for segment 1→2 does NOT require
+    fy1|stop_1|stop_2|b1 when F1 is absent from that segment.
+
+    Pre-PR-γ: rules require fy1 (body-level F1 leak). Post-PR-γ: no fy1 needed.
     """
     ...
 
-def test_block_on_floor_d3_solvable():
-    """Empirical: 3-phase block exercise (F applied 0→1 only) solves
-    d3 (F magnitude) without explicit F1=0 in segment 1→2.
+
+def test_block_on_floor_d3_F_magnitude_solvable():
+    """Empirical: 3-phase block exercise (F applied 0→1 only) reaches
+    `ready` for d3 (F magnitude) without explicit F1=0 in segment 1→2.
+
+    Use the live-testing fixture from LT-4 (block-on-floor 2026-05-10).
     """
     ...
 ```
+
+Run: all NEW behavior tests must fail; characterization test must
+PASS (both pre- and post-refactor — that's its job).
+
+#### §4.3.2 Step 2 — GREEN (refactor in dependency order)
+
+1. **`_extract_force_indices`** (line 133): refactor return type from
+   `frozenset[int]` → `dict[tuple[str, str], frozenset[int]]` (per-segment).
+2. **`_segment_force_indices`** (line 150): adapt to consume new dict.
+3. **`_dispatch_flat_segment`** (line ~262): swap `body_force_indices`
+   → `seg_force_indices` for ALL force-related calls
+   (`force_decomposition_rules`, `flat_fy_force_sum_rules`,
+   `flat_fx_friction_*_rules`, etc.).
+4. **`_dispatch_inclined_segment`** (line ~211): same; extend the
+   already-partial segment-awareness for friction to cover
+   `force_decomposition` + perp force sum.
+
+Re-run tests after each step. Iterate until all NEW tests green and
+characterization test still green.
+
+#### §4.3.3 Step 3 — REFACTOR + GUARDS
+
+```bash
+pytest -m "not live"            # baselines may shift for body-level fixtures (verify expected)
+pytest tests/architecture/      # 60+ guards
+pytest tests/physics/test_acceptance.py  # acceptance fixtures regression
+ruff check && mypy prototype_v3/subject_modules/physics/domain/skill_rules.py
+```
+
+#### §4.3.4 Independent-agent post-impl review (PR-γ only)
+
+PR-γ is non-trivial (refactor + signature change + multi-call-site
+update). Run methodology lite per Sprint 3 pattern:
+
+- Spawn independent reviewer agent with this plan section + diff
+- Review checklist: tests-written-first? characterization coverage adequate? body-level-F regression possible? sign-convention coupling untouched?
+- Log findings in `reviews/findings/2026-05-XX-pr-gamma-review.md`
 
 ### §4.4 Risks
 
@@ -243,16 +388,24 @@ def test_block_on_floor_d3_solvable():
 | Subtle regressions in inclined-frame flow (uses seg_force_indices already) | Medium | Medium | Run inclined acceptance fixtures + sign-convention guards; PR-A6 tests must stay green. |
 | Sign-convention coupling — F removed mid-segment changes friction direction | Low | Medium | Friction rules already segment-aware via tags (`moving_right`/`moving_left`); no coupling. |
 
-### §4.5 Validation gates
+### §4.5 Acceptance criteria + self-review
 
-- [ ] pytest -m "not live": all green (baselines updated as needed)
-- [ ] ruff + mypy clean on touched files
-- [ ] 60/60 architecture guards green
-- [ ] New tests pin force-inactive-segment behaviour
-- [ ] Block-on-floor exercise: d2 (μ) + d3 (F) both `ready` post-fix
-- [ ] All existing inclined fixtures still green (no regression)
+**Acceptance criteria:**
+- [ ] Characterization test (body-level-F throughout) green pre- AND post-refactor
+- [ ] F1 inactive in segment 1→2 emits NO `force_decomposition` for that segment
+- [ ] F1 inactive in segment 1→2 emits NO `fy1` requirement in `flat_fy_force_sum`
+- [ ] Block-on-floor d2 (μ) + d3 (F) both reach `ready`
+- [ ] All inclined acceptance fixtures green (no regression on PR-A6 sign tests)
 
-### §4.6 Effort: 2-3h
+**Self-review** (6 items — extra for refactor):
+- [ ] Tests written BEFORE refactor (characterization first, then behavior)
+- [ ] All call sites of `_extract_force_indices` audited + updated
+- [ ] `pytest -m "not live"` + `ruff` + `mypy skill_rules.py` clean
+- [ ] Architecture guards green
+- [ ] Commit message cites PR-γ + anchor + WHY (per §2.5)
+- [ ] Independent-agent post-impl review run + findings file in `reviews/findings/`
+
+### §4.6 Effort: 2-3h implementation + ~30min independent-agent review
 
 ### §4.7 Closes
 - ✅ d3 of block-on-floor exercise (F magnitude when removed mid-trajectory)
@@ -270,33 +423,90 @@ across multi-segment spans, with the per-force list generated
 DYNAMICALLY from `body_force_indices` (since `W_F1`, `W_F2`, etc. are
 exercise-dependent).
 
-### §5.2 Files & exact changes
+### §5.2 TDD-ordered execution
 
-**1. `prototype_v3/subject_modules/physics/domain/structural_laws.py`**
+> Apply §2.5 ritual. Steps below specialize it for PR-β.
 
-Refactor `structural_segment_composition_rules` to accept an optional
-`additive_names` parameter (currently uses module-level constant):
+#### §5.2.0 Step 0 — Pre-flight verification (DISCOVERY)
+
+Verify the actual per-force work quantity name in the library. Likely
+candidates: `W_F<i>`, `WF<i>`, `W_external_<i>`. Grep:
+
+```bash
+grep -rn 'produces.*"W_F\|"WF\|"W_external_' prototype_v3/subject_modules/physics/domain/
+```
+
+Anchors to re-read (§2.5 step 1 — anchors):
+- `ARCHITECTURE.md §"structural_laws.py"`
+- `ARCHITECTURE.md §"work_per_force_rules"` (or equivalent)
+- `skill_rules.py:~410` — current call site of `structural_segment_composition_rules`
+
+PR-β depends on PR-γ being merged first (W_F<i> = 0 auto-derivable in
+inactive segments). Confirm PR-γ commit is in `git log` before
+starting PR-β.
+
+#### §5.2.1 Step 1 — RED: failing test first
+
+Add to `tests/physics/test_additive_quantities.py` (PR-α file, extend):
+
+```python
+def test_w_f1_multi_segment_composition_with_inactive_segments():
+    """Pin: W_F1|p_a|p_c = W_F1|p_a|p_b + W_F1|p_b|p_c, when F1 is
+    inactive in segment p_b|p_c.
+
+    Pre-PR-β: structural_segment_composition_rules does not emit
+    composition for W_F1 (per-force, exercise-dependent name not in
+    static ADDITIVE_SEGMENT_NAMES).
+    Post-PR-β: emitted dynamically via additive_names parameter.
+
+    Pre-condition: PR-γ merged (W_F1 in inactive segment auto-derives to 0).
+    """
+    from prototype_v3.subject_modules.physics.domain.skill_rules import (
+        _build_segment_composition_rules,  # or whatever the call-site wrapper is
+    )
+    # build a 3-phase fixture with F1 in segment 0→1 only
+    rules = _build_segment_composition_rules(
+        phase_ids=("start_0", "stop_1", "stop_2"),
+        body=1,
+        body_force_indices=frozenset({1}),
+        segment_rule_families={},
+    )
+    composition_targets = {r.produces for r in rules}
+    assert "W_F1|start_0|stop_2|b1" in composition_targets
+
+
+def test_structural_composition_default_uses_module_constant():
+    """Backward-compat: callers passing additive_names=None get
+    ADDITIVE_SEGMENT_NAMES behaviour unchanged.
+    """
+    ...
+```
+
+Run → both fail. Confirm failure mode is assertion (test discovered the
+call signature correctly) not import error.
+
+#### §5.2.2 Step 2 — GREEN: refactor signature + inject per-force
+
+**(a)** `prototype_v3/subject_modules/physics/domain/structural_laws.py`:
 
 ```python
 def structural_segment_composition_rules(
     phase_ids: tuple[str, ...],
     body: int,
     segment_rule_families: Mapping[tuple[str, str], set[str]],
-    additive_names: tuple[str, ...] | None = None,  # NEW
+    additive_names: tuple[str, ...] | None = None,  # NEW (PR-β)
 ) -> tuple[RuleVariant, ...]:
-    """..."""
     names = additive_names if additive_names is not None else ADDITIVE_SEGMENT_NAMES
     # ... rest unchanged, replace ADDITIVE_SEGMENT_NAMES with `names`
 ```
 
-**2. `subject_modules/physics/domain/skill_rules.py`**
-
-Update call site (around line 410) to inject per-force entries:
+**(b)** `prototype_v3/subject_modules/physics/domain/skill_rules.py` call
+site (around line 410):
 
 ```python
 additive_names = list(ADDITIVE_SEGMENT_NAMES)
 for i in sorted(body_force_indices):
-    additive_names.append(f"W_F{i}")
+    additive_names.append(f"W_F{i}")  # or actual name confirmed in Step 0
 rules.extend(
     structural_segment_composition_rules(
         tuple(phase_ids),
@@ -307,18 +517,18 @@ rules.extend(
 )
 ```
 
-**3. Pre-flight verification** — confirm `W_F<i>` is the actual library
-naming (might be `WF<i>` or `W_external_<i>`).
+Re-run tests: pass.
 
-**4. Tests**:
+#### §5.2.3 Step 3 — REFACTOR + GUARDS
 
-```python
-def test_w_f1_multi_segment_composition_with_inactive_segments():
-    """Pin: W_F1|p_a|p_c = W_F1|p_a|p_b + W_F1|p_b|p_c, when F1 is
-    inactive in segment p_b|p_c (W_F1 there = 0 auto-derivable post-PR-γ).
-    """
-    ...
+```bash
+pytest -m "not live"
+pytest tests/architecture/
+ruff check && mypy prototype_v3/subject_modules/physics/domain/structural_laws.py
 ```
+
+Verify PR-α regression: block-on-floor d4 (W_friction total) still
+solvable after PR-β baseline shifts.
 
 ### §5.3 Risks
 
@@ -328,14 +538,22 @@ def test_w_f1_multi_segment_composition_with_inactive_segments():
 | W_F<i> in inactive segment unreachable WITHOUT PR-γ | Medium | Medium | Ship after PR-γ as plan recommends; if shipped before, requires user workaround `W_F<i>|<inactive>|b1: 0` |
 | Refactor breaks existing test_structural_laws callers | Low | Low | `additive_names=None` default = backward compat |
 
-### §5.4 Validation gates
+### §5.4 Acceptance criteria + self-review
 
-- [ ] pytest all green (baselines updated)
-- [ ] ruff + mypy clean
+**Pre-condition:** PR-γ merged (verify in `git log`).
+
+**Acceptance criteria:**
+- [ ] `structural_segment_composition_rules` accepts optional `additive_names` parameter; default preserves backward-compat
+- [ ] `skill_rules.py` call site injects per-force `W_F<i>` from `body_force_indices`
+- [ ] `W_F1|start_0|stop_2|b1` composable when F1 in segment 0→1 only (W_F1=0 auto in inactive, post-PR-γ)
+- [ ] Block-on-floor d4 (W_friction total) still `ready` (PR-α regression check)
+
+**Self-review** (5 items):
+- [ ] Tests written BEFORE implementation
+- [ ] `pytest -m "not live"` + `ruff` + `mypy` clean
 - [ ] Architecture guards green
-- [ ] New test pins per-force multi-segment composition
-- [ ] Block-on-floor d4 W_friction total still solvable (regression check vs PR-α)
-- [ ] If a fixture provides `W_F1` per-segment, total W_F1 derivable
+- [ ] Commit message cites PR-β + anchor + WHY (per §2.5); document confirmed quantity name
+- [ ] Baselines updated explicitly
 
 ### §5.5 Effort: 1-1.5h
 
@@ -375,22 +593,12 @@ Best for momentum but high cognitive fatigue.
 
 ### §6.3 Methodology lite carryover
 
-Apply per PR:
-- §3.1 spec-first re-read
-- §3.2 TDD-ish for new tests
-- §3.3 commit-msg-as-PR-description
-- §3.4 self-review checklist pre-push
-- §3.5 red flags watchlist
+Apply §2.5 ritual fully per PR. Skip post-v3.0 process compression:
+milestone forms, phase retrospectives, peer-review checklist (no peer in
+solo+AI setup).
 
-Skip:
-- Full §6 milestone forms (process drift acknowledgment)
-- Phase retrospectives (no new phase opening)
-
-Carry over from Sprint 3/4:
-- Independent-agent post-implementation review for **PR-γ** (non-trivial,
-  refactor of force-index extraction across multiple skill_rules
-  functions). Skip review for **PR-α** + **PR-β** (single-file changes
-  with tight test coverage).
+Per impl-instr §4 rule 1 («Ένας PR = ένας λόγος ύπαρξης»): no stacked
+branches. Order is α → γ → β with explicit merges between.
 
 ---
 
@@ -451,31 +659,50 @@ v3.x recognizer cycle.
 
 ## §9. First action when picking up implementation
 
-**Step 1 of PR-α**: Pre-flight grep across `subject_modules/physics/domain/`
-for the 7 candidate quantity names (`W_friction`, `W_gravity`, `W_total`,
-`W_external`, `dEk`, `dU`, `dEm`). For each name confirmed by an
-actually-emitted rule's `produces`, add to `ADDITIVE_SEGMENT_NAMES`. Omit
-the rest with a TODO note.
+Apply §2.5 ritual to PR-α, starting with **§3.2.0 Step 0 (pre-flight grep)**.
 
-After grep verification, the implementation collapses to a 5-line constant
-edit + 1 test. ~30min total.
+**Order of first session**:
+
+1. **Step 0** (§3.2.0): grep the 7 candidate names — record confirmed
+   subset. Re-read the 3 ARCHITECTURE.md anchors (§"structural_laws.py",
+   §"Cross-segment shared-quantity linking", `policies.py`).
+2. **Step 1 RED** (§3.2.1): write `tests/physics/test_additive_quantities.py`
+   with 2 tests using the confirmed subset from Step 0. Run → both fail
+   on assertion (not import).
+3. **Step 2 GREEN** (§3.2.2): edit `policies.py`. Re-run → both pass.
+4. **Step 3 REFACTOR** (§3.2.3): full suite + 60+ guards + ruff. Update
+   `_UNIQUE_CORES_BASELINE` for shifted fixtures + document each in
+   commit body.
+5. **Self-review** (§3.4): run the §3.4 checklist; verify «tests written
+   BEFORE implementation» via `git log` of test file vs `policies.py`.
+6. **Commit + push** per §2.5 (cite PR-α + anchor + 1-2 sentence WHY).
+7. Append surprises to `lessons-learned.md` if any.
+
+Then move to PR-γ (much larger — apply §4 ritual including independent-
+agent review at §4.3.4).
 
 ---
 
 ## §10. Cross-references
 
+- **Methodology source** (NEW 2026-05-10): `docs/implementation/implementation-instructions.md`
+  — §2 (sacred order), §4 (daily discipline), §5 (review cadence), §6.1 (PR template)
+- **TDD memory**: `~/.claude/projects/.../memory/feedback_tdd.md` —
+  user feedback 2026-05-10 «τεστ πρώτα, μετά κώδικας»
 - **Master plan**: `findings/2026-05-04-findings-plus-bfs-implementation-plan.md`
   (v3.0 baseline; α/β/γ extends rule library beyond original v3.0 scope)
 - **Sprint 4 plan**: `findings/2026-05-08-sprint4-execution-plan.md`
   (precedent for similar multi-PR plans)
 - **Sprint 3 methodology**: `findings/2026-05-08-sprint3-methodology.md`
-  (lite review pattern carried over here)
+  (lite review pattern carried over for PR-γ)
+- **Lessons learned log**: `reviews/lessons-learned.md` —
+  append destination per §2.5 (and impl-instr §5.5)
 - **Live testing findings**: `live-testing-findings.md` (LT-1, LT-3
   documented; LT-4, LT-5 to be added in this work)
 - **PR-DAG-1 spec** (matcher contract): master plan §14 — defines the
   data shape α/β/γ produce data for
 - **Architecture**: `ARCHITECTURE.md` §"structural_laws.py" + §"PathDAG"
-  + §"Cross-segment shared-quantity linking"
+  + §"Cross-segment shared-quantity linking" + §"skill_rules.py — IBD-2 segment dispatch"
 
 ---
 
