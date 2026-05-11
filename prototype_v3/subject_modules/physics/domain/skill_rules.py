@@ -131,10 +131,14 @@ def _all_quantity_keys(exercise: ParsedExercise) -> list[str]:
 
 
 def _extract_force_indices(exercise: ParsedExercise, body: int) -> frozenset[int]:
-    """Body-level force-index set.
+    """Body-level force-index set (union across all segments).
 
-    Computed once per body for the whole exercise. The rule library is
-    shared across all goals' BFS runs.
+    Post-PR-γ (2026-05-11): no longer consumed by the per-body dispatch
+    loop — `_segment_force_indices` is the canonical source for both
+    flat and inclined dispatchers. Retained for any future
+    cross-body / composite-system helper that genuinely needs the
+    body-level union, and for the existing test suite that pins the
+    union behaviour directly.
     """
     body_suffix = f"|b{body}"
     indices: set[int] = set()
@@ -265,9 +269,14 @@ def _dispatch_flat_segment(
     start: str,
     end: str,
     families: frozenset[str],
-    body_force_indices: frozenset[int],
+    seg_force_indices: frozenset[int],
 ) -> list[RuleVariant]:
-    """Emit flat-frame rules for a flat or free-flight segment."""
+    """Emit flat-frame rules for a flat or free-flight segment.
+
+    Per PR-γ (2026-05-11, LT-4): force-index parameter is the per-segment
+    set, not body-level. Matches the inclined dispatcher and avoids dead-end
+    chains when F<i> is declared in only some segments.
+    """
     rules: list[RuleVariant] = []
 
     if "kinematics.const_accel" in families:
@@ -275,8 +284,8 @@ def _dispatch_flat_segment(
     if "kinematics.uniform" in families:
         rules.extend(kinematics_1d_uniform_core_laws(start, end, body))
 
-    # Force decomposition (per indexed force, body-level set)
-    for i in sorted(body_force_indices):
+    # Force decomposition — per indexed force present IN THIS SEGMENT
+    for i in sorted(seg_force_indices):
         rules.extend(force_decomposition_rules(i, start, end, body))
 
     # X-axis force sum (with optional friction)
@@ -285,7 +294,7 @@ def _dispatch_flat_segment(
     )
     rules.extend(
         collinear_force_sum_rules(
-            tuple(sorted(body_force_indices)),
+            tuple(sorted(seg_force_indices)),
             start,
             end,
             body,
@@ -296,7 +305,7 @@ def _dispatch_flat_segment(
     # Y-axis force sum + equilibrium
     rules.extend(
         flat_fy_force_sum_rules(
-            tuple(sorted(body_force_indices)),
+            tuple(sorted(seg_force_indices)),
             start,
             end,
             body,
@@ -390,7 +399,6 @@ def all_physics_rules(
     if len(phase_ids) <= 1:
         return ()  # IBD-2 Case 1
 
-    body_force_indices = _extract_force_indices(exercise, body)
     rules: list[RuleVariant] = []
 
     # ============ All-phase / all-pairs calls (ONCE per body) ============
@@ -450,7 +458,7 @@ def all_physics_rules(
                     start,
                     end,
                     families,
-                    body_force_indices,
+                    seg_force_indices,
                 )
             )
 

@@ -1,7 +1,7 @@
 ---
 status: live-log
 purpose: track issues found during real-world LLM extraction + solver runs
-last_updated: 2026-05-08
+last_updated: 2026-05-11
 maintained_by: anyone running live exercises through the Streamlit UI
 related_docs:
   - implementation/reviews/findings/2026-05-04-findings-plus-bfs-implementation-plan.md (master plan)
@@ -235,3 +235,98 @@ Only δ requires the full `dx_total` chain through 3-phase kinematics.
 **Related**: LT-1 (different rule library gap, same family of «multi-segment
 projectile with non-trivial coordinates»). Both unblocked once their root
 causes are isolated.
+
+---
+
+## LT-4 — Force-active-per-segment: flat dispatcher emitted dead-end rules in absent segments
+
+**Date**: 2026-05-10
+**Severity**: 🟠 **High** — common Greek curriculum pattern (force removed mid-trajectory)
+silently failed on multi-goal exercises.
+
+**Exercise context**: block-on-floor — F applied during segment 0→1 only,
+removed for segment 1→2. Goals: derive μ + F magnitude from kinematic data.
+
+**Observed failure**: d3 (F magnitude) unreachable; d2 (μ) blocking_fields
+list included `vy|force_off_1|b1` (phantom requirement). Root cause: the
+flat dispatcher in `skill_rules.py::_dispatch_flat_segment` consumed
+`body_force_indices` (body-level union via `_extract_force_indices`)
+instead of `seg_force_indices`, so it emitted `force_decomposition`,
+`flat_fy_force_sum`, `collinear_force_sum` rules in segment 1→2 that
+required `F1|p1|p2`, `fy1|p1|p2`, etc. — none of which had producer chains
+because F1 was absent there. The chain broke ⇒ μ unreachable ⇒ F unreachable.
+
+The inclined dispatcher (`_dispatch_inclined_segment`) already consumed
+`seg_force_indices` correctly pre-PR-γ; only the flat dispatcher had the
+asymmetry.
+
+**Fix**: PR-γ (commit pending, branch `travel-analysis` 2026-05-11) —
+3-line change in `_dispatch_flat_segment`: rename parameter
+`body_force_indices` → `seg_force_indices`, swap call site, remove dead
+local var. Plus ARCHITECTURE.md §1363 + §1387 spec sync.
+
+**Status**: fixed-PR-γ (2026-05-11)
+**Related**: plan `findings/2026-05-10-rule-library-completeness-plan.md` §4;
+review `findings/2026-05-11-pr-gamma-review.md`.
+
+---
+
+## LT-5 — Multi-segment energy/work composition (W_friction, W_gravity, ...) not enabled
+
+**Date**: 2026-05-10
+**Severity**: 🟡 **Medium** — common in Greek energy exercises («συνολικό έργο τριβής
+σε όλη τη διαδρομή»). Workaround: provide per-segment values + sum manually.
+
+**Exercise context**: block-on-floor — goal `W_friction|start_0|stop_2|b1`
+returned 0 paths from BFS.
+
+**Observed failure**: «no rule produces this quantity». Root cause:
+`policies.py::ADDITIVE_SEGMENT_NAMES` was a hardcoded 4-tuple
+`("dt", "dx", "dy", "ds")`. Energy/work quantities were NOT in the list,
+so `structural_segment_composition_rules` did not emit multi-segment
+composition for them.
+
+**Fix (partial)**: PR-α (commit `1a096af`, 2026-05-10) — extended
+`ADDITIVE_SEGMENT_NAMES` with 4 confirmed names: `W_friction`, `W_gravity`,
+`W_net`, `W_applied`. Plan-suggested names `W_total` / `W_external` were
+renamed to library actual; `dEk` / `dU` / `dEm` were omitted (not segment
+quantities in this library — state-deltas computed inline).
+
+**Fix (remaining)**: PR-β (planned) — dynamic per-force `W_F<i>` composition
+built on PR-α + PR-γ. Per-force work multi-segment composition still gated
+on PR-β.
+
+**Status**: partial-fix-PR-α; full-fix-PR-β-pending
+**Related**: plan `findings/2026-05-10-rule-library-completeness-plan.md` §3 + §5.
+
+---
+
+## LT-6 — Possible BFS gap when a segment has no forces and no friction
+
+**Date**: 2026-05-11
+**Severity**: ⚪ **Low** — theoretical; surfaced by PR-γ independent review
+(`findings/2026-05-11-pr-gamma-review.md` Finding 3). Not yet triggered by
+any real exercise — flagged here so future investigators have context.
+
+**Theoretical scenario**: a flat segment with NEITHER external forces NOR
+friction. Post-PR-γ, `seg_force_indices` is empty + `has_friction=False`
+⇒ `collinear_force_sum_rules` returns `()` per `dynamics_laws.py:414`
+(vacuous equation guard). Result: no producer for `fnx|<seg>|b<n>`. BFS
+goals depending on `fnx` in such a segment may not reach.
+
+**Why it didn't surface in PR-γ tests**: the BFS-reachability test
+(`test_ax_in_absent_force_segment_reaches_ready`) used a goal derivable
+via the kinematic chain (`vx_start`, `vx_end`, `dt`) which bypasses
+`fnx`. A goal that genuinely depends on the dynamics chain for that
+segment would surface this gap.
+
+**Possible fix candidates** (not yet investigated):
+- Add a K0-no-friction `fnx = 0` zero-arg rule (clean structural identity
+  for «no horizontal forces»).
+- Or rely on `newton_x` family to always emit + cover the K=0 case there.
+- Or accept as-is: the BFS will succeed for kinematic goals, fail for
+  dynamics goals — which may be correct semantics for «inertial» segments.
+
+**Status**: open — investigation deferred. Re-open if a real exercise
+surfaces it.
+**Related**: PR-γ review §3 Finding 3.
