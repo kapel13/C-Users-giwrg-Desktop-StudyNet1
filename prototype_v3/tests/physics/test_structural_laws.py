@@ -127,18 +127,21 @@ class TestStructuralSegmentComposition:
         rules = structural_segment_composition_rules(phase_ids=("p0", "p1"), body=1, segment_rule_families={})
         assert rules == ()
 
-    def test_three_phases_no_inclined_emits_dt_dx_dy_only(self) -> None:
-        """3 phases → 1 spanning pair (p0,p2). For each axis ∈ {dt, dx, dy} (NOT ds since
-        no inclined_plane tag) → 1 forward + 2 inverses = 3 rules. Total = 3 × 3 = 9."""
+    def test_three_phases_no_inclined_emits_kinematic_plus_work_axes(self) -> None:
+        """3 phases → 1 spanning pair (p0,p2). Ungated axes after PR-α
+        (2026-05-10) = {dt, dx, dy, W_friction, W_gravity, W_net, W_applied} = 7.
+        Each axis emits 1 forward + 2 inverses = 3 rules. Total = 7 × 3 = 21.
+        ds is excluded (no inclined_plane tag in any segment)."""
         rules = structural_segment_composition_rules(
             phase_ids=("p0", "p1", "p2"),
             body=1,
             segment_rule_families={("p0", "p1"): set(), ("p1", "p2"): set()},
         )
-        assert len(rules) == 9
+        assert len(rules) == 21
 
-    def test_three_phases_all_inclined_emits_dt_dx_dy_ds(self) -> None:
-        """All segments inclined → ds spanning emitted. 4 axes × 3 rules each = 12."""
+    def test_three_phases_all_inclined_emits_all_axes(self) -> None:
+        """All segments inclined → ds spanning emitted alongside the 7
+        ungated axes. 8 axes × 3 rules each = 24."""
         rules = structural_segment_composition_rules(
             phase_ids=("p0", "p1", "p2"),
             body=1,
@@ -147,10 +150,11 @@ class TestStructuralSegmentComposition:
                 ("p1", "p2"): {"inclined_plane"},
             },
         )
-        assert len(rules) == 12
+        assert len(rules) == 24
 
     def test_three_phases_mixed_skips_ds_for_mixed_span(self) -> None:
-        """Mixed flat/inclined → ds spanning skipped (one segment lacks inclined_plane)."""
+        """Mixed flat/inclined → ds spanning skipped (one segment lacks inclined_plane).
+        7 ungated axes × 3 rules = 21."""
         rules = structural_segment_composition_rules(
             phase_ids=("p0", "p1", "p2"),
             body=1,
@@ -159,8 +163,7 @@ class TestStructuralSegmentComposition:
                 ("p1", "p2"): set(),  # flat
             },
         )
-        # 3 axes × 3 rules = 9 (no ds because the span is mixed)
-        assert len(rules) == 9
+        assert len(rules) == 21
         # No ds rule produced
         assert all(r.produces.name != "ds" for r in rules)
 
@@ -211,8 +214,9 @@ class TestStructuralSegmentComposition:
 
     def test_four_phases_emits_all_pair_spans(self) -> None:
         """4 phases → spanning pairs with j>i+1 are: (p0,p2), (p0,p3), (p1,p3) = 3 pairs.
-        Per axis ∈ {dt, dx, dy}: pair (p0,p2) span=2 → 3 rules; (p0,p3) span=3 → 4 rules;
-        (p1,p3) span=2 → 3 rules. Per axis = 3+4+3 = 10. Three axes = 30."""
+        Per ungated axis: pair (p0,p2) span=2 → 3 rules; (p0,p3) span=3 → 4 rules;
+        (p1,p3) span=2 → 3 rules. Per axis = 3+4+3 = 10.
+        Post-PR-α (2026-05-10): 7 ungated axes × 10 = 70."""
         rules = structural_segment_composition_rules(
             phase_ids=("p0", "p1", "p2", "p3"),
             body=1,
@@ -222,7 +226,7 @@ class TestStructuralSegmentComposition:
                 ("p2", "p3"): set(),
             },
         )
-        assert len(rules) == 30
+        assert len(rules) == 70
 
     def test_four_phases_three_segment_span_forward_sums_three_terms(self) -> None:
         rules = structural_segment_composition_rules(

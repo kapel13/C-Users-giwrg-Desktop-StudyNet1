@@ -299,15 +299,23 @@ class TestNetAndNormalForceHelpers:
 class TestPolicies:
     """`policies.py` ships a single constant — pin its content."""
 
-    def test_additive_segment_names_includes_dt_dx_dy_ds(self) -> None:
+    def test_additive_segment_names_kinematic_axes(self) -> None:
         from prototype_v3.subject_modules.physics.domain.policies import (
             ADDITIVE_SEGMENT_NAMES,
         )
 
-        assert ADDITIVE_SEGMENT_NAMES == ("dt", "dx", "dy", "ds")
-        # ds is the v3 addition for slope-frame physics; pin its presence
-        # explicitly so a future refactor that drops it gets caught.
-        assert "ds" in ADDITIVE_SEGMENT_NAMES
+        # v2/v3 kinematic axes — must always be present.
+        for name in ("dt", "dx", "dy", "ds"):
+            assert name in ADDITIVE_SEGMENT_NAMES
+
+    def test_additive_segment_names_path_integral_work_axes(self) -> None:
+        """PR-α (2026-05-10) added 4 path-integral work quantities."""
+        from prototype_v3.subject_modules.physics.domain.policies import (
+            ADDITIVE_SEGMENT_NAMES,
+        )
+
+        for name in ("W_friction", "W_gravity", "W_net", "W_applied"):
+            assert name in ADDITIVE_SEGMENT_NAMES
 
     def test_additive_segment_names_is_tuple(self) -> None:
         from prototype_v3.subject_modules.physics.domain.policies import (
