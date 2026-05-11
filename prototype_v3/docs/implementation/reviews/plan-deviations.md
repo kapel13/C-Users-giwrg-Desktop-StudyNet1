@@ -1341,3 +1341,53 @@ for PR-C3 or v3.x cleanup.
 - finding 8.5 — `evaluate_submission.py` defer pattern aligned with `openai_adapter.py`.
 
 **Status**: ✅ shipped in PR-C2 commit (this same commit).
+
+## PR-α — Library quantity names diverge from plan §3.1
+
+**Spec source**: `findings/2026-05-10-rule-library-completeness-plan.md` §3.1 — «extend `ADDITIVE_SEGMENT_NAMES` with `W_friction`, `W_gravity`, `W_total`, `W_external`, `dEk`, `dU`, `dEm`».
+
+**What the spec says**: Add the 7 named work + energy-delta quantities to the static composition list.
+
+**What we did**: Pre-flight grep (per §2.5 step 1) revealed library naming differs. Added 4 confirmed: `W_friction`, `W_gravity`, **`W_net`** (not `W_total`), **`W_applied`** (not `W_external`). Omitted `dEk`/`dU`/`dEm` entirely — these are NOT segment quantities in this library, only state quantities (`Ek`, `Ug`, `Em` per phase); deltas are computed inline via `Ek_end - Ek_start` in `energy.work_energy_theorem`.
+
+**Why**: adding non-existent or wrong-named quantities to `ADDITIVE_SEGMENT_NAMES` would generate unreachable composition targets (BFS would search for `dEk|p_a|p_c` with no producer rule). The plan was written from semantic intent, not from grep'd library state. The pre-flight grep step exists exactly to catch this.
+
+**Spec sanction**: approved-by-user — surfaced via §2.5 escalation rule, user confirmed Option A («ship narrowly with 4 confirmed»).
+
+**Implications / follow-up**: For full multi-segment energy reasoning, students who reason via «`E_m_start = E_m_end_total` across the trajectory» need state-quantity linking rules (not segment-delta composition). That's a separate v3.x scope. The 4 confirmed names cover the «`W_friction_total = Σ W_friction_segment`» pattern, which was the original LT-5 motivation.
+
+**Status**: ✅ shipped in commit `1a096af`.
+
+## PR-γ — Arg-swap instead of dict refactor of `_extract_force_indices`
+
+**Spec source**: `findings/2026-05-10-rule-library-completeness-plan.md` §4.3 — «refactor `_extract_force_indices` return type from `frozenset[int]` to `dict[(start, end), frozenset[int]]`».
+
+**What the spec says**: Restructure the body-level helper to carry per-segment data internally.
+
+**What we did**: Kept `_extract_force_indices` signature unchanged. Instead: renamed `_dispatch_flat_segment`'s parameter `body_force_indices` → `seg_force_indices`, swapped the call site to pass the already-computed `seg_force_indices` (which the inclined dispatcher consumed pre-PR-γ at the same call point), and removed the now-dead `body_force_indices = _extract_force_indices(...)` local var.
+
+**Why**: the dict-refactor was a bigger surface than needed. `_segment_force_indices` already exists, computed at the same call site, and the inclined dispatcher already consumed it correctly. The bug was purely the flat dispatcher's asymmetry — body-level vs per-segment. A 3-line change closes it. The dict-refactor would have forced ~7 unit-test rewrites (existing tests pin the body-level union semantic directly, and that semantic is still correct for the helper's standalone use).
+
+**Spec sanction**: implicit (spec described a sufficient fix; we found a smaller one that achieves the same semantics).
+
+**Implications / follow-up**: `_extract_force_indices` is now no longer consumed in the per-body dispatch loop. Annotated as «retained for test compat + future cross-body helpers» in its docstring. The independent post-impl review (`findings/2026-05-11-pr-gamma-review.md`) confirmed the simpler approach is sufficient (verdict: conditional pass; the deviation specifically validated as favourable).
+
+**Status**: ✅ shipped in commit `de42010`.
+
+## PR-β — Per-segment intersection gating instead of body-level union
+
+**Spec source**: `findings/2026-05-10-rule-library-completeness-plan.md` §5.2 — «Update call site to inject per-force entries: `additive_names = list(ADDITIVE_SEGMENT_NAMES); for i in sorted(body_force_indices): additive_names.append(f"W_F{i}")`».
+
+**What the spec says**: Inject `W_F<i>` axes from the body-level union of force indices (`_extract_force_indices`).
+
+**What we did**: Inject `W_F<i>` axes from the **per-segment intersection** of force indices across the body's phase chain. Force F<i> contributes a composition axis only if it is present in EVERY segment.
+
+**Why**: empirically driven pivot. Initial implementation followed the spec (union-based) and acceptance suite ran in 8h 53m vs 15:41 PR-γ baseline — a **34× regression**. Root cause: when F<i> is absent in a sub-segment, post-PR-γ no `force_decomposition` rule emits there, so `W_F<i>|<absent-seg>` is unreachable. The composition rule `W_F<i>|p0|pN = Σ W_F<i>|p_k|p_{k+1}` has an unsatisfiable premise, but BFS still explored the dead end extensively. The intersection semantic is also more correct: composition is only useful when every term in the sum is derivable.
+
+With intersection gating: acceptance runs in 6:26 — actually **faster than the PR-γ baseline** (because force-bearing fixtures with single-segment-active forces now skip the composition emission entirely).
+
+**Spec sanction**: approved-by-user — user notified of the 34× regression mid-implementation, agreed to gate change before shipping.
+
+**Implications / follow-up**: Partial-segment forces (F<i> in some segments only) cannot be composed across a span via this PR. Multi-segment W_F<i> totals for such forces require either (a) explicit caller-provided W_F<i> = 0 in absent segments, or (b) a future zero-emission rule. Logged as potential v3.x scope (no current real-world exercise blocks on this).
+
+**Status**: ✅ shipped in commit `02ac541`.

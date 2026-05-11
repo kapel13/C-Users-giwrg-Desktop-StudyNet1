@@ -358,3 +358,31 @@ Lesson: when a future PR's spec contains both a content scope («6 examples») a
 Same principle applies to LOC estimates, but tokens are a sharper case because the cost is non-linear (lost-in-the-middle, cache breakpoints) rather than just labor-hours.
 
 References: plan-deviations.md PR-15b «System-prompt token cap re-baselined» (the full Step 1–5 measurement audit), pr-details.md PR-15b §5 (the original «< 4K» that didn't survive contact with reality).
+
+## 2026-05-10 — [physics] Pre-flight grep before extending shared-naming constants (PR-α)
+
+PR-α extended `policies.py::ADDITIVE_SEGMENT_NAMES` with path-integral work quantities. The plan listed 7 candidate names from semantic intent (`W_friction`, `W_gravity`, `W_total`, `W_external`, `dEk`, `dU`, `dEm`). A 30-second grep across `subject_modules/physics/domain/` revealed only 4 actually existed in the library — and 2 of those had different names than the plan assumed (`W_net` not `W_total`, `W_applied` not `W_external`). The remaining 3 (`dEk`/`dU`/`dEm`) did not exist as named segment quantities at all — energy deltas are computed inline via `Ek_end - Ek_start`, not as standalone segment objects.
+
+If we had just edited the constant per the plan, BFS would have searched for unreachable composition targets in 3 spans, silently wasting cycles and producing confusing «no producer» diagnostics later. The pre-flight grep prevented this entirely.
+
+Lesson: when a plan says «extend X with these N names», treat the names as hypotheses, not declarations. Grep for each candidate against the actual library before editing. The §2.5 ritual's «pre-flight discovery» step exists for exactly this — it's not optional reading.
+
+References: `findings/2026-05-10-rule-library-completeness-plan.md` §3.2.0 (Step 0 grep methodology), `plan-deviations.md` PR-α entry, commit `1a096af`.
+
+## 2026-05-11 — [performance] Spec-correct rule emission can blow up BFS 34× if premises are unsatisfiable (PR-β)
+
+PR-β added per-force `W_F<i>` multi-segment composition rules per plan §5.2 — injected via body-level union of force indices (`_extract_force_indices`). All unit tests passed; orchestrator emitted the expected rules. Acceptance suite ran in **8h 53m** vs the **15:41 PR-γ baseline** — a **34× regression** in a single PR.
+
+Root cause: when force F<i> is absent in a sub-segment, post-PR-γ no `force_decomposition` rule emits there, so `W_F<i>|<absent-seg>|b<n>` has no producer chain. The composition rule `W_F<i>|p0|pN = Σ W_F<i>|p_k|p_{k+1}` has an unsatisfiable premise — but BFS doesn't know that ahead of time. It explored the dead end extensively for every spanning pair of every force-bearing fixture.
+
+The fix: switch from body-level union to per-segment intersection. F<i> contributes a composition axis only if it is present in EVERY sub-segment. This is also semantically cleaner — composition is only useful when every term in the sum is derivable. With intersection gating, acceptance ran in **6:26 — faster than the pre-PR-β baseline** (force-bearing fixtures with single-segment-active forces skip the composition emission entirely).
+
+Two compounding insights:
+1. **Unit tests don't catch BFS explosion**. The unit tests in `test_per_force_composition.py` verified that the rules were emitted with correct structure. They said nothing about whether BFS could productively use those rules. Acceptance suite is where the «can BFS actually traverse this?» question gets answered, and it has to be run.
+2. **Spec-correct ≠ BFS-friendly**. The union-based plan was structurally correct — composition rules ARE correct identities. The issue was that BFS explores those rules even when their premises can't be satisfied. The semantic that prevents this exploration (intersection) is also more correct: «only compose what's derivable».
+
+Lesson for future rule-library work: when adding rules with conditional reachability, run acceptance suite as a smoke gate before declaring done. Unit tests verify *emission*; acceptance verifies *traversal*. They are not substitutes.
+
+Also: the cleanest fix for unsatisfiable-premise rule classes is gating-at-emission. Adding rules and hoping BFS will skip them efficiently is a category mistake — BFS will explore everything reachable, including dead ends.
+
+References: `findings/2026-05-10-rule-library-completeness-plan.md` §5.2 (original union-based spec), `plan-deviations.md` PR-β entry (the empirical pivot), commit `02ac541` (intersection implementation), `scripts/validate_lt4_block_on_floor.py` (end-to-end LT-4 validation that still passes with intersection gating).
