@@ -148,10 +148,11 @@ def structural_segment_composition_rules(
     phase_ids: tuple[str, ...],
     body: int,
     segment_rule_families: Mapping[tuple[str, str], set[str]],
+    additive_names: tuple[str, ...] | None = None,
 ) -> tuple[RuleVariant, ...]:
     """Multi-segment additive composition over every spanning pair (j > i+1).
 
-    For each axis ∈ ADDITIVE_SEGMENT_NAMES = ("dt", "dx", "dy", "ds"):
+    For each axis in `additive_names` (default: ADDITIVE_SEGMENT_NAMES):
       For each ordered pair (phases[i], phases[j]) with j > i+1:
         Skip if axis == "ds" and span has any flat segment.
         Emit:
@@ -160,12 +161,17 @@ def structural_segment_composition_rules(
                     (one inverse per sub-segment, total (j-i) inverses)
 
     Total per valid axis/pair: 1 + (j-i) rules.
+
+    Per PR-β (2026-05-11, LT-5): `additive_names` is optional so callers
+    can inject per-force `W_F<i>` axes dynamically (exercise-dependent).
+    Default `None` ⇒ uses module constant for backward compat.
     """
     rules: list[RuleVariant] = []
     fam = "structural.segment_composition"
     n = len(phase_ids)
+    names = additive_names if additive_names is not None else ADDITIVE_SEGMENT_NAMES
 
-    for axis in ADDITIVE_SEGMENT_NAMES:
+    for axis in names:
         for i in range(n):
             for j in range(i + 2, n):
                 if axis == "ds" and not _ds_span_is_inclined(phase_ids, segment_rule_families, i, j):

@@ -103,6 +103,7 @@ from prototype_v3.subject_modules.physics.domain.interaction_rules import (
 from prototype_v3.subject_modules.physics.domain.parsed_exercise import (
     ParsedExercise,
 )
+from prototype_v3.subject_modules.physics.domain.policies import ADDITIVE_SEGMENT_NAMES
 from prototype_v3.subject_modules.physics.domain.structural_laws import (
     constant_segment_quantity_linking_rules,
     structural_segment_composition_rules,
@@ -414,12 +415,31 @@ def all_physics_rules(
             rules.extend(structural_x_composition_rules(phase_ids[i], phase_ids[j], body))
             rules.extend(structural_y_composition_rules(phase_ids[i], phase_ids[j], body))
 
-    # Multi-segment additive composition
+    # Multi-segment additive composition.
+    # Per PR-β (2026-05-11, LT-5): inject per-force `W_F<i>` axes for forces
+    # present in EVERY segment (per-segment intersection — NOT body-level
+    # union). Rationale: when F<i> is absent in any sub-segment, the
+    # composition rule's premise `W_F<i>|<absent-seg>` is unreachable
+    # (post-PR-γ, no force_decomposition there). Emitting the composition
+    # anyway creates BFS dead-end exploration that exploded acceptance time
+    # 34× in the union-based design — see commit message for empirical data.
+    all_segments_force_indices: frozenset[int] | None = None
+    for i in range(len(phase_ids) - 1):
+        seg_fi = _segment_force_indices(exercise, body, phase_ids[i], phase_ids[i + 1])
+        all_segments_force_indices = (
+            seg_fi if all_segments_force_indices is None
+            else all_segments_force_indices & seg_fi
+        )
+    persistent_force_indices = all_segments_force_indices or frozenset()
+    additive_names = ADDITIVE_SEGMENT_NAMES + tuple(
+        f"W_F{i}" for i in sorted(persistent_force_indices)
+    )
     rules.extend(
         structural_segment_composition_rules(
             tuple(phase_ids),
             body,
             segment_rule_families,
+            additive_names=additive_names,
         )
     )
 
